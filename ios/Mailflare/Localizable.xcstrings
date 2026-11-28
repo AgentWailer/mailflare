@@ -97,6 +97,22 @@
         }
       }
     },
+    "%lld selected": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld ausgewählt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld selected"
+          }
+        }
+      }
+    },
     "(No subject)": {
       "localizations": {
         "de": {
@@ -294,7 +310,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Alle Mails"
+            "value": "Alle E-Mails"
           }
         },
         "en": {
@@ -513,6 +529,22 @@
         }
       }
     },
+    "Categories": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kategorien"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Categories"
+          }
+        }
+      }
+    },
     "Cc": {
       "localizations": {
         "de": {
@@ -609,6 +641,22 @@
         }
       }
     },
+    "Close menu": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menü schließen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close menu"
+          }
+        }
+      }
+    },
     "Code": {
       "localizations": {
         "de": {
@@ -621,6 +669,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Code"
+          }
+        }
+      }
+    },
+    "Compose": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verfassen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compose"
           }
         }
       }
@@ -685,6 +749,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Delete for good?"
+          }
+        }
+      }
+    },
+    "Deselect": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abwählen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deselect"
+          }
+        }
+      }
+    },
+    "Deselect all": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auswahl aufheben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deselect all"
           }
         }
       }
@@ -801,6 +897,22 @@
         }
       }
     },
+    "End search": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suche beenden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End search"
+          }
+        }
+      }
+    },
     "Enter the address of your Mailflare installation, the one you open in the browser.": {
       "localizations": {
         "de": {
@@ -877,6 +989,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fetching your mail"
+          }
+        }
+      }
+    },
+    "Fewer folders": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weniger Ordner"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fewer folders"
           }
         }
       }
@@ -1110,7 +1238,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rechnungen"
+            "value": "Rechnung"
           }
         },
         "en": {
@@ -1149,6 +1277,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Keep this message?"
+          }
+        }
+      }
+    },
+    "Labels": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Labels"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Labels"
           }
         }
       }
@@ -1197,6 +1341,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mail from this period is on the device with its content. Older mail and larger attachments load when you open them."
+          }
+        }
+      }
+    },
+    "Mailbox": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Postfach"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mailbox"
           }
         }
       }
@@ -1281,6 +1441,22 @@
         }
       }
     },
+    "Menu": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menü"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menu"
+          }
+        }
+      }
+    },
     "More": {
       "localizations": {
         "de": {
@@ -1293,6 +1469,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "More"
+          }
+        }
+      }
+    },
+    "More folders": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weitere Ordner"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More folders"
           }
         }
       }
@@ -1718,7 +1910,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bestellungen"
+            "value": "Bestellung"
           }
         },
         "en": {
@@ -2022,7 +2214,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mails durchsuchen"
+            "value": "E-Mails durchsuchen"
           }
         },
         "en": {
@@ -2077,6 +2269,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Select"
+          }
+        }
+      }
+    },
+    "Select all": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle auswählen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select all"
           }
         }
       }
@@ -2438,7 +2646,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Soziales"
+            "value": "Soziale Netzwerke"
           }
         },
         "en": {
@@ -3197,6 +3405,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "mail.example.com"
+          }
+        }
+      }
+    },
+    "to %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "an %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "to %@"
+          }
+        }
+      }
+    },
+    "to %@ and %lld more": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "an %@ und %lld weitere"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "to %@ and %lld more"
           }
         }
       }

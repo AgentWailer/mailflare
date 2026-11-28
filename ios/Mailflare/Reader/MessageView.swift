@@ -37,7 +37,6 @@ struct MessageView: View {
 				if let row = model.message?.row {
 					if !model.earlier.isEmpty { earlier }
 					header(row)
-					Divider().padding(.horizontal, 16)
 					content
 					if !model.attachments.isEmpty { attachments }
 				} else if model.state == .loading {
@@ -48,41 +47,9 @@ struct MessageView: View {
 				}
 			}
 		}
-		.navigationBarTitleDisplayMode(.inline)
-		.toolbar {
-			if let row = model.message?.row {
-				let offer = MailActions.offered(for: row, canManage: MailActions.canManage(mailboxId: row.mailboxId, in: tree))
-				// The two things done most are one tap away; everything else is in the menu.
-				let quick = Array((offer.leading.filter { $0 != .markRead && $0 != .markUnread } + offer.trailing).prefix(2))
-				ToolbarItemGroup(placement: .bottomBar) {
-					if row.status != "draft" {
-						Menu {
-							Button("Reply", systemImage: "arrowshape.turn.up.left") { composer.intent = .reply(messageId: row.id, all: false) }
-							if ReplyBuilder.hasAdditionalRecipients(row, ownAddresses: ownAddresses(for: row)) {
-								Button("Reply all", systemImage: "arrowshape.turn.up.left.2") { composer.intent = .reply(messageId: row.id, all: true) }
-							}
-							Button("Forward", systemImage: "arrowshape.turn.up.right") { composer.intent = .forward(messageId: row.id) }
-						} label: {
-							Label("Reply", systemImage: "arrowshape.turn.up.left")
-						} primaryAction: {
-							composer.intent = .reply(messageId: row.id, all: false)
-						}
-						Spacer()
-					}
-					ForEach(quick, id: \.self) { action in
-						RowActionButton(action: action) { run(action) }
-						Spacer()
-					}
-					Menu {
-						ForEach(offer.menu.filter { !quick.contains($0) }, id: \.self) { action in
-							RowActionButton(action: action) { run(action) }
-						}
-					} label: {
-						Label("More", systemImage: "ellipsis.circle")
-					}
-				}
-			}
-		}
+		.background(Theme.card)
+		.safeAreaInset(edge: .top, spacing: 0) { bar }
+		.toolbar(.hidden, for: .navigationBar)
 		.actionPrompts(prompts, tree: tree, onDone: { dismiss() }) { action, _ in await model.perform(action) }
 		.task {
 			for await tree in session.store.observeMailboxes() { self.tree = tree }
@@ -95,6 +62,72 @@ struct MessageView: View {
 		}
 		.onAppear { model.start() }
 		.onDisappear { model.stop() }
+	}
+
+	/// The line above a message as on the web: back, answer, archive, delete, and the rest in a menu.
+	private var bar: some View {
+		VStack(spacing: 0) {
+			HStack(spacing: 2) {
+				Button { dismiss() } label: {
+					Image(systemName: "arrow.left").font(.system(size: 19)).frame(width: 46, height: 46)
+				}
+				.accessibilityLabel(Text("Back"))
+				Spacer()
+				if let row = model.message?.row {
+					let offer = MailActions.offered(for: row, canManage: MailActions.canManage(mailboxId: row.mailboxId, in: tree))
+					// The two things done most are one tap away; everything else is in the menu.
+					let quick = Array((offer.leading.filter { $0 != .markRead && $0 != .markUnread } + offer.trailing).prefix(2))
+					if row.status != "draft" {
+						Menu {
+							Button("Reply", systemImage: "arrowshape.turn.up.left") { composer.intent = .reply(messageId: row.id, all: false) }
+							if ReplyBuilder.hasAdditionalRecipients(row, ownAddresses: ownAddresses(for: row)) {
+								Button("Reply all", systemImage: "arrowshape.turn.up.left.2") { composer.intent = .reply(messageId: row.id, all: true) }
+							}
+							Button("Forward", systemImage: "arrowshape.turn.up.right") { composer.intent = .forward(messageId: row.id) }
+						} label: {
+							Image(systemName: "arrowshape.turn.up.left").font(.system(size: 18)).frame(width: 46, height: 46)
+						} primaryAction: {
+							composer.intent = .reply(messageId: row.id, all: false)
+						}
+						.accessibilityLabel(Text("Reply"))
+					}
+					ForEach(quick, id: \.self) { action in
+						Button { run(action) } label: {
+							Image(systemName: action.symbol).font(.system(size: 18)).frame(width: 46, height: 46)
+						}
+						.accessibilityLabel(Text(action.title))
+					}
+					Menu {
+						ForEach(offer.menu.filter { !quick.contains($0) }, id: \.self) { action in
+							RowActionButton(action: action) { run(action) }
+						}
+					} label: {
+						Image(systemName: "ellipsis").rotationEffect(.degrees(90)).font(.system(size: 18)).frame(width: 46, height: 46)
+					}
+					.accessibilityLabel(Text("More"))
+				}
+			}
+			.foregroundStyle(Theme.foreground)
+			.padding(.horizontal, 6)
+			Divider().overlay(Theme.border)
+		}
+		.background(Theme.card)
+	}
+
+	/// Where the message lies, as the chips under its subject say it on the web.
+	private func places(_ row: MessageRow) -> [String] {
+		var names: [String] = []
+		switch row.status {
+		case "received": names.append(words.name(of: .inbox))
+		case "archived": names.append(words.name(of: .archived))
+		case "spam": names.append(words.name(of: .spam))
+		case "trash": names.append(words.name(of: .trash))
+		case "sent": names.append(words.name(of: .sent))
+		case "draft": names.append(words.name(of: .drafts))
+		default: break
+		}
+		if row.direction == "inbound", let category = SystemFolder(rawValue: row.category), category != .inbox, category.isCategory { names.append(words.name(of: category)) }
+		return names + row.labels.map(\.name)
 	}
 
 	private func ownAddresses(for row: MessageRow) -> [String] {
@@ -113,41 +146,64 @@ struct MessageView: View {
 
 	private func header(_ row: MessageRow) -> some View {
 		let sender = MailAddress(row.fromAddr)
-		return VStack(alignment: .leading, spacing: 10) {
+		let name = row.fromContactName ?? sender.label
+		return VStack(alignment: .leading, spacing: 12) {
 			Text(words.subject(of: row))
-				.font(.title2.bold())
+				.font(.system(size: 22))
 				.accessibilityAddTraits(.isHeader)
-			HStack(alignment: .top, spacing: 12) {
-				Text(initials(row.fromContactName ?? sender.label))
-					.font(.subheadline.bold())
-					.foregroundStyle(.white)
-					.frame(width: 40, height: 40)
-					.background(Color.accentColor.gradient, in: Circle())
-					.accessibilityHidden(true)
-				VStack(alignment: .leading, spacing: 2) {
-					HStack(alignment: .firstTextBaseline) {
-						Text(row.fromContactName ?? sender.label).font(.headline)
-						Spacer()
-						Text(words.rowDate(row.createdAt)).font(.subheadline).foregroundStyle(.secondary)
+			let places = places(row)
+			if !places.isEmpty {
+				ScrollView(.horizontal, showsIndicators: false) {
+					HStack(spacing: 6) {
+						ForEach(places, id: \.self) { place in
+							Text(place)
+								.font(.system(size: 13))
+								.foregroundStyle(Theme.onSelected)
+								.padding(.horizontal, 8).padding(.vertical, 3)
+								.background(Theme.chip, in: RoundedRectangle(cornerRadius: 4))
+						}
 					}
+				}
+				.padding(.top, -4)
+			}
+			HStack(alignment: .top, spacing: 12) {
+				Avatar(name: name, key: sender.address, size: 36)
+				VStack(alignment: .leading, spacing: 6) {
 					// The address the mail really came from is always shown: a name alone can be anything.
-					Text(sender.address).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+					(Text(name).font(.system(size: 15, weight: .bold)) + Text(verbatim: " <\(sender.address)>").font(.system(size: 13)).foregroundStyle(Theme.secondaryText))
+						.textSelection(.enabled)
 					Button {
 						withAnimation { showsRecipients.toggle() }
 					} label: {
-						HStack(spacing: 4) {
+						HStack(spacing: 6) {
 							Text(recipientSummary(row)).lineLimit(1)
 							Image(systemName: showsRecipients ? "chevron.up" : "chevron.down").imageScale(.small)
 						}
-						.font(.footnote)
-						.foregroundStyle(.secondary)
+						.font(.system(size: 13))
+						.foregroundStyle(Theme.secondaryText)
+						.frame(minHeight: 28)
 					}
 					.buttonStyle(.plain)
 					if showsRecipients { recipients(row) }
 				}
 			}
+			HStack(spacing: 14) {
+				Text(words.fullDate(row.createdAt)).font(.system(size: 13)).foregroundStyle(Theme.foreground)
+				Button { run(row.starred ? .unstar : .star) } label: {
+					Image(systemName: row.starred ? "star.fill" : "star")
+						.font(.system(size: 17))
+						.foregroundStyle(row.starred ? Theme.star : Theme.foreground)
+						.frame(width: 36, height: 36)
+				}
+				.buttonStyle(.plain)
+				.accessibilityLabel(Text(row.starred ? "Remove star" : "Star"))
+				Spacer()
+			}
 		}
-		.padding(16)
+		.foregroundStyle(Theme.foreground)
+		.padding(.horizontal, 16)
+		.padding(.top, 14)
+		.padding(.bottom, 4)
 	}
 
 	private func recipientSummary(_ row: MessageRow) -> String {
@@ -155,7 +211,7 @@ struct MessageView: View {
 		let others = MailAddress.list(row.ccAddr ?? "").count
 		let first = names.prefix(2).joined(separator: ", ")
 		let more = names.count - min(names.count, 2) + others
-		return more > 0 ? words.text("To: %@ and %lld more", first, more) : words.text("To: %@", first)
+		return more > 0 ? words.text("to %@ and %lld more", first, more) : words.text("to %@", first)
 	}
 
 	private func recipients(_ row: MessageRow) -> some View {
@@ -207,7 +263,7 @@ struct MessageView: View {
 							.font(.footnote)
 							.frame(maxWidth: .infinity, alignment: .leading)
 							.padding(10)
-							.background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+							.background(Theme.chip, in: RoundedRectangle(cornerRadius: 10))
 					}
 					.buttonStyle(.plain)
 					.padding(.horizontal, 16)
@@ -258,7 +314,7 @@ struct MessageView: View {
 				Divider().padding(.leading, 16)
 			}
 		}
-		.background(Color(.secondarySystemBackground))
+		.background(Theme.rowRead)
 		.accessibilityElement(children: .contain)
 		.accessibilityLabel(Text("Other messages of this conversation"))
 	}
@@ -280,7 +336,7 @@ struct MessageView: View {
 						if model.loadingAttachmentId == attachment.id { ProgressView() }
 					}
 					.padding(12)
-					.background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+					.background(Theme.chip, in: RoundedRectangle(cornerRadius: 12))
 				}
 				.buttonStyle(.plain)
 				.disabled(model.loadingAttachmentId != nil)

@@ -1,20 +1,24 @@
 import SwiftUI
 import MailflareKit
 
-/// The root: the account, its mailboxes and folders with their unread counts, and the other areas.
-struct MailboxListView: View {
+/// The sidebar of the web interface: writing, the folders with their unread counts, the
+/// categories, the user's own labels, and the other areas.
+struct SidebarView: View {
 	let session: AccountSession
-	@Environment(AppModel.self) private var model
+	@Environment(Shell.self) private var shell
+	@Environment(ComposeCoordinator.self) private var composer
 	@State private var tree = MailboxTree()
 	@State private var waiting: [OutgoingMessage] = []
-	@Environment(ComposeCoordinator.self) private var composer
 	@AppStorage("list.conversations") private var conversations = true
+	@AppStorage("sidebar.moreFolders") private var showsMoreFolders = false
 	private let words = Presentation.current
 
-	private static let folders: [SystemFolder] = [.inbox, .starred, .snoozed, .scheduled, .sent, .drafts, .archived, .spam, .trash, .all]
+	private static let mainFolders: [SystemFolder] = [.inbox, .starred, .all, .sent, .drafts]
+	private static let moreFolders: [SystemFolder] = [.snoozed, .scheduled, .archived, .spam, .trash]
+	private static let categories: [SystemFolder] = [.invoices, .promotions, .social, .orders]
 
-	private func scope(_ folder: SystemFolder, mailboxId: String? = nil, folderId: String? = nil) -> Route {
-		.list(ListScope(mailboxId: mailboxId, folder: folder, folderId: folderId, conversations: conversations))
+	private func scope(_ folder: SystemFolder, mailboxId: String? = nil, folderId: String? = nil) -> ListScope {
+		ListScope(mailboxId: mailboxId, folder: folder, folderId: folderId, conversations: conversations)
 	}
 
 	private func unread(_ folder: SystemFolder) -> Int {
@@ -23,64 +27,103 @@ struct MailboxListView: View {
 		return [.drafts, .scheduled].contains(folder) ? count?.total ?? 0 : count?.unread ?? 0
 	}
 
+	private func isCurrent(_ scope: ListScope) -> Bool {
+		shell.path.isEmpty && shell.scope.folder == scope.folder && shell.scope.folderId == scope.folderId && shell.scope.mailboxId == scope.mailboxId
+	}
+
+	private func folder(_ folder: SystemFolder) -> some View {
+		let target = scope(folder)
+		return SidebarRow(title: words.name(of: folder), symbol: Presentation.symbol(of: folder), count: unread(folder), isCurrent: isCurrent(target)) { shell.show(target) }
+	}
+
 	var body: some View {
-		List {
-			if tree.mailboxes.count > 1 {
-				Section("Mailboxes") {
+		ScrollView {
+			VStack(alignment: .leading, spacing: 2) {
+				HStack(spacing: 12) {
+					Button { shell.showsSidebar = false } label: {
+						Image(systemName: "xmark").font(.system(size: 17)).frame(width: 44, height: 44)
+					}
+					.accessibilityLabel(Text("Close menu"))
+					Logo(size: 30)
+					Text(verbatim: "Mailflare").font(.system(size: 19, weight: .semibold))
+				}
+				.foregroundStyle(Theme.foreground)
+				.padding(.bottom, 10)
+
+				Button {
+					shell.showsSidebar = false
+					composer.intent = .new()
+				} label: {
+					HStack(spacing: 14) {
+						Image(systemName: "square.and.pencil").font(.system(size: 18))
+						Text("Compose").font(.system(size: 16))
+						Spacer()
+					}
+					.padding(.horizontal, 14)
+					.frame(height: 50)
+					.foregroundStyle(Theme.onSelected)
+					.background(Theme.selected.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
+					.shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+				}
+				.buttonStyle(.plain)
+				.padding(.bottom, 12)
+
+				if tree.mailboxes.count > 1 {
+					SidebarHeading("Mailboxes")
 					ForEach(tree.mailboxes) { mailbox in
-						NavigationLink(value: scope(.inbox, mailboxId: mailbox.id)) {
-							FolderRow(title: mailbox.displayName ?? mailbox.address, subtitle: mailbox.displayName == nil ? nil : mailbox.address,
-							          symbol: mailbox.isShared ? "person.2.crop.square.stack" : "envelope",
-							          count: tree.counts.mailboxes.first { $0.mailboxId == mailbox.id }?.unread ?? 0)
-						}
+						let target = scope(.inbox, mailboxId: mailbox.id)
+						SidebarRow(title: mailbox.displayName ?? mailbox.address, symbol: mailbox.isShared ? "person.2" : "envelope",
+						           count: tree.counts.mailboxes.first { $0.mailboxId == mailbox.id }?.unread ?? 0, isCurrent: isCurrent(target)) { shell.show(target) }
 					}
+					SidebarDivider()
 				}
-			}
-			if !waiting.isEmpty {
-				Section {
-					NavigationLink(value: Route.outbox) {
-						FolderRow(title: Presentation.current.text("Outbox"), symbol: waiting.contains { $0.state.kind == .failed } ? "exclamationmark.circle" : "arrow.up.circle",
-						          tint: waiting.contains { $0.state.kind == .failed } ? .red : nil, count: waiting.count)
+
+				SidebarHeading(tree.mailboxes.count > 1 ? "All mailboxes" : "Mailbox")
+				ForEach(Self.mainFolders, id: \.self) { folder($0) }
+				if !waiting.isEmpty {
+					let failed = waiting.contains { $0.state.kind == .failed }
+					SidebarRow(title: words.text("Outbox"), symbol: failed ? "exclamationmark.circle" : "arrow.up.circle", tint: failed ? .red : nil, count: waiting.count, isCurrent: false) { shell.open(.outbox) }
+				}
+				Button {
+					withAnimation { showsMoreFolders.toggle() }
+				} label: {
+					HStack(spacing: 14) {
+						Image(systemName: showsMoreFolders ? "chevron.up" : "chevron.down").font(.system(size: 13)).frame(width: 22)
+						Text(showsMoreFolders ? "Fewer folders" : "More folders").font(.system(size: 15))
+						Spacer()
 					}
+					.padding(.horizontal, 14)
+					.frame(height: 44)
+					.foregroundStyle(Theme.secondaryText)
+					.contentShape(Rectangle())
 				}
-			}
-			Section(tree.mailboxes.count > 1 ? "All mailboxes" : "Mail") {
-				ForEach(Self.folders, id: \.self) { folder in
-					NavigationLink(value: scope(folder)) {
-						FolderRow(title: words.name(of: folder), symbol: Presentation.symbol(of: folder), count: unread(folder))
-					}
-				}
-			}
-			if !tree.folders.isEmpty {
-				Section("Folders") {
+				.buttonStyle(.plain)
+				if showsMoreFolders { ForEach(Self.moreFolders, id: \.self) { folder($0) } }
+
+				SidebarDivider()
+				SidebarHeading("Categories")
+				ForEach(Self.categories, id: \.self) { folder($0) }
+
+				if !tree.folders.isEmpty {
+					SidebarDivider()
+					SidebarHeading("Labels")
 					ForEach(tree.folders) { folder in
-						NavigationLink(value: scope(.inbox, mailboxId: folder.mailboxId, folderId: folder.id)) {
-							FolderRow(title: folder.name, symbol: "folder", tint: Color(hex: folder.color), count: tree.counts.customFolders[folder.id]?.unread ?? 0)
-						}
+						let target = scope(.inbox, mailboxId: folder.mailboxId, folderId: folder.id)
+						SidebarRow(title: folder.name, symbol: "folder", tint: Color(hex: folder.color), count: tree.counts.customFolders[folder.id]?.unread ?? 0, isCurrent: isCurrent(target)) { shell.show(target) }
 					}
 				}
-			}
-			Section("More") {
-				NavigationLink(value: Route.web(.calendar)) { Label("Calendar", systemImage: "calendar") }
-				NavigationLink(value: Route.web(.drive)) { Label("Drive", systemImage: "externaldrive") }
-				NavigationLink(value: Route.appSettings) { Label("Settings", systemImage: "gearshape") }
+
+				SidebarDivider()
+				SidebarRow(title: words.text("Calendar"), symbol: "calendar", count: 0, isCurrent: false) { shell.open(.web(.calendar)) }
+				SidebarRow(title: words.text("Drive"), symbol: "externaldrive", count: 0, isCurrent: false) { shell.open(.web(.drive)) }
 				if session.account.isAdmin {
-					NavigationLink(value: Route.web(.admin)) { Label("Administration", systemImage: "wrench.and.screwdriver") }
+					SidebarRow(title: words.text("Administration"), symbol: "wrench.and.screwdriver", count: 0, isCurrent: false) { shell.open(.web(.admin)) }
 				}
+				SidebarRow(title: words.text("Settings"), symbol: "gearshape", count: 0, isCurrent: false) { shell.open(.appSettings) }
 			}
-		}
-		.listStyle(.insetGrouped)
-		.navigationTitle("Mailboxes")
-		.toolbar {
-			ToolbarItem(placement: .topBarTrailing) { AccountSwitcher(session: session) }
-			ToolbarItem(placement: .bottomBar) { Spacer() }
-			ToolbarItem(placement: .bottomBar) {
-				Button { composer.intent = .new() } label: { Label("New message", systemImage: "square.and.pencil") }
-			}
-		}
-		.refreshable {
-			Haptics.play(.impact)
-			await session.engine.syncNow()
+			.padding(.horizontal, 12)
+			.padding(.top, 4)
+			.padding(.bottom, 32)
 		}
 		.task {
 			for await tree in session.store.observeMailboxes() { self.tree = tree }
@@ -91,30 +134,55 @@ struct MailboxListView: View {
 	}
 }
 
-struct FolderRow: View {
+private struct SidebarHeading: View {
+	let title: LocalizedStringKey
+	init(_ title: LocalizedStringKey) { self.title = title }
+
+	var body: some View {
+		Text(title)
+			.font(.system(size: 12, weight: .medium))
+			.foregroundStyle(Theme.secondaryText)
+			.padding(.horizontal, 14)
+			.padding(.top, 8)
+			.padding(.bottom, 6)
+			.accessibilityAddTraits(.isHeader)
+	}
+}
+
+private struct SidebarDivider: View {
+	var body: some View {
+		Rectangle().fill(Theme.border).frame(height: 1).padding(.vertical, 8)
+	}
+}
+
+/// One entry of the sidebar. Its name is bold while it holds unread mail, as on the web.
+struct SidebarRow: View {
 	let title: String
-	var subtitle: String?
 	let symbol: String
 	var tint: Color?
 	let count: Int
+	let isCurrent: Bool
+	let action: () -> Void
 
 	var body: some View {
-		HStack {
-			Label {
-				VStack(alignment: .leading, spacing: 2) {
-					Text(title)
-					if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+		Button(action: action) {
+			HStack(spacing: 14) {
+				Image(systemName: symbol).font(.system(size: 17)).foregroundStyle(tint ?? Theme.foreground).frame(width: 22)
+				Text(title).font(.system(size: 15, weight: isCurrent || count > 0 ? .semibold : .regular)).lineLimit(1)
+				Spacer()
+				if count > 0 {
+					Text(count, format: .number).font(.system(size: 13, weight: .medium).monospacedDigit())
 				}
-			} icon: {
-				Image(systemName: symbol).foregroundStyle(tint ?? Color.accentColor)
 			}
-			Spacer()
-			if count > 0 {
-				Text(count, format: .number).foregroundStyle(.secondary).monospacedDigit()
-			}
+			.padding(.horizontal, 14)
+			.frame(height: 44)
+			.foregroundStyle(Theme.foreground)
+			.background(isCurrent ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 14))
+			.contentShape(Rectangle())
 		}
-		.accessibilityElement(children: .combine)
+		.buttonStyle(.plain)
 		.accessibilityLabel(count > 0 ? Text("\(title), \(count) unread") : Text(title))
+		.accessibilityAddTraits(isCurrent ? .isSelected : [])
 	}
 }
 
@@ -135,11 +203,8 @@ struct AccountSwitcher: View {
 				Button("Add account", systemImage: "plus") { model.beginAddingAccount() }
 			}
 		} label: {
-			Text(initials(session.account.name.isEmpty ? session.account.email : session.account.name))
-				.font(.footnote.bold())
-				.foregroundStyle(.white)
-				.frame(width: 30, height: 30)
-				.background(Color.accentColor, in: Circle())
+			Avatar(name: session.account.name.isEmpty ? session.account.email : session.account.name, key: session.account.email, size: 38)
+				.frame(width: 44, height: 44)
 		}
 		.accessibilityLabel(Text("Account: \(session.account.email)"))
 	}

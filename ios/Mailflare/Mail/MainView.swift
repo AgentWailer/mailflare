@@ -1,10 +1,11 @@
 import SwiftUI
 import MailflareKit
 
-/// The signed-in app: mailboxes at the root, a list of mail on top, a message on top of that.
+/// The signed-in app as the web lays it out on a phone: a list of mail, a message on top of
+/// it, and the folders in a sidebar that slides in over both.
 struct MainView: View {
 	let session: AccountSession
-	@State private var path: [Route]
+	@State private var shell: Shell
 	@Environment(\.scenePhase) private var scenePhase
 	@Environment(AppModel.self) private var model
 	@State private var composer = ComposeCoordinator()
@@ -13,12 +14,13 @@ struct MainView: View {
 		self.session = session
 		// Open where the user left, on the inbox the first time.
 		let saved = (try? session.store.setting(SettingKey.lastScope)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(ListScope.self, from: Data($0.utf8)) }
-		_path = State(initialValue: [.list(saved ?? ListScope(folder: .inbox))])
+		_shell = State(initialValue: Shell(scope: saved ?? ListScope(folder: .inbox)))
 	}
 
 	var body: some View {
-		NavigationStack(path: $path) {
-			MailboxListView(session: session)
+		NavigationStack(path: $shell.path) {
+			MessageListView(scope: shell.scope, session: session)
+				.id(shell.scope)
 				.navigationDestination(for: Route.self) { route in
 					switch route {
 					case .list(let scope): MessageListView(scope: scope, session: session)
@@ -29,7 +31,10 @@ struct MainView: View {
 					}
 				}
 		}
+		.overlay { sidebar }
 		.environment(composer)
+		.environment(shell)
+		.tint(Theme.primary)
 		.sheet(item: $composer.intent) { intent in
 			ComposeView(intent: intent, session: session)
 		}
@@ -45,7 +50,7 @@ struct MainView: View {
 			guard let id else { return }
 			model.messageToOpen = nil
 			composer.intent = nil
-			if path.last != .message(id) { path.append(.message(id)) }
+			if shell.path.last != .message(id) { shell.open(.message(id)) }
 		}
 		.task { await model.askForNotifications() }
 		.onChange(of: scenePhase) { _, phase in
@@ -59,6 +64,33 @@ struct MainView: View {
 			await RealtimeListener(access: session.api.access, sessionToken: session.account.sessionToken).run {
 				await engine.syncNow()
 			}
+		}
+	}
+
+	/// The sidebar over a dimmed app, closed by tapping beside it or dragging it away.
+	private var sidebar: some View {
+		GeometryReader { proxy in
+			let width = min(proxy.size.width * 0.85, 360)
+			ZStack(alignment: .leading) {
+				if shell.showsSidebar {
+					Color.black.opacity(0.4)
+						.ignoresSafeArea()
+						.onTapGesture { shell.showsSidebar = false }
+						.accessibilityLabel(Text("Close menu"))
+						.accessibilityAddTraits(.isButton)
+						.transition(.opacity)
+					SidebarView(session: session)
+						.frame(width: width)
+						.background(Theme.background.ignoresSafeArea())
+						.clipShape(UnevenRoundedRectangle(bottomTrailingRadius: 24, topTrailingRadius: 24).inset(by: 0))
+						.ignoresSafeArea(edges: .bottom)
+						.gesture(DragGesture(minimumDistance: 20).onEnded { drag in
+							if drag.translation.width < -60 { shell.showsSidebar = false }
+						})
+						.transition(.move(edge: .leading))
+				}
+			}
+			.animation(.easeOut(duration: 0.22), value: shell.showsSidebar)
 		}
 	}
 }

@@ -36,6 +36,7 @@
 		79FA21D877C2F43731FEAB84 /* MessageModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F6FAB48BECB1D238D54CE8E /* MessageModel.swift */; };
 		84105ACEBD278DC860888EFF /* WebAreaView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7818EE14A4EB112A1112DB5 /* WebAreaView.swift */; };
 		899F516C93280F30DE459EA0 /* MailBodyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98C9B7B629502B07168AEF19 /* MailBodyView.swift */; };
+		904F6659D99C5B25A472CB0C /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64DC182B7288F1E7F8D67459 /* Theme.swift */; };
 		914FDA1C934320E173085D5F /* MessageListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60854C2D14D6C727E1464F32 /* MessageListView.swift */; };
 		98D359E8B9F3E86B3C66E06F /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED9AE53A2F06897281F7BE4B /* MainView.swift */; };
 		9E48435D861292DAA2B343BA /* MessageListModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 052E305D9BF3F7D296F10BA0 /* MessageListModelTests.swift */; };
@@ -101,6 +102,7 @@
 		60854C2D14D6C727E1464F32 /* MessageListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageListView.swift; sourceTree = "<group>"; };
 		62D5AF6CF6308E752ECD958B /* MessageModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageModelTests.swift; sourceTree = "<group>"; };
 		62DDAFC8291B4F60C39ACF8E /* Connectivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Connectivity.swift; sourceTree = "<group>"; };
+		64DC182B7288F1E7F8D67459 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		65A2F3FE795DE3A708DCE739 /* MailflareApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailflareApp.swift; sourceTree = "<group>"; };
 		76FA1160FD014E61AD363079 /* AccessKeyParsingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessKeyParsingTests.swift; sourceTree = "<group>"; };
 		78462848D288432FE4C98E44 /* MailActionControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailActionControls.swift; sourceTree = "<group>"; };
@@ -206,6 +208,7 @@
 				060BA86142822C2062D52090 /* Haptics.swift */,
 				AC2FE52762FB1DF0BD379050 /* Messages.swift */,
 				3EF10FA018326DC32EED258D /* Presentation.swift */,
+				64DC182B7288F1E7F8D67459 /* Theme.swift */,
 			);
 			path = Support;
 			sourceTree = "<group>";
@@ -525,6 +528,7 @@
 				3FC9C004310159D8E88312B1 /* SearchModel.swift in Sources */,
 				31AF4807560B22CB624FB970 /* SearchResultsView.swift in Sources */,
 				05A5E68B0087D758A5249D76 /* SetupViews.swift in Sources */,
+				904F6659D99C5B25A472CB0C /* Theme.swift in Sources */,
 				84105ACEBD278DC860888EFF /* WebAreaView.swift in Sources */,
 				40B61A0271483164D624888B /* WebSession.swift in Sources */,
 			);
@@ -636,7 +640,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 4F3M4YYQN3;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -698,7 +702,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 4F3M4YYQN3;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

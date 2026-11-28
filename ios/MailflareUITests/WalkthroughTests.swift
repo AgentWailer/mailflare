@@ -64,8 +64,34 @@ final class WalkthroughTests: XCTestCase {
 		}
 	}
 
+	/// One step back: the reader's own arrow, or the system's on the screens that keep its bar.
 	@MainActor private func back(_ app: XCUIApplication) {
-		app.navigationBars.buttons.element(boundBy: 0).tap()
+		let own = app.buttons["Zurück"].firstMatch
+		if own.exists { own.tap() } else { app.navigationBars.buttons.element(boundBy: 0).tap() }
+	}
+
+	/// The list on screen is named in the line under the header.
+	@MainActor private func expectList(_ name: String, in app: XCUIApplication, _ what: String) {
+		expect(app.staticTexts.matching(NSPredicate(format: "identifier == 'list.title' AND label == %@", name)).firstMatch, what)
+	}
+
+	@MainActor private func openMenu(_ app: XCUIApplication) {
+		if !app.buttons["Verfassen"].exists { app.buttons["Menü"].firstMatch.tap() }
+		expect(app.buttons["Verfassen"], "The sidebar")
+	}
+
+	/// An entry of the sidebar by its name; one with unread mail reads "name, n ungelesen".
+	@MainActor private func entry(_ name: String, in app: XCUIApplication) -> XCUIElement {
+		app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", name, name + ",")).firstMatch
+	}
+
+	@MainActor private func openFolder(_ name: String, in app: XCUIApplication) {
+		openMenu(app)
+		let target = entry(name, in: app)
+		if !target.waitForExistence(timeout: 2), app.buttons["Weitere Ordner"].exists { app.buttons["Weitere Ordner"].tap() }
+		expect(target, "\(name) in the sidebar")
+		if !target.isHittable { app.swipeUp() }
+		target.tap()
 	}
 
 	@MainActor private func expect(_ element: XCUIElement, _ what: String, timeout: TimeInterval = 20) {
@@ -136,7 +162,7 @@ final class WalkthroughTests: XCTestCase {
 		var app = signInFresh()
 
 		// The inbox fills from the first sync.
-		expect(app.navigationBars["Posteingang"], "The inbox")
+		expectList("Posteingang", in: app, "The inbox")
 		let thread = app.staticTexts["Re: Termin am Donnerstag"].firstMatch
 		expect(thread, "The newest message of the conversation", timeout: 40)
 		expect(app.staticTexts["Gerade aktualisiert"], "A finished first sync", timeout: 60)
@@ -147,24 +173,21 @@ final class WalkthroughTests: XCTestCase {
 		// The reader: a conversation with an attachment.
 		thread.tap()
 		expect(app.staticTexts["Unterlagen.pdf"], "The attachment of the opened message")
-		expect(app.staticTexts["anna.krueger@example.org"], "The sender's address under the name")
+		expect(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'anna.krueger@example.org'")).firstMatch, "The sender's address beside the name")
 		expect(app.webViews.staticTexts["Prima, dann bis Donnerstag. Die Unterlagen hängen an."], "The text of the message")
 		sleep(1)
 		capture("05-reader")
 		back(app)
 
 		// Categories: the list is swapped, the row of categories stays.
-		tapCategory("Rechnungen", in: app)
-		expect(app.staticTexts["Ihre Abrechnung für November"], "The invoice under Rechnungen")
+		tapCategory("Rechnung", in: app)
+		expect(app.staticTexts["Ihre Abrechnung für November"], "The invoice under Rechnung")
 		// The invoice is also part of the general inbox; the swap shows in what is gone.
 		XCTAssertTrue(app.staticTexts["Elternabend am 9. Dezember"].waitForNonExistence(timeout: 10), "Only invoices are listed")
 		capture("06-invoices")
 
 		// An HTML newsletter, reached through the list of all mail.
-		back(app)
-		expect(app.navigationBars["Postfächer"], "The mailbox list")
-		app.swipeUp()
-		app.staticTexts["Alle Mails"].firstMatch.tap()
+		openFolder("Alle E-Mails", in: app)
 		let newsletter = app.staticTexts["Neu im Dezember: Lesungen und Öffnungszeiten"].firstMatch
 		expect(newsletter, "The newsletter among all mail")
 		newsletter.tap()
@@ -174,22 +197,22 @@ final class WalkthroughTests: XCTestCase {
 		capture("07-newsletter")
 		back(app)
 
-		// The root list.
-		back(app)
-		expect(app.navigationBars["Postfächer"], "The mailbox list")
-		XCTAssertTrue(app.staticTexts["Haus"].waitForExistence(timeout: 5), "The user's own folder")
-		XCTAssertFalse(app.staticTexts["Verwaltung"].exists, "Administration is for administrators")
-		capture("09-mailboxes-lower")
-		app.swipeDown()
-		XCTAssertTrue(app.staticTexts["Team"].waitForExistence(timeout: 5), "The shared mailbox")
+		// The sidebar.
+		openMenu(app)
+		XCTAssertTrue(entry("Team", in: app).waitForExistence(timeout: 5), "The shared mailbox")
+		sleep(1)
 		capture("08-mailboxes")
 		app.swipeUp()
+		XCTAssertTrue(entry("Haus", in: app).waitForExistence(timeout: 5), "The user's own folder")
+		XCTAssertFalse(entry("Verwaltung", in: app).exists, "Administration is for administrators")
+		sleep(1)
+		capture("09-mailboxes-lower")
 
 		// An area without a native screen opens as its web page, signed in as the same account.
 		// Over the test server's plain http the page arrives without its styles and scripts:
 		// Mailflare's pages tell the browser to load every part over https. What can be seen
 		// here is that the page is served to a signed-in user and does not ask to sign in.
-		app.staticTexts["Kalender"].firstMatch.tap()
+		openFolder("Kalender", in: app)
 		expect(app.webViews.firstMatch, "The calendar's web page")
 		sleep(4)
 		capture("09b-web-calendar")
@@ -199,7 +222,7 @@ final class WalkthroughTests: XCTestCase {
 		back(app)
 
 		// App settings.
-		app.staticTexts["Einstellungen"].firstMatch.tap()
+		openFolder("Einstellungen", in: app)
 		expect(app.staticTexts["Mails offline behalten"], "The app settings")
 		capture("10-settings")
 		app.swipeUp()
@@ -208,8 +231,7 @@ final class WalkthroughTests: XCTestCase {
 		back(app)
 
 		// Give the content of the window time to arrive, then cut the connection.
-		app.swipeDown()
-		app.staticTexts["Posteingang"].firstMatch.tap()
+		openFolder("Posteingang", in: app)
 		// "Gerade aktualisiert", or "Aktualisiert vor 1 Min." when the walk-through took a while.
 		expect(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] 'aktualisiert'")).firstMatch, "An up-to-date inbox", timeout: 60)
 		sleep(5)
@@ -227,15 +249,13 @@ final class WalkthroughTests: XCTestCase {
 		XCTAssertFalse(app.staticTexts["Noch nicht auf diesem Gerät"].exists, "The message is on the device")
 		capture("13-offline-reader")
 		back(app)
-		back(app)
-		expect(app.navigationBars["Postfächer"], "The mailbox list offline")
 		for (folder, subject, text) in [
 			("Team", "Frage zur Bestellung", "Guten Tag, wann wird meine Bestellung geliefert?"),
 			("Zurückgestellt", "Unterlagen nachreichen", "Bitte reichen Sie die Unterlagen bis Monatsende nach."),
 			("Spam", "Ihr Konto wurde gesperrt", "Bitte bestätigen Sie Ihre Daten."),
 			("Gesendet", "Re: Termin am Donnerstag", "ja, 14 Uhr passt gut."),
 		] {
-			app.staticTexts[folder].firstMatch.tap()
+			openFolder(folder, in: app)
 			let row = app.staticTexts[subject].firstMatch
 			expect(row, "\(subject) in \(folder), offline")
 			row.tap()
@@ -244,19 +264,15 @@ final class WalkthroughTests: XCTestCase {
 			sleep(1)
 			capture("14-offline-\(folder)")
 			back(app)
-			back(app)
-			expect(app.navigationBars["Postfächer"], "The mailbox list again")
 		}
 
 		// Dark appearance of the list and of both kinds of message, still without a connection.
 		app.terminate()
 		app = launch(offline: true, dark: true)
-		// The app reopens on the list that was open last; the mailbox list is one step back.
-		if !app.navigationBars["Postfächer"].waitForExistence(timeout: 8) { back(app) }
-		expect(app.navigationBars["Postfächer"], "The mailbox list in dark")
+		openMenu(app)
 		sleep(1)
 		capture("15-dark-mailboxes")
-		app.staticTexts["Posteingang"].firstMatch.tap()
+		openFolder("Posteingang", in: app)
 		expect(app.staticTexts["Re: Termin am Donnerstag"].firstMatch, "The inbox in dark")
 		sleep(1)
 		capture("16-dark-inbox")
@@ -265,9 +281,7 @@ final class WalkthroughTests: XCTestCase {
 		sleep(1)
 		capture("17-dark-plain")
 		back(app)
-		back(app)
-		app.swipeUp()
-		app.staticTexts["Alle Mails"].firstMatch.tap()
+		openFolder("Alle E-Mails", in: app)
 		app.staticTexts["Neu im Dezember: Lesungen und Öffnungszeiten"].firstMatch.tap()
 		expect(app.webViews.staticTexts["Dezember in der Bibliothek"], "The newsletter in dark")
 		sleep(1)
@@ -277,7 +291,7 @@ final class WalkthroughTests: XCTestCase {
 	/// Reading, swiping and selecting change mail at once, reach the server, and survive a start without a connection.
 	@MainActor func testActions() throws {
 		var app = signInFresh(capturing: false)
-		expect(app.navigationBars["Posteingang"], "The inbox")
+		expectList("Posteingang", in: app, "The inbox")
 		let invoice = app.staticTexts["Ihre Abrechnung für November"].firstMatch
 		expect(invoice, "An unread message", timeout: 40)
 		expect(app.staticTexts["Gerade aktualisiert"], "A finished first sync", timeout: 60)
@@ -315,25 +329,22 @@ final class WalkthroughTests: XCTestCase {
 		XCTAssertTrue(offer.waitForNonExistence(timeout: 10), "The snoozed message leaves the inbox")
 
 		// Several at once.
-		app.buttons["Auswählen"].tap()
-		app.staticTexts["Rundschreiben Nr. 1"].firstMatch.tap()
-		app.staticTexts["Rundschreiben Nr. 2"].firstMatch.tap()
+		app.buttons["select.m-bulk-00"].firstMatch.tap()
+		app.buttons["select.m-bulk-01"].firstMatch.tap()
+		expect(app.staticTexts["2 ausgewählt"], "The count of ticked rows")
 		capture("24-selection")
 		app.buttons["Löschen"].firstMatch.tap()
 		XCTAssertTrue(app.staticTexts["Rundschreiben Nr. 1"].firstMatch.waitForNonExistence(timeout: 10), "The deleted messages leave the inbox")
 		XCTAssertTrue(app.staticTexts["Rundschreiben Nr. 3"].firstMatch.exists, "The others stay")
 
 		// Everything went where it should.
-		back(app)
-		expect(app.navigationBars["Postfächer"], "The mailbox list")
 		for (folder, subject) in [("Archiv", "Elternabend am 9. Dezember"), ("Zurückgestellt", "Angebot Dach"), ("Papierkorb", "Rundschreiben Nr. 2")] {
-			app.staticTexts[folder].firstMatch.tap()
+			openFolder(folder, in: app)
 			expect(app.staticTexts[subject].firstMatch, "\(subject) under \(folder)")
-			back(app)
 		}
 
 		// Give the server time to take the changes, then act without a connection.
-		app.staticTexts["Posteingang"].firstMatch.tap()
+		openFolder("Posteingang", in: app)
 		sleep(6)
 		app.terminate()
 		app = launch(offline: true)
@@ -356,10 +367,10 @@ final class WalkthroughTests: XCTestCase {
 	/// Searching: the mail on the device at once, then a message only the server still has.
 	@MainActor func testSearch() throws {
 		let app = signInFresh(capturing: false)
-		expect(app.navigationBars["Posteingang"], "The inbox")
+		expectList("Posteingang", in: app, "The inbox")
 		expect(app.staticTexts["Gerade aktualisiert"], "A finished first sync", timeout: 60)
 
-		let field = app.searchFields.firstMatch
+		let field = app.textFields["search"]
 		expect(field, "The search field")
 		field.tap()
 		field.typeText("unterlagen")
@@ -368,7 +379,8 @@ final class WalkthroughTests: XCTestCase {
 		expect(app.staticTexts["Termin am Donnerstag"].firstMatch, "A message is found by its content")
 		capture("40-search-device")
 
-		field.buttons.firstMatch.tap()
+		app.buttons["Suche beenden"].firstMatch.tap()
+		field.tap()
 		field.typeText("archivar")
 		expect(app.staticTexts["Ältere Mails am Server"], "Results from the server")
 		let old = app.staticTexts["Älter als das Offline-Fenster"].firstMatch
@@ -382,7 +394,7 @@ final class WalkthroughTests: XCTestCase {
 	/// Writing a new message with a suggested recipient, and answering one: both end up waiting to be sent.
 	@MainActor func testCompose() throws {
 		let app = signInFresh(capturing: false)
-		expect(app.navigationBars["Posteingang"], "The inbox")
+		expectList("Posteingang", in: app, "The inbox")
 		expect(app.staticTexts["Gerade aktualisiert"], "A finished first sync", timeout: 60)
 
 		// A new message.
@@ -420,9 +432,8 @@ final class WalkthroughTests: XCTestCase {
 
 		// The local test server cannot deliver mail. What was sent must not vanish: it waits in the outbox, or says why it was refused.
 		back(app)
-		back(app)
-		expect(app.navigationBars["Postfächer"], "The mailbox list")
-		let outbox = app.staticTexts["Ausgang"].firstMatch
+		openMenu(app)
+		let outbox = entry("Ausgang", in: app)
 		expect(outbox, "The outbox with the message that could not go out", timeout: 30)
 		outbox.tap()
 		expect(app.staticTexts["Gruß aus dem Simulator"].firstMatch, "The written message in the outbox")

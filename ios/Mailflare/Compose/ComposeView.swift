@@ -65,17 +65,8 @@ struct ComposeView: View {
 					if let error = model.loadError {
 						Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).padding(.bottom, 8)
 					}
-					RecipientField(title: "To", identifier: "compose.to", entries: $model.to, suggest: model.suggestions(for:), entry: model.entry(for:))
-						.padding(.vertical, 8)
-					Divider()
-					if showsCopies || !model.cc.isEmpty || !model.bcc.isEmpty {
-						RecipientField(title: "Cc", identifier: "compose.cc", entries: $model.cc, suggest: model.suggestions(for:), entry: model.entry(for:)).padding(.vertical, 8)
-						Divider()
-						RecipientField(title: "Bcc", identifier: "compose.bcc", entries: $model.bcc, suggest: model.suggestions(for:), entry: model.entry(for:)).padding(.vertical, 8)
-						Divider()
-					}
 					HStack {
-						Text("From").foregroundStyle(.secondary).frame(minWidth: 34, alignment: .leading)
+						Text("From").foregroundStyle(Theme.secondaryText).frame(minWidth: 34, alignment: .leading)
 						if model.senders.count > 1 {
 							Picker("From", selection: $model.from) {
 								ForEach(model.senders) { Text($0.address).tag($0.address) }
@@ -86,14 +77,28 @@ struct ComposeView: View {
 							Text(model.from)
 						}
 						Spacer()
+					}
+					.padding(.vertical, 8)
+					Divider()
+					HStack(alignment: .top) {
+						RecipientField(title: "To", identifier: "compose.to", entries: $model.to, suggest: model.suggestions(for:), entry: model.entry(for:))
 						if !showsCopies && model.cc.isEmpty && model.bcc.isEmpty {
-							Button("Cc/Bcc") { withAnimation { showsCopies = true } }.font(.subheadline)
+							Button("Cc/Bcc") { withAnimation { showsCopies = true } }
+								.font(.system(size: 15))
+								.foregroundStyle(Theme.secondaryText)
+								.padding(.top, 2)
 						}
 					}
 					.padding(.vertical, 8)
 					Divider()
+					if showsCopies || !model.cc.isEmpty || !model.bcc.isEmpty {
+						RecipientField(title: "Cc", identifier: "compose.cc", entries: $model.cc, suggest: model.suggestions(for:), entry: model.entry(for:)).padding(.vertical, 8)
+						Divider()
+						RecipientField(title: "Bcc", identifier: "compose.bcc", entries: $model.bcc, suggest: model.suggestions(for:), entry: model.entry(for:)).padding(.vertical, 8)
+						Divider()
+					}
 					TextField("Subject", text: $model.subject)
-						.font(.headline)
+						.font(.system(size: 16))
 						.padding(.vertical, 10)
 						.accessibilityIdentifier("compose.subject")
 					Divider()
@@ -111,23 +116,53 @@ struct ComposeView: View {
 				.padding(.horizontal, 16)
 			}
 			.scrollDismissesKeyboard(.interactively)
-			.navigationTitle(title)
-			.navigationBarTitleDisplayMode(.inline)
-			.toolbar {
-				ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) }
-				ToolbarItem(placement: .topBarTrailing) {
+			.background(Theme.card)
+			.safeAreaInset(edge: .top, spacing: 0) {
+				// The strip that names the window, as on the web.
+				HStack {
+					Text(title).font(.system(size: 15, weight: .medium)).accessibilityAddTraits(.isHeader)
+					Spacer()
+					Button(action: close) { Image(systemName: "xmark").font(.system(size: 15)).frame(width: 44, height: 44) }
+						.accessibilityLabel(Text("Cancel"))
+				}
+				.foregroundStyle(Theme.foreground)
+				.padding(.leading, 16)
+				.padding(.trailing, 4)
+				.background(Theme.rowRead)
+			}
+			.safeAreaInset(edge: .bottom, spacing: 0) {
+				HStack(spacing: 6) {
+					Button(action: send) {
+						Text("Send")
+							.font(.system(size: 15, weight: .medium))
+							.foregroundStyle(.white)
+							.padding(.horizontal, 22)
+							.frame(height: 44)
+							.background(Theme.action.opacity(model.canSend ? 1 : 0.45), in: Capsule())
+					}
+					.buttonStyle(.plain)
+					.disabled(!model.canSend)
 					Menu {
 						Button("Photo or video", systemImage: "photo") { isPickingPhotos = true }
 						Button("File", systemImage: "doc") { isPickingFiles = true }
 					} label: {
-						Label("Attach", systemImage: "paperclip")
+						Image(systemName: "paperclip").font(.system(size: 18)).frame(width: 44, height: 44)
 					}
+					.accessibilityLabel(Text("Attach"))
+					Spacer()
+					Button {
+						if model.hasContent { isAskingToKeep = true } else { model.discard(); dismiss() }
+					} label: {
+						Image(systemName: "trash").font(.system(size: 17)).frame(width: 44, height: 44)
+					}
+					.accessibilityLabel(Text("Discard"))
 				}
-				ToolbarItem(placement: .confirmationAction) {
-					Button(action: send) { Label("Send", systemImage: "paperplane.fill") }
-						.disabled(!model.canSend)
-				}
+				.foregroundStyle(Theme.foreground)
+				.padding(.horizontal, 12)
+				.padding(.vertical, 6)
+				.background(Theme.card)
 			}
+			.toolbar(.hidden, for: .navigationBar)
 			.overlay { if model.isLoading { ProgressView() } }
 			.task { await model.load() }
 			.confirmationDialog("Keep this message?", isPresented: $isAskingToKeep, titleVisibility: .visible) {

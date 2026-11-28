@@ -1,59 +1,102 @@
 import SwiftUI
 import MailflareKit
 
+/// One row of a list, laid out as the web lays it out on a phone: a tick box, who and when,
+/// the subject, one line of the text, and the star at the lower right.
 struct MessageRowView: View {
 	let item: ListItem
 	let showsThread: Bool
+	var isSelected = false
+	/// Nil where rows cannot be ticked or starred, such as search results.
+	var onSelect: (() -> Void)?
+	var onStar: (() -> Void)?
 	private let words = Presentation.current
 
 	private var row: MessageRow { item.message }
 	private var isUnread: Bool { showsThread ? item.threadUnread > 0 || !row.read : !row.read }
+	var background: Color { isSelected ? Theme.selected : isUnread ? Theme.rowUnread : Theme.rowRead }
 
 	var body: some View {
-		HStack(alignment: .top, spacing: 8) {
+		HStack(alignment: .top, spacing: 0) {
+			if let onSelect {
+				Button(action: onSelect) {
+					Checkbox(isOn: isSelected).frame(width: 44, height: 44)
+				}
+				.buttonStyle(.plain)
+				.accessibilityLabel(Text(isSelected ? "Deselect" : "Select"))
+				.accessibilityIdentifier("select." + row.id)
+				.padding(.top, -10)
+			}
 			Circle()
-				.fill(isUnread ? Color.accentColor : .clear)
-				.frame(width: 9, height: 9)
-				.padding(.top, 6)
-			VStack(alignment: .leading, spacing: 2) {
-				HStack(alignment: .firstTextBaseline) {
+				.fill(isUnread ? Theme.primary : .clear)
+				.frame(width: 7, height: 7)
+				.padding(.top, 8)
+				.padding(.trailing, 6)
+				.accessibilityHidden(true)
+			VStack(alignment: .leading, spacing: 3) {
+				HStack(alignment: .firstTextBaseline, spacing: 8) {
 					Text(words.correspondent(of: row))
-						.font(.headline.weight(isUnread ? .semibold : .regular))
+						.font(.system(size: 16, weight: isUnread ? .semibold : .regular))
 						.lineLimit(1)
 					if showsThread && item.threadCount > 1 {
 						Text(item.threadCount, format: .number)
-							.font(.caption.monospacedDigit())
-							.foregroundStyle(.secondary)
+							.font(.system(size: 13).monospacedDigit())
+							.foregroundStyle(Theme.secondaryText)
 					}
 					Spacer(minLength: 8)
-					if row.starred { Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow) }
-					if row.attachmentCount > 0 { Image(systemName: "paperclip").font(.caption).foregroundStyle(.secondary) }
 					Text(words.rowDate(row.createdAt))
-						.font(.subheadline)
-						.foregroundStyle(.secondary)
+						.font(.system(size: 12, weight: isUnread ? .semibold : .regular).monospacedDigit())
+						.foregroundStyle(isUnread ? Theme.foreground : Theme.secondaryText)
 				}
-				Text(words.subject(of: row))
-					.font(.subheadline.weight(isUnread ? .medium : .regular))
-					.lineLimit(1)
-				if let snippet = row.snippet, !snippet.isEmpty {
-					Text(snippet)
-						.font(.subheadline)
-						.foregroundStyle(.secondary)
-						.lineLimit(2)
+				HStack(spacing: 6) {
+					Text(words.subject(of: row))
+						.font(.system(size: 16, weight: isUnread ? .semibold : .regular))
+						.lineLimit(1)
+					if row.attachmentCount > 0 { Image(systemName: "paperclip").font(.system(size: 13)).foregroundStyle(Theme.secondaryText) }
 				}
-				if !row.labels.isEmpty {
-					HStack(spacing: 4) {
-						ForEach(row.labels.prefix(3), id: \.id) { label in
-							Text(label.name)
-								.font(.caption2)
-								.padding(.horizontal, 6).padding(.vertical, 2)
-								.background((Color(hex: label.color) ?? .gray).opacity(0.18), in: Capsule())
+				HStack(alignment: .bottom, spacing: 8) {
+					VStack(alignment: .leading, spacing: 5) {
+						if let snippet = row.snippet, !snippet.isEmpty {
+							Text(snippet)
+								.font(.system(size: 14))
+								.foregroundStyle(Theme.secondaryText)
+								.lineLimit(1)
 						}
+						if !row.labels.isEmpty {
+							HStack(spacing: 4) {
+								ForEach(row.labels.prefix(3), id: \.id) { label in
+									HStack(spacing: 4) {
+										Circle().fill(Color(hex: label.color) ?? .gray).frame(width: 7, height: 7)
+										Text(label.name).font(.system(size: 12))
+									}
+									.padding(.horizontal, 5).padding(.vertical, 2)
+									.background(Theme.chip, in: RoundedRectangle(cornerRadius: 4))
+								}
+							}
+						}
+					}
+					Spacer(minLength: 0)
+					if let onStar {
+						Button(action: onStar) {
+							Image(systemName: row.starred ? "star.fill" : "star")
+								.font(.system(size: 19))
+								.foregroundStyle(row.starred ? Theme.star : Theme.secondaryText)
+								.frame(width: 36, height: 30)
+						}
+						.buttonStyle(.plain)
+						.accessibilityLabel(Text(row.starred ? "Remove star" : "Star"))
+					} else if row.starred {
+						Image(systemName: "star.fill").font(.system(size: 15)).foregroundStyle(Theme.star)
 					}
 				}
 			}
 		}
-		.accessibilityElement(children: .combine)
+		.padding(.leading, onSelect == nil ? 16 : 4)
+		.padding(.trailing, 10)
+		.padding(.vertical, 12)
+		.foregroundStyle(Theme.foreground)
+		.contentShape(Rectangle())
+		.accessibilityElement(children: .contain)
 		.accessibilityLabel(accessibilityText)
 	}
 
