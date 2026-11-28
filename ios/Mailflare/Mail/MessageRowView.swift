@@ -7,12 +7,16 @@ struct MessageRowView: View {
 	let item: ListItem
 	let showsThread: Bool
 	var isSelected = false
+	/// The web's compact density: the same row with smaller text and less air.
+	var compact = false
 	/// Nil where rows cannot be ticked or starred, such as search results.
 	var onSelect: (() -> Void)?
 	var onStar: (() -> Void)?
 	private let words = Presentation.current
 
 	private var row: MessageRow { item.message }
+	private var titleSize: CGFloat { compact ? 13 : 16 }
+	private var snippetSize: CGFloat { compact ? 12 : 14 }
 	private var isUnread: Bool { showsThread ? item.threadUnread > 0 || !row.read : !row.read }
 	var background: Color { isSelected ? Theme.selected : isUnread ? Theme.rowUnread : Theme.rowRead }
 
@@ -25,18 +29,18 @@ struct MessageRowView: View {
 				.buttonStyle(.plain)
 				.accessibilityLabel(Text(isSelected ? "Deselect" : "Select"))
 				.accessibilityIdentifier("select." + row.id)
-				.padding(.top, -10)
+				.padding(.top, compact ? -13 : -10)
 			}
 			Circle()
 				.fill(isUnread ? Theme.primary : .clear)
 				.frame(width: 7, height: 7)
-				.padding(.top, 8)
+				.padding(.top, compact ? 5 : 8)
 				.padding(.trailing, 6)
 				.accessibilityHidden(true)
-			VStack(alignment: .leading, spacing: 3) {
+			VStack(alignment: .leading, spacing: compact ? 1 : 3) {
 				HStack(alignment: .firstTextBaseline, spacing: 8) {
 					Text(words.correspondent(of: row))
-						.font(.system(size: 16, weight: isUnread ? .semibold : .regular))
+						.font(.system(size: titleSize, weight: isUnread ? .semibold : .regular))
 						.lineLimit(1)
 					if showsThread && item.threadCount > 1 {
 						Text(item.threadCount, format: .number)
@@ -50,7 +54,7 @@ struct MessageRowView: View {
 				}
 				HStack(spacing: 6) {
 					Text(words.subject(of: row))
-						.font(.system(size: 16, weight: isUnread ? .semibold : .regular))
+						.font(.system(size: titleSize, weight: isUnread ? .semibold : .regular))
 						.lineLimit(1)
 					if row.attachmentCount > 0 { Image(systemName: "paperclip").font(.system(size: 13)).foregroundStyle(Theme.secondaryText) }
 				}
@@ -58,7 +62,7 @@ struct MessageRowView: View {
 					VStack(alignment: .leading, spacing: 5) {
 						if let snippet = row.snippet, !snippet.isEmpty {
 							Text(snippet)
-								.font(.system(size: 14))
+								.font(.system(size: snippetSize))
 								.foregroundStyle(Theme.secondaryText)
 								.lineLimit(1)
 						}
@@ -79,9 +83,9 @@ struct MessageRowView: View {
 					if let onStar {
 						Button(action: onStar) {
 							Image(systemName: row.starred ? "star.fill" : "star")
-								.font(.system(size: 19))
+								.font(.system(size: compact ? 16 : 19))
 								.foregroundStyle(row.starred ? Theme.star : Theme.secondaryText)
-								.frame(width: 36, height: 30)
+								.frame(width: 36, height: compact ? 20 : 30)
 						}
 						.buttonStyle(.plain)
 						.accessibilityLabel(Text(row.starred ? "Remove star" : "Star"))
@@ -93,7 +97,7 @@ struct MessageRowView: View {
 		}
 		.padding(.leading, onSelect == nil ? 16 : 4)
 		.padding(.trailing, 10)
-		.padding(.vertical, 12)
+		.padding(.vertical, compact ? 6 : 12)
 		.foregroundStyle(Theme.foreground)
 		.contentShape(Rectangle())
 		.accessibilityElement(children: .contain)
