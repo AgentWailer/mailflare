@@ -13,6 +13,11 @@ struct SetupStep<Fields: View>: View {
 	var body: some View {
 		ScrollView {
 			VStack(alignment: .leading, spacing: 20) {
+				HStack(spacing: 10) {
+					Logo(size: 36)
+					Text(verbatim: "Mailflare").font(.system(size: 20, weight: .bold)).foregroundStyle(Theme.primary)
+				}
+				.padding(.bottom, 4)
 				Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
 				Text(explanation).font(.body).foregroundStyle(.secondary)
 				fields

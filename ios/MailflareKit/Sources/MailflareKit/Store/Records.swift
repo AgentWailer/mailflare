@@ -7,7 +7,7 @@ public enum SystemFolder: String, CaseIterable, Codable, Hashable, Sendable {
 	case starred, snoozed, scheduled, sent, drafts, archived, spam, trash, all
 
 	/// The categories shown as a row above the inbox.
-	public static let categories: [SystemFolder] = [.inbox, .invoices, .orders, .promotions, .social]
+	public static let categories: [SystemFolder] = [.inbox, .invoices, .promotions, .social, .orders]
 
 	public var isCategory: Bool { Self.categories.contains(self) }
 }

@@ -112,19 +112,19 @@ struct Presentation {
 	static func symbol(of folder: SystemFolder) -> String {
 		switch folder {
 		case .inbox: "tray"
-		case .promotions: "tag"
+		case .promotions: "megaphone"
 		case .social: "person.2"
-		case .invoices: "doc.text"
+		case .invoices: "list.bullet.rectangle.portrait"
 		case .orders: "shippingbox"
 		case .starred: "star"
 		case .snoozed: "clock"
 		case .scheduled: "calendar.badge.clock"
 		case .sent: "paperplane"
-		case .drafts: "doc"
+		case .drafts: "doc.text"
 		case .archived: "archivebox"
 		case .spam: "xmark.bin"
 		case .trash: "trash"
-		case .all: "tray.2"
+		case .all: "tray.full"
 		}
 	}
 

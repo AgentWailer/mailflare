@@ -7,6 +7,14 @@ notifications, search) and how to set it up.
 
 ## What the app does today
 
+It looks like the web interface on a phone, not like Apple's Mail: the same colours in light
+and dark (`ios/Mailflare/Support/Theme.swift` holds the values of `src/app/globals.css`), the
+header with the menu, the name, settings and the account, the search field, the row of
+categories, rows with a tick box and a star, read mail on grey and unread mail on white, the
+round button for a new message, and the folders in a sidebar that slides in. Swiping a row,
+pulling to refresh and haptics stay, because a phone has them. The mark on the app's icon is
+also the one shown in the header, the sidebar and the setup screens.
+
 - Signs in through Cloudflare Access with a service token of its own and then with a
   Mailflare account, including the second factor.
 - Keeps the mail of the last 30 days on the phone, with content, and the smaller
@@ -208,9 +216,9 @@ Connect).
 
 Taken by the walk-through in the simulator, with made-up mail:
 
-| Inbox | Message | Newsletter | Mailboxes |
+| Inbox | Message | Newsletter | Sidebar |
 | --- | --- | --- | --- |
-| ![Inbox](screenshots/ios/04-inbox.png) | ![A conversation with an attachment](screenshots/ios/05-reader.png) | ![An HTML newsletter with its pictures held back](screenshots/ios/07-newsletter.png) | ![Mailboxes and folders](screenshots/ios/08-mailboxes.png) |
+| ![Inbox](screenshots/ios/04-inbox.png) | ![A conversation with an attachment](screenshots/ios/05-reader.png) | ![An HTML newsletter with its pictures held back](screenshots/ios/07-newsletter.png) | ![The sidebar with mailboxes and folders](screenshots/ios/08-mailboxes.png) |
 
 | Without a connection | Devices | Dark | Dark newsletter |
 | --- | --- | --- | --- |

@@ -1,12 +1,40 @@
 import SwiftUI
 import MailflareKit
 
-/// A list of mail. In the inbox a row of categories sits above it, and choosing one swaps the list.
+/// What the screens of the signed-in app share: the list on show, what lies on top of it, and
+/// whether the sidebar is out.
+@Observable
+final class Shell {
+	var scope: ListScope
+	var path: [Route] = []
+	var showsSidebar = false
+
+	init(scope: ListScope) {
+		self.scope = scope
+	}
+
+	func show(_ scope: ListScope) {
+		self.scope = scope
+		path = []
+		showsSidebar = false
+	}
+
+	func open(_ route: Route) {
+		showsSidebar = false
+		path.append(route)
+	}
+}
+
+/// A list of mail under the header of the web interface: the menu, the name, settings and the
+/// account, the search field, and in the inbox the row of categories.
 struct MessageListView: View {
 	let session: AccountSession
 	@State private var scope: ListScope
 	@State private var query = ""
 	@State private var search: SearchModel
+	@FocusState private var isSearchFocused: Bool
+	@Environment(Shell.self) private var shell
+	@Environment(ComposeCoordinator.self) private var composer
 	private let showsCategories: Bool
 
 	init(scope: ListScope, session: AccountSession) {
@@ -17,47 +45,100 @@ struct MessageListView: View {
 	}
 
 	var body: some View {
-		MessageListContent(scope: scope, session: session, showsCategories: showsCategories)
+		MessageListContent(scope: scope, session: session, showsCategories: showsCategories, category: $scope.folder)
 			.id(scope)
 			// The results lie over the list instead of replacing it: taking the list away while
 			// the field is being typed in ends the typing. A search looks through the whole
 			// mailbox, not only the list it was started from.
 			.overlay {
 				if search.isSearching {
-					SearchResultsView(model: search, session: session).background(Color(.systemBackground).ignoresSafeArea())
+					SearchResultsView(model: search, session: session).background(Theme.card.ignoresSafeArea())
 				}
 			}
-			// The categories belong to the screen, not to one list: they stay where the user
-			// scrolled them while the list underneath is swapped.
-			.safeAreaInset(edge: .top, spacing: 0) {
-				if showsCategories && !search.isSearching {
-					CategoryBar(selection: $scope.folder).background(.bar)
+			.safeAreaInset(edge: .top, spacing: 0) { header }
+			.overlay(alignment: .bottomTrailing) {
+				if !search.isSearching && !isSearchFocused {
+					Button { composer.intent = .new() } label: {
+						Image(systemName: "pencil")
+							.font(.system(size: 22, weight: .medium))
+							.foregroundStyle(.white)
+							.frame(width: 56, height: 56)
+							.background(Theme.action, in: Circle())
+							.shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+					}
+					.accessibilityLabel(Text("New message"))
+					.padding(.trailing, 16)
+					.padding(.bottom, 12)
 				}
 			}
-			.searchable(text: $query, prompt: "Search mail")
-			.autocorrectionDisabled()
-			.textInputAutocapitalization(.never)
+			.background(Theme.card)
+			.toolbar(.hidden, for: .navigationBar)
 			.onChange(of: query) { _, text in search.search(text) }
 			.onChange(of: scope, initial: true) { _, scope in
 				// Remember the list so the app opens on it the next time.
 				if let json = try? JSONEncoder().encode(scope) { try? session.store.setSetting(SettingKey.lastScope, String(decoding: json, as: UTF8.self)) }
 			}
 	}
+
+	private var header: some View {
+		VStack(spacing: 10) {
+			HStack(spacing: 4) {
+				Button { isSearchFocused = false; shell.showsSidebar = true } label: {
+					Image(systemName: "line.3.horizontal").font(.system(size: 20)).frame(width: 44, height: 44)
+				}
+				.accessibilityLabel(Text("Menu"))
+				Logo(size: 28).padding(.trailing, 6)
+				Text(verbatim: "Mailflare")
+					.font(.system(size: 20, weight: .bold))
+					.foregroundStyle(Theme.primary)
+				Spacer()
+				Button { shell.open(.appSettings) } label: {
+					Image(systemName: "gearshape").font(.system(size: 19)).frame(width: 44, height: 44)
+				}
+				.accessibilityLabel(Text("Settings"))
+				AccountSwitcher(session: session)
+			}
+			.foregroundStyle(Theme.foreground)
+			HStack(spacing: 10) {
+				Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
+				TextField("Search mail", text: $query)
+					.focused($isSearchFocused)
+					.autocorrectionDisabled()
+					.textInputAutocapitalization(.never)
+					.submitLabel(.search)
+					.accessibilityIdentifier("search")
+				if !query.isEmpty || isSearchFocused {
+					Button { query = ""; isSearchFocused = false } label: {
+						Image(systemName: "xmark").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText).frame(width: 30, height: 30)
+					}
+					.accessibilityLabel(Text("End search"))
+				}
+			}
+			.padding(.horizontal, 14)
+			.frame(height: 44)
+			.background(Theme.muted, in: RoundedRectangle(cornerRadius: 14))
+			.padding(.horizontal, 12)
+		}
+		.padding(.horizontal, 4)
+		.padding(.bottom, 12)
+		.background(Theme.background.ignoresSafeArea(edges: .top))
+	}
 }
 
 private struct MessageListContent: View {
 	let session: AccountSession
 	let showsCategories: Bool
+	@Binding var category: SystemFolder
 	@State private var model: MessageListModel
 	@AppStorage("list.conversations") private var conversations = true
 	@State private var prompts = ActionPrompts()
 	@State private var tree = MailboxTree()
 	@State private var selection = Set<String>()
-	@State private var editMode: EditMode = .inactive
 	@Environment(ComposeCoordinator.self) private var composer
+	@Environment(Shell.self) private var shell
 	private let words = Presentation.current
 
-	private var isSelecting: Bool { editMode == .active }
+	private var isSelecting: Bool { !selection.isEmpty }
 
 	private func run(_ action: RowAction, on item: ListItem) {
 		prompts.run(action, on: [item.id], mailboxId: item.message.mailboxId) { await model.perform($0, on: $1) }
@@ -80,13 +161,24 @@ private struct MessageListContent: View {
 	}
 
 	private func endSelecting() {
-		selection = []
-		withAnimation { editMode = .inactive }
+		withAnimation { selection = [] }
 	}
 
-	init(scope: ListScope, session: AccountSession, showsCategories: Bool) {
+	private func toggle(_ id: String) {
+		Haptics.play(.selection)
+		if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
+	}
+
+	private func open(_ item: ListItem) {
+		if isSelecting { toggle(item.id); return }
+		// A draft is opened to go on writing, not to be read.
+		if item.message.status == "draft" { composer.intent = .serverDraft(id: item.id) } else { shell.open(.message(item.id)) }
+	}
+
+	init(scope: ListScope, session: AccountSession, showsCategories: Bool, category: Binding<SystemFolder>) {
 		self.session = session
 		self.showsCategories = showsCategories
+		_category = category
 		_model = State(initialValue: MessageListModel(scope: scope, session: session))
 	}
 
@@ -96,88 +188,52 @@ private struct MessageListContent: View {
 	}
 
 	var body: some View {
-		// Rows are only selectable while selecting; otherwise a row that was opened would stay highlighted.
-		List(selection: isSelecting ? $selection : .constant([])) {
+		List {
 			ForEach(model.items) { item in
 				let offer = MailActions.offered(for: item.message, canManage: MailActions.canManage(mailboxId: item.message.mailboxId, in: tree))
-				Group {
-					if item.message.status == "draft" {
-						// A draft is opened to go on writing, not to be read.
-						Button { composer.intent = .serverDraft(id: item.id) } label: { MessageRowView(item: item, showsThread: false) }
-							.buttonStyle(.plain)
-					} else {
-						NavigationLink(value: Route.message(item.id)) {
-							MessageRowView(item: item, showsThread: model.conversations)
+				let row = MessageRowView(
+					item: item, showsThread: model.conversations && item.message.status != "draft", isSelected: selection.contains(item.id),
+					onSelect: { toggle(item.id) },
+					onStar: { run(item.message.starred ? .unstar : .star, on: item) })
+				row
+					.onTapGesture { open(item) }
+					.accessibilityAddTraits(.isButton)
+					.listRowInsets(EdgeInsets())
+					.listRowBackground(row.background)
+					.listRowSeparatorTint(Theme.border)
+					.alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+					.swipeActions(edge: .leading, allowsFullSwipe: true) {
+						ForEach(offer.leading, id: \.self) { action in
+							RowActionButton(action: action) { run(action, on: item) }.tint(action.tint)
 						}
-						.navigationLinkIndicatorVisibility(.hidden)
 					}
-				}
-				.listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 12))
-				.swipeActions(edge: .leading, allowsFullSwipe: true) {
-					ForEach(offer.leading, id: \.self) { action in
-						RowActionButton(action: action) { run(action, on: item) }.tint(action.tint)
+					.swipeActions(edge: .trailing, allowsFullSwipe: true) {
+						ForEach(offer.trailing, id: \.self) { action in
+							RowActionButton(action: action) { run(action, on: item) }.tint(action.tint)
+						}
 					}
-				}
-				.swipeActions(edge: .trailing, allowsFullSwipe: true) {
-					ForEach(offer.trailing, id: \.self) { action in
-						RowActionButton(action: action) { run(action, on: item) }.tint(action.tint)
+					.contextMenu {
+						ForEach(offer.menu, id: \.self) { action in
+							RowActionButton(action: action) { run(action, on: item) }
+						}
 					}
-				}
-				.contextMenu {
-					ForEach(offer.menu, id: \.self) { action in
-						RowActionButton(action: action) { run(action, on: item) }
-					}
-				}
 			}
 			footer
 		}
 		.listStyle(.plain)
-		.environment(\.editMode, $editMode)
+		.scrollContentBackground(.hidden)
+		.background(Theme.card)
 		.actionPrompts(prompts, tree: tree, onDone: endSelecting) { await model.perform($0, on: $1) }
 		.overlay {
 			if model.hasLoaded && model.items.isEmpty { emptyState }
 		}
-		.navigationTitle(title)
-		// A large title would sit under the row of categories and be blurred away by it.
-		.navigationBarTitleDisplayMode(.inline)
-		.toolbar {
-			ToolbarItem(placement: .topBarTrailing) {
-				if isSelecting {
-					Button("Done") { endSelecting() }
-				} else if !model.items.isEmpty {
-					Button("Select") { withAnimation { editMode = .active } }
-				}
+		.safeAreaInset(edge: .top, spacing: 0) {
+			VStack(spacing: 0) {
+				bar
+				if showsCategories { CategoryBar(selection: $category) }
+				Divider().overlay(Theme.border)
 			}
-			if isSelecting {
-				ToolbarItemGroup(placement: .bottomBar) {
-					ForEach(selectionOffer, id: \.self) { action in
-						RowActionButton(action: action) { runOnSelection(action) }
-							.disabled(selection.isEmpty)
-						if action != selectionOffer.last { Spacer() }
-					}
-				}
-			}
-			ToolbarItem(placement: .bottomBar) {
-				if !isSelecting {
-				Menu {
-					Picker("Show", selection: $model.unreadOnly) {
-						Text("All").tag(false)
-						Text("Unread").tag(true)
-					}
-					Toggle("Group conversations", isOn: $conversations)
-				} label: {
-					Label("Filter", systemImage: model.unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-				}
-				}
-			}
-			ToolbarItem(placement: .status) {
-				if !isSelecting { SyncStatusLabel(status: model.status) }
-			}
-			ToolbarItem(placement: .bottomBar) {
-				if !isSelecting {
-					Button { composer.intent = .new() } label: { Label("New message", systemImage: "square.and.pencil") }
-				}
-			}
+			.background(Theme.card)
 		}
 		.refreshable {
 			Haptics.play(.impact)
@@ -185,11 +241,64 @@ private struct MessageListContent: View {
 		}
 		.onChange(of: conversations, initial: true) { _, value in model.conversations = value }
 		.onChange(of: model.unreadOnly) { _, _ in Haptics.play(.selection) }
+		.onChange(of: model.items) { _, items in
+			// A row that left the list cannot stay ticked.
+			let present = Set(items.map(\.id))
+			if !selection.isSubset(of: present) { selection.formIntersection(present) }
+		}
 		.onAppear { model.start() }
 		.onDisappear { model.stop() }
 		.task {
 			for await tree in session.store.observeMailboxes() { self.tree = tree }
 		}
+	}
+
+	/// The line under the header: tick all, the list's name and its state, or what can be done
+	/// with the ticked rows.
+	private var bar: some View {
+		HStack(spacing: 4) {
+			Button {
+				Haptics.play(.selection)
+				if isSelecting { endSelecting() } else { selection = Set(model.items.map(\.id)) }
+			} label: {
+				Checkbox(isOn: isSelecting).frame(width: 44, height: 44)
+			}
+			.buttonStyle(.plain)
+			.disabled(model.items.isEmpty)
+			.accessibilityLabel(Text(isSelecting ? "Deselect all" : "Select all"))
+			if isSelecting {
+				Text("\(selection.count) selected").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText)
+				Spacer()
+				ForEach(selectionOffer, id: \.self) { action in
+					Button { runOnSelection(action) } label: {
+						Image(systemName: action.symbol).font(.system(size: 18)).frame(width: 44, height: 44)
+					}
+					.accessibilityLabel(Text(action.title))
+					.foregroundStyle(action.isDestructive ? Color.red : Theme.foreground)
+				}
+			} else {
+				Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText).lineLimit(1)
+					.accessibilityAddTraits(.isHeader)
+					.accessibilityIdentifier("list.title")
+				Spacer()
+				SyncStatusLabel(status: model.status)
+				Menu {
+					Picker("Show", selection: $model.unreadOnly) {
+						Text("All").tag(false)
+						Text("Unread").tag(true)
+					}
+					Toggle("Group conversations", isOn: $conversations)
+				} label: {
+					Image(systemName: "line.3.horizontal.decrease")
+						.font(.system(size: 18))
+						.foregroundStyle(model.unreadOnly ? Theme.primary : Theme.foreground)
+						.frame(width: 44, height: 44)
+				}
+				.accessibilityLabel(Text("Filter"))
+			}
+		}
+		.padding(.horizontal, 6)
+		.frame(height: 48)
 	}
 
 	@ViewBuilder private var footer: some View {
@@ -239,19 +348,19 @@ struct CategoryBar: View {
 						selection = folder
 					} label: {
 						Text(words.categoryChip(folder))
-							.font(.subheadline.weight(selected ? .semibold : .regular))
-							.padding(.horizontal, 14)
-							.padding(.vertical, 7)
-							.background(selected ? Color.accentColor : Color(.secondarySystemFill), in: Capsule())
-							.foregroundStyle(selected ? Color(.systemBackground) : Color.primary)
+							.font(.system(size: 13, weight: selected ? .semibold : .regular))
+							.padding(.horizontal, 10)
+							.frame(height: 36)
+							.background(selected ? Theme.selected : Theme.chip, in: RoundedRectangle(cornerRadius: 8))
+							.foregroundStyle(selected ? Theme.onSelected : Theme.foreground)
 					}
 					.buttonStyle(.plain)
 					.accessibilityAddTraits(selected ? .isSelected : [])
 					.id(folder)
 				}
 			}
-			.padding(.horizontal, 16)
-			.padding(.vertical, 8)
+			.padding(.horizontal, 8)
+			.padding(.bottom, 10)
 		}
 		// A chip chosen at the edge of the screen moves fully into view.
 		.onChange(of: selection, initial: true) { _, folder in
@@ -276,7 +385,7 @@ struct SyncStatusLabel: View {
 		TimelineView(.periodic(from: .now, by: 30)) { context in
 			Text(Presentation.current.syncStatus(status, now: context.date))
 				.font(.caption)
-				.foregroundStyle(isProblem ? Color.orange : Color.secondary)
+				.foregroundStyle(isProblem ? Color.orange : Theme.secondaryText)
 				.lineLimit(1)
 		}
 	}
