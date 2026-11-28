@@ -7,6 +7,7 @@ struct SearchResultsView: View {
 	let model: SearchModel
 	let session: AccountSession
 	@Environment(ComposeCoordinator.self) private var composer
+	@AppStorage("list.compact") private var compact = false
 
 	var body: some View {
 		List {
@@ -34,10 +35,10 @@ struct SearchResultsView: View {
 		ForEach(items) { item in
 			Group {
 				if item.message.status == "draft" {
-					Button { composer.intent = .serverDraft(id: item.id) } label: { MessageRowView(item: item, showsThread: false) }
+					Button { composer.intent = .serverDraft(id: item.id) } label: { MessageRowView(item: item, showsThread: false, compact: compact) }
 						.buttonStyle(.plain)
 				} else {
-					NavigationLink(value: Route.message(item.id)) { MessageRowView(item: item, showsThread: false) }
+					NavigationLink(value: Route.message(item.id)) { MessageRowView(item: item, showsThread: false, compact: compact) }
 						.navigationLinkIndicatorVisibility(.hidden)
 				}
 			}

@@ -9,6 +9,7 @@ struct AppSettingsView: View {
 	@Environment(AppModel.self) private var model
 	@AppStorage(Haptics.settingKey) private var haptics = true
 	@AppStorage("list.conversations") private var conversations = true
+	@AppStorage("list.compact") private var compact = false
 	@State private var days = 30
 	@State private var autoAttachments = true
 	@State private var wifiOnly = true
@@ -46,6 +47,10 @@ struct AppSettingsView: View {
 			}
 
 			Section("Reading") {
+				Picker("List density", selection: $compact) {
+					Text("Comfortable").tag(false)
+					Text("Compact").tag(true)
+				}
 				Toggle("Group conversations", isOn: $conversations)
 				Toggle("Haptic feedback", isOn: $haptics)
 			}
@@ -130,6 +135,8 @@ struct AppSettingsView: View {
 				LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
 			}
 		}
+		.scrollContentBackground(.hidden)
+		.background(Theme.background)
 		.navigationTitle("Settings")
 		.onAppear(perform: load)
 		.task { await loadDevices() }

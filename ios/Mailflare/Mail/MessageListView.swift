@@ -131,6 +131,7 @@ private struct MessageListContent: View {
 	@Binding var category: SystemFolder
 	@State private var model: MessageListModel
 	@AppStorage("list.conversations") private var conversations = true
+	@AppStorage("list.compact") private var compact = false
 	@State private var prompts = ActionPrompts()
 	@State private var tree = MailboxTree()
 	@State private var selection = Set<String>()
@@ -192,7 +193,7 @@ private struct MessageListContent: View {
 			ForEach(model.items) { item in
 				let offer = MailActions.offered(for: item.message, canManage: MailActions.canManage(mailboxId: item.message.mailboxId, in: tree))
 				let row = MessageRowView(
-					item: item, showsThread: model.conversations && item.message.status != "draft", isSelected: selection.contains(item.id),
+					item: item, showsThread: model.conversations && item.message.status != "draft", isSelected: selection.contains(item.id), compact: compact,
 					onSelect: { toggle(item.id) },
 					onStar: { run(item.message.starred ? .unstar : .star, on: item) })
 				row

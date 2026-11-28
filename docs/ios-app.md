@@ -13,7 +13,10 @@ header with the menu, the name, settings and the account, the search field, the 
 categories, rows with a tick box and a star, read mail on grey and unread mail on white, the
 round button for a new message, and the folders in a sidebar that slides in. Swiping a row,
 pulling to refresh and haptics stay, because a phone has them. The mark on the app's icon is
-also the one shown in the header, the sidebar and the setup screens.
+also the one shown in the header, the sidebar and the setup screens, and the web's own icons
+(`public/icon-*.png`, `favicon.ico`) are drawn from it. The web's compact density is a
+setting of the app (**Settings → List density**), kept per device as the web keeps it per
+browser.
 
 - Signs in through Cloudflare Access with a service token of its own and then with a
   Mailflare account, including the second factor.

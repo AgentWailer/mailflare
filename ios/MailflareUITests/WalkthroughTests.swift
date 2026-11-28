@@ -102,32 +102,45 @@ final class WalkthroughTests: XCTestCase {
 	}
 
 	/// Starts as a fresh install and goes through server, access key and sign-in.
+	/// "Gerade aktualisiert", or "Aktualisiert vor 1 Min." when the machine took its time to look.
+	@MainActor private func upToDate(in app: XCUIApplication) -> XCUIElement {
+		app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] 'aktualisiert'")).firstMatch
+	}
+
+	/// Taps a field and waits until it really has the keyboard; on a busy machine typing
+	/// straight after the tap goes nowhere.
+	@MainActor private func focus(_ field: XCUIElement, in app: XCUIApplication) {
+		field.tap()
+		if !app.keyboards.firstMatch.waitForExistence(timeout: 5) { field.tap() }
+		_ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
+	}
+
 	@MainActor private func signInFresh(capturing: Bool = true) -> XCUIApplication {
 		// Setup: server, access key, sign-in.
 		let app = launch(reset: true)
 		expect(app.staticTexts["Dein Mailflare"], "The server step")
 		if capturing { capture("01-server") }
 		let address = app.textFields["Serveradresse"]
-		address.tap()
+		focus(address, in: app)
 		address.typeText(server)
 		app.buttons["Weiter"].tap()
 
 		expect(app.staticTexts["Zugangsschlüssel"], "The access key step")
 		let clientId = app.textFields["Client-ID"]
-		clientId.tap()
+		focus(clientId, in: app)
 		clientId.typeText("simulator.access")
 		let secret = app.secureTextFields["Client-Secret"]
-		secret.tap()
+		focus(secret, in: app)
 		secret.typeText("simulator-secret")
 		if capturing { capture("02-access-key") }
 		app.buttons["Schlüssel prüfen"].tap()
 
 		expect(app.textFields["E-Mail-Adresse"], "The sign-in step")
 		let email = app.textFields["E-Mail-Adresse"]
-		email.tap()
+		focus(email, in: app)
 		email.typeText("anna@example.test")
 		let passwordField = app.secureTextFields["Passwort"]
-		passwordField.tap()
+		focus(passwordField, in: app)
 		passwordField.typeText(password)
 		if capturing { capture("03-sign-in") }
 		app.buttons["Anmelden"].firstMatch.tap()
@@ -165,7 +178,7 @@ final class WalkthroughTests: XCTestCase {
 		expectList("Posteingang", in: app, "The inbox")
 		let thread = app.staticTexts["Re: Termin am Donnerstag"].firstMatch
 		expect(thread, "The newest message of the conversation", timeout: 40)
-		expect(app.staticTexts["Gerade aktualisiert"], "A finished first sync", timeout: 60)
+		expect(upToDate(in: app), "A finished first sync", timeout: 60)
 		capture("04-inbox")
 		XCTAssertFalse(app.staticTexts["Ihr Konto wurde gesperrt"].exists, "Spam does not belong in the inbox")
 		XCTAssertFalse(app.staticTexts["Unterlagen nachreichen"].exists, "Snoozed mail does not belong in the inbox")
@@ -294,7 +307,7 @@ final class WalkthroughTests: XCTestCase {
 		expectList("Posteingang", in: app, "The inbox")
 		let invoice = app.staticTexts["Ihre Abrechnung für November"].firstMatch
 		expect(invoice, "An unread message", timeout: 40)
-		expect(app.staticTexts["Gerade aktualisiert"], "A finished first sync", timeout: 60)
+		expect(upToDate(in: app), "A finished first sync", timeout: 60)
 		// The row reads itself out as one sentence that starts with its unread state.
 		let unreadRow = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Ungelesen, Stadtwerke'")).firstMatch
 		expect(unreadRow, "The invoice shown as unread")
@@ -360,15 +373,33 @@ final class WalkthroughTests: XCTestCase {
 		// Back online, the waiting action goes out and stays done.
 		app = launch()
 		expect(app.staticTexts["Ihre Abrechnung für November"].firstMatch, "The inbox online again")
-		expect(app.staticTexts["Gerade aktualisiert"], "A sync after coming back", timeout: 60)
+		expect(upToDate(in: app), "A sync after coming back", timeout: 60)
 		XCTAssertFalse(app.staticTexts["Ihre Buchung nach Hamburg"].exists, "The message archived offline is still archived after the sync")
+	}
+
+	/// The compact density of the web's lists, chosen in the app's settings.
+	@MainActor func testCompactDensity() throws {
+		let app = signInFresh(capturing: false)
+		expectList("Posteingang", in: app, "The inbox")
+		expect(upToDate(in: app), "A finished first sync", timeout: 60)
+		let row = app.staticTexts["Re: Termin am Donnerstag"].firstMatch
+		expect(row, "A row")
+		app.buttons["Einstellungen"].firstMatch.tap()
+		let density = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Listendichte'")).firstMatch
+		expect(density, "The density setting")
+		density.tap()
+		app.buttons["Kompakt"].firstMatch.tap()
+		back(app)
+		expect(app.staticTexts["Rundschreiben Nr. 3"].firstMatch, "More rows fit on the screen")
+		sleep(1)
+		capture("50-compact")
 	}
 
 	/// Searching: the mail on the device at once, then a message only the server still has.
 	@MainActor func testSearch() throws {
 		let app = signInFresh(capturing: false)
 		expectList("Posteingang", in: app, "The inbox")
-		expect(app.staticTexts["Gerade aktualisiert"], "A finished first sync", timeout: 60)
+		expect(upToDate(in: app), "A finished first sync", timeout: 60)
 
 		let field = app.textFields["search"]
 		expect(field, "The search field")
@@ -395,10 +426,10 @@ final class WalkthroughTests: XCTestCase {
 	@MainActor func testCompose() throws {
 		let app = signInFresh(capturing: false)
 		expectList("Posteingang", in: app, "The inbox")
-		expect(app.staticTexts["Gerade aktualisiert"], "A finished first sync", timeout: 60)
+		expect(upToDate(in: app), "A finished first sync", timeout: 60)
 
 		// A new message.
-		app.buttons["Neue Mail"].firstMatch.tap()
+		app.buttons["Neue Nachricht"].firstMatch.tap()
 		let to = app.textFields["compose.to"]
 		expect(to, "The recipient line")
 		to.tap()

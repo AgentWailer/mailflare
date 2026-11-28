@@ -260,6 +260,9 @@ struct OutboxView: View {
 			}
 		}
 		.overlay { if messages.isEmpty { ContentUnavailableView("Nothing waiting", systemImage: "tray") } }
+		.listStyle(.plain)
+		.scrollContentBackground(.hidden)
+		.background(Theme.card)
 		.navigationTitle("Outbox")
 		.navigationBarTitleDisplayMode(.inline)
 		.task { for await messages in session.store.observeOutgoing() { self.messages = messages } }

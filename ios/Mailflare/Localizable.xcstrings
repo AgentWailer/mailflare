@@ -673,6 +673,38 @@
         }
       }
     },
+    "Comfortable": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komfortabel"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comfortable"
+          }
+        }
+      }
+    },
+    "Compact": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kompakt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compact"
+          }
+        }
+      }
+    },
     "Compose": {
       "localizations": {
         "de": {
@@ -1297,6 +1329,22 @@
         }
       }
     },
+    "List density": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listendichte"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List density"
+          }
+        }
+      }
+    },
     "Load pictures from the internet": {
       "localizations": {
         "de": {
@@ -1558,7 +1606,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Neue Mail"
+            "value": "Neue Nachricht"
           }
         },
         "en": {
