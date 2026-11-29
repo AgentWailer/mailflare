@@ -305,6 +305,22 @@
         }
       }
     },
+    "All in this list (%lld)": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle in dieser Liste (%lld)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All in this list (%lld)"
+          }
+        }
+      }
+    },
     "All mail": {
       "localizations": {
         "de": {
@@ -333,6 +349,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "All mailboxes"
+          }
+        }
+      }
+    },
+    "All shown (%lld)": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle angezeigten (%lld)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All shown (%lld)"
           }
         }
       }
@@ -801,22 +833,6 @@
         }
       }
     },
-    "Deselect all": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auswahl aufheben"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deselect all"
-          }
-        }
-      }
-    },
     "Discard": {
       "localizations": {
         "de": {
@@ -941,6 +957,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "End search"
+          }
+        }
+      }
+    },
+    "End selecting": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auswahl beenden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End selecting"
           }
         }
       }
@@ -1681,6 +1713,22 @@
         }
       }
     },
+    "None": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        }
+      }
+    },
     "Not asked yet": {
       "localizations": {
         "de": {
@@ -2317,22 +2365,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Select"
-          }
-        }
-      }
-    },
-    "Select all": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alle auswählen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select all"
           }
         }
       }

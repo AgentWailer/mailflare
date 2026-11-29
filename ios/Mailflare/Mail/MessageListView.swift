@@ -139,7 +139,12 @@ private struct MessageListContent: View {
 	@Environment(Shell.self) private var shell
 	private let words = Presentation.current
 
-	private var isSelecting: Bool { !selection.isEmpty }
+	/// Rows show their tick boxes only while the user is selecting, so they cost no room otherwise.
+	@State private var isSelecting = false
+	/// Set while the selection is everything the list holds, also rows not yet shown.
+	@State private var selectsWholeList = false
+	/// Counted when selecting starts, not with every redraw.
+	@State private var wholeCount = 0
 
 	private func run(_ action: RowAction, on item: ListItem) {
 		prompts.run(action, on: [item.id], mailboxId: item.message.mailboxId) { await model.perform($0, on: $1) }
@@ -155,18 +160,33 @@ private struct MessageListContent: View {
 	}
 
 	private func runOnSelection(_ action: RowAction) {
-		let ids = model.items.map(\.id).filter(selection.contains)
+		guard !selection.isEmpty else { return }
+		let shown = model.items.map(\.id).filter(selection.contains)
+		// Rows further down than the list has shown are acted on too when the whole list is chosen.
+		let ids = selectsWholeList ? shown + selection.subtracting(shown) : shown
 		let mailboxId = model.items.first { selection.contains($0.id) }?.message.mailboxId
 		prompts.run(action, on: ids, mailboxId: mailboxId) { await model.perform($0, on: $1) }
 		if action != .move && action != .deletePermanently { endSelecting() }
 	}
 
 	private func endSelecting() {
-		withAnimation { selection = [] }
+		withAnimation { selection = []; selectsWholeList = false; isSelecting = false }
+	}
+
+	private func select(_ ids: [String], wholeList: Bool = false) {
+		Haptics.play(.selection)
+		selection = Set(ids)
+		selectsWholeList = wholeList && !ids.isEmpty
+	}
+
+	/// Every row of this list the device holds, not only those scrolled to.
+	private var wholeList: [String] {
+		((try? session.store.list(model.scope, limit: 100_000)) ?? model.items).map(\.id)
 	}
 
 	private func toggle(_ id: String) {
 		Haptics.play(.selection)
+		selectsWholeList = false
 		if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
 	}
 
@@ -194,7 +214,7 @@ private struct MessageListContent: View {
 				let offer = MailActions.offered(for: item.message, canManage: MailActions.canManage(mailboxId: item.message.mailboxId, in: tree))
 				let row = MessageRowView(
 					item: item, showsThread: model.conversations && item.message.status != "draft", isSelected: selection.contains(item.id), compact: compact,
-					onSelect: { toggle(item.id) },
+					onSelect: isSelecting ? { toggle(item.id) } : nil,
 					onStar: { run(item.message.starred ? .unstar : .star, on: item) })
 				row
 					.onTapGesture { open(item) }
@@ -245,7 +265,7 @@ private struct MessageListContent: View {
 		.onChange(of: model.items) { _, items in
 			// A row that left the list cannot stay ticked.
 			let present = Set(items.map(\.id))
-			if !selection.isSubset(of: present) { selection.formIntersection(present) }
+			if !selectsWholeList && !selection.isSubset(of: present) { selection.formIntersection(present) }
 		}
 		.onAppear { model.start() }
 		.onDisappear { model.stop() }
@@ -254,21 +274,30 @@ private struct MessageListContent: View {
 		}
 	}
 
-	/// The line under the header: tick all, the list's name and its state, or what can be done
-	/// with the ticked rows.
+	/// The line under the header: the list's name and its state, or, while selecting, what is
+	/// chosen and what can be done with it.
 	private var bar: some View {
 		HStack(spacing: 4) {
-			Button {
-				Haptics.play(.selection)
-				if isSelecting { endSelecting() } else { selection = Set(model.items.map(\.id)) }
-			} label: {
-				Checkbox(isOn: isSelecting).frame(width: 44, height: 44)
-			}
-			.buttonStyle(.plain)
-			.disabled(model.items.isEmpty)
-			.accessibilityLabel(Text(isSelecting ? "Deselect all" : "Select all"))
 			if isSelecting {
-				Text("\(selection.count) selected").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText)
+				Button(action: endSelecting) {
+					Image(systemName: "xmark").font(.system(size: 17)).frame(width: 44, height: 44)
+				}
+				.foregroundStyle(Theme.foreground)
+				.accessibilityLabel(Text("End selecting"))
+				.accessibilityIdentifier("select.end")
+				Menu {
+					Button("All shown (\(model.items.count))") { select(model.items.map(\.id)) }
+					Button("All in this list (\(wholeCount))") { select(wholeList, wholeList: true) }
+					Button("None") { select([]) }
+				} label: {
+					HStack(spacing: 4) {
+						Text("\(selection.count) selected").font(.system(size: 14, weight: .medium))
+						Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
+					}
+					.foregroundStyle(Theme.foreground)
+					.frame(height: 44)
+				}
+				.accessibilityIdentifier("select.menu")
 				Spacer()
 				ForEach(selectionOffer, id: \.self) { action in
 					Button { runOnSelection(action) } label: {
@@ -281,8 +310,21 @@ private struct MessageListContent: View {
 				Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText).lineLimit(1)
 					.accessibilityAddTraits(.isHeader)
 					.accessibilityIdentifier("list.title")
+					.padding(.leading, 10)
+					.layoutPriority(1)
 				Spacer()
 				SyncStatusLabel(status: model.status)
+				Button {
+					Haptics.play(.selection)
+					wholeCount = wholeList.count
+					withAnimation { isSelecting = true }
+				} label: {
+					Image(systemName: "checkmark.circle").font(.system(size: 18)).frame(width: 40, height: 44)
+				}
+				.foregroundStyle(Theme.foreground)
+				.disabled(model.items.isEmpty)
+				.accessibilityLabel(Text("Select"))
+				.accessibilityIdentifier("select.mode")
 				Menu {
 					Picker("Show", selection: $model.unreadOnly) {
 						Text("All").tag(false)
@@ -293,7 +335,7 @@ private struct MessageListContent: View {
 					Image(systemName: "line.3.horizontal.decrease")
 						.font(.system(size: 18))
 						.foregroundStyle(model.unreadOnly ? Theme.primary : Theme.foreground)
-						.frame(width: 44, height: 44)
+						.frame(width: 40, height: 44)
 				}
 				.accessibilityLabel(Text("Filter"))
 			}

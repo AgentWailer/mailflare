@@ -342,6 +342,16 @@ final class WalkthroughTests: XCTestCase {
 		XCTAssertTrue(offer.waitForNonExistence(timeout: 10), "The snoozed message leaves the inbox")
 
 		// Several at once.
+		// The tick boxes come only when asked for, and the whole list can be taken at once.
+		XCTAssertFalse(app.buttons["select.m-bulk-00"].exists, "No tick boxes before selecting")
+		app.buttons["select.mode"].firstMatch.tap()
+		app.buttons["select.menu"].firstMatch.tap()
+		app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Alle in dieser Liste'")).firstMatch.tap()
+		XCTAssertFalse(app.staticTexts["0 ausgewählt"].exists, "The whole list is chosen")
+		capture("24-select-all")
+		app.buttons["select.menu"].firstMatch.tap()
+		app.buttons["Keine"].firstMatch.tap()
+		expect(app.staticTexts["0 ausgewählt"], "Nothing chosen")
 		app.buttons["select.m-bulk-00"].firstMatch.tap()
 		app.buttons["select.m-bulk-01"].firstMatch.tap()
 		expect(app.staticTexts["2 ausgewählt"], "The count of ticked rows")
