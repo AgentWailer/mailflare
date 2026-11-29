@@ -33,6 +33,8 @@ nonisolated enum Theme {
 	static let star = dynamic(0xF4B400, 0xE8710A)
 	/// Something that went wrong, and what cannot be undone.
 	static let danger = dynamic(0xDC2626, 0xF87171)
+	/// A state worth knowing that is no failure, such as being offline: the web's amber.
+	static let warning = dynamic(0xBB4D00, 0xFFD230)
 
 	/// The colours behind a correspondent's initial, picked by their address so one sender keeps one.
 	private static let avatars: [Color] = [

@@ -18,6 +18,7 @@ struct ComposeView: View {
 	@State private var isPickingPhotos = false
 	@State private var attachmentProblem: String?
 	@State private var isRefining = false
+	@FocusState private var isWritingSubject: Bool
 	@Environment(\.dismiss) private var dismiss
 
 	init(intent: ComposeIntent, session: AccountSession) {
@@ -62,116 +63,86 @@ struct ComposeView: View {
 	var body: some View {
 		NavigationStack {
 			ScrollView {
+				// Everything in the form starts and ends on the margin: the labels, the subject, the
+				// text, the hairlines between the lines. The values share the column after the labels.
 				VStack(alignment: .leading, spacing: 0) {
 					if let error = model.loadError {
-						Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).padding(.bottom, 8)
+						ProblemNote(text: error).padding(.vertical, Metrics.space3)
+						Hairline()
 					}
-					HStack {
-						Text("From").foregroundStyle(Theme.secondaryText).frame(minWidth: 34, alignment: .leading)
-						if model.senders.count > 1 {
-							Picker("From", selection: $model.from) {
-								ForEach(model.senders) { Text($0.address).tag($0.address) }
-							}
-							.labelsHidden()
-							.tint(.primary)
-						} else {
-							Text(model.from)
-						}
-						Spacer()
-					}
-					.padding(.vertical, 8)
-					Divider()
-					HStack(alignment: .top) {
+					fromLine
+					Hairline()
+					HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
 						RecipientField(title: "To", identifier: "compose.to", entries: $model.to, suggest: model.suggestions(for:), entry: model.entry(for:), line: .to, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } })
-						if !showsCopies && model.cc.isEmpty && model.bcc.isEmpty {
-							Button("Cc/Bcc") { withAnimation { showsCopies = true } }
-								.font(.system(size: 15))
-								.foregroundStyle(Theme.secondaryText)
-								.padding(.top, 10)
-						}
+						if !showsCopies && model.cc.isEmpty && model.bcc.isEmpty { copiesButton }
 					}
-					Divider()
+					Hairline()
 					if showsCopies || !model.cc.isEmpty || !model.bcc.isEmpty {
 						RecipientField(title: "Cc", identifier: "compose.cc", entries: $model.cc, suggest: model.suggestions(for:), entry: model.entry(for:), line: .cc, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } })
-						Divider()
+						Hairline()
 						RecipientField(title: "Bcc", identifier: "compose.bcc", entries: $model.bcc, suggest: model.suggestions(for:), entry: model.entry(for:), line: .bcc, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } })
-						Divider()
+						Hairline()
 					}
-					TextField("Subject", text: $model.subject)
-						.font(.system(size: 16))
-						.padding(.vertical, 10)
+					// No label: the subject starts on the margin, and says what it is while it is empty.
+					TextField("Subject", text: $model.subject, prompt: Text("Subject").foregroundStyle(Theme.secondaryText))
+						.font(Typo.body)
+						.foregroundStyle(Theme.foreground)
+						.focused($isWritingSubject)
+						.frame(maxWidth: .infinity, minHeight: Metrics.row, alignment: .leading)
+						// All of the line starts the writing, not only the field's own line of text.
+						.contentShape(Rectangle())
+						.onTapGesture { isWritingSubject = true }
 						.accessibilityIdentifier("compose.subject")
-					Divider()
+					Hairline()
 					RichTextEditor(text: $model.body)
-						.frame(minHeight: 160)
+						.frame(minHeight: RichTextEditor.leastHeight)
 					if !model.attachments.isEmpty || model.forwardsAttachments { attachments }
 					if model.hasQuote {
+						Hairline()
 						Toggle(isOn: $model.includesQuote) {
-							Label("Include the earlier message", systemImage: "text.quote")
+							HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
+								Image(systemName: "text.quote").accessibilityHidden(true)
+								Text("Include the earlier message")
+							}
+							.font(Typo.body)
+							.foregroundStyle(Theme.foreground)
 						}
-						.font(.subheadline)
-						.padding(.vertical, 10)
+						.padding(.vertical, Metrics.space2)
+						.frame(minHeight: Metrics.row)
 					}
 				}
-				.padding(.horizontal, 16)
+				.padding(.horizontal, Metrics.margin)
 			}
 			.scrollDismissesKeyboard(.interactively)
 			.background(Theme.card)
 			.safeAreaInset(edge: .top, spacing: 0) {
 				// The strip that names the window, as on the web.
-				HStack {
-					Text(title).font(.system(size: 15, weight: .medium)).accessibilityAddTraits(.isHeader)
-					Spacer()
-					Button(action: close) { Image(systemName: "xmark").font(.system(size: 15)).frame(width: 44, height: 44) }
-						.accessibilityLabel(Text("Cancel"))
-				}
-				.foregroundStyle(Theme.foreground)
-				.padding(.leading, 16)
-				.padding(.trailing, 4)
-				.background(Theme.rowRead)
+				SheetHeader(title: title, closeLabel: "Cancel", onClose: close)
 			}
 			.safeAreaInset(edge: .bottom, spacing: 0) {
-				HStack(spacing: 6) {
-					Button(action: send) {
-						Text("Send")
-							.font(.system(size: 15, weight: .medium))
-							.foregroundStyle(.white)
-							.padding(.horizontal, 22)
-							.frame(height: 44)
-							.background(Theme.action.opacity(model.canSend ? 1 : 0.45), in: Capsule())
-					}
-					.buttonStyle(.plain)
-					.disabled(!model.canSend)
-					Menu {
-						Button("Photo or video", systemImage: "photo") { isPickingPhotos = true }
-						Button("File", systemImage: "doc") { isPickingFiles = true }
-					} label: {
-						Image(systemName: "paperclip").font(.system(size: 18)).frame(width: 44, height: 44)
-					}
-					.accessibilityLabel(Text("Attach"))
-					Button { isRefining = true } label: {
-						Image(systemName: "sparkles").font(.system(size: 18)).frame(width: 44, height: 44)
-					}
-					.accessibilityLabel(Text("Writing help"))
-					.accessibilityIdentifier("compose.refine")
-					if model.canUndoSuggestion {
-						Button { model.undoSuggestion(); Haptics.play(.selection) } label: {
-							Image(systemName: "arrow.uturn.backward").font(.system(size: 17)).frame(width: 44, height: 44)
+				// Send stands at the margin; the bin's mark ends on it at the other side.
+				BottomBar(trailing: Metrics.iconEdge) {
+					Button("Send", action: send)
+						.buttonStyle(.pill)
+						.disabled(!model.canSend)
+					HStack(spacing: 0) {
+						Menu {
+							Button("Photo or video", systemImage: "photo") { isPickingPhotos = true }
+							Button("File", systemImage: "doc") { isPickingFiles = true }
+						} label: {
+							IconGlyph(symbol: "paperclip")
 						}
-						.accessibilityLabel(Text("Undo the suggestion"))
+						.accessibilityLabel(Text("Attach"))
+						IconButton(symbol: "sparkles", label: "Writing help") { isRefining = true }
+							.accessibilityIdentifier("compose.refine")
+						if model.canUndoSuggestion {
+							IconButton(symbol: "arrow.uturn.backward", label: "Undo the suggestion") { model.undoSuggestion(); Haptics.play(.selection) }
+						}
 					}
-					Spacer()
-					Button {
-						if model.hasContent { isAskingToKeep = true } else { model.discard(); dismiss() }
-					} label: {
-						Image(systemName: "trash").font(.system(size: 17)).frame(width: 44, height: 44)
-					}
-					.accessibilityLabel(Text("Discard"))
+					Spacer(minLength: 0)
+					IconButton(symbol: "trash", label: "Discard", edge: .trailing, action: close)
 				}
 				.foregroundStyle(Theme.foreground)
-				.padding(.horizontal, 12)
-				.padding(.vertical, 6)
-				.background(Theme.card)
 			}
 			.toolbar(.hidden, for: .navigationBar)
 			.overlay { if model.isLoading { ProgressView() } }
@@ -217,25 +188,86 @@ struct ComposeView: View {
 		.interactiveDismissDisabled(model.hasContent)
 	}
 
-	private var attachments: some View {
-		VStack(alignment: .leading, spacing: 6) {
-			ForEach(model.attachments, id: \.self) { attachment in
-				HStack {
-					Image(systemName: "paperclip")
-					Text(attachment.filename).lineLimit(1)
-					Spacer()
-					Button { model.removeAttachment(attachment) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-						.buttonStyle(.plain)
-						.accessibilityLabel(Text("Remove \(attachment.filename)"))
+	/// The line that says which of the user's addresses the message is written from. With several
+	/// to choose from the address opens a menu; it stands in the column of the values either way.
+	@ViewBuilder private var fromLine: some View {
+		if model.senders.count > 1 {
+			// Centred on the line instead of set on the baseline: the label and the address are one
+			// size, so it is the same place, and it does not rest on what a menu reports as its baseline.
+			HStack(spacing: Metrics.space2) {
+				FormLabel(title: "From")
+				Menu {
+					Picker("From", selection: $model.from) {
+						ForEach(model.senders) { Text($0.address).tag($0.address) }
+					}
+					.labelsHidden()
+				} label: {
+					HStack(spacing: Metrics.space1) {
+						Text(model.from).font(Typo.body).lineLimit(1).truncationMode(.middle)
+						Image(systemName: "chevron.up.chevron.down")
+							.font(.system(size: 12, weight: .medium))
+							.foregroundStyle(Theme.secondaryText)
+					}
+					.foregroundStyle(Theme.foreground)
+					// As high as the line, so a finger finds it.
+					.frame(minHeight: Metrics.row)
+					.contentShape(Rectangle())
 				}
-				.font(.subheadline)
-				.padding(10)
-				.background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+				.accessibilityLabel(Text("From"))
+				.accessibilityValue(Text(model.from))
+				Spacer(minLength: 0)
+			}
+		} else {
+			HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
+				FormLabel(title: "From")
+				Text(model.from).font(Typo.body).foregroundStyle(Theme.foreground)
+				Spacer(minLength: 0)
+			}
+			.padding(.vertical, Metrics.space3)
+			.frame(minHeight: Metrics.row)
+		}
+	}
+
+	/// Opens the lines for copies. It stands in the To line as the labels of those lines do, in
+	/// their size and colour, and ends on the margin.
+	private var copiesButton: some View {
+		Button { withAnimation { showsCopies = true } } label: {
+			Text("Cc/Bcc")
+				.font(Typo.body)
+				.foregroundStyle(Theme.secondaryText)
+				.frame(minWidth: Metrics.touch, minHeight: Metrics.touch, alignment: .trailing)
+				.contentShape(Rectangle())
+		}
+		.buttonStyle(.plain)
+	}
+
+	private var attachments: some View {
+		VStack(alignment: .leading, spacing: Metrics.space2) {
+			ForEach(model.attachments, id: \.self) { attachment in
+				// A card from margin to margin; what it holds is inset by the same distance at both ends.
+				// The name of a file is written as the reader writes it, and both marks are one size.
+				HStack(spacing: Metrics.space2) {
+					Image(systemName: "paperclip").font(.system(size: Metrics.icon)).foregroundStyle(Theme.secondaryText)
+					Text(attachment.filename).font(Typo.body).foregroundStyle(Theme.foreground).lineLimit(1).truncationMode(.middle)
+					Spacer(minLength: 0)
+					IconButton(symbol: "xmark.circle.fill", label: "Remove \(attachment.filename)", edge: .trailing) { model.removeAttachment(attachment) }
+						.foregroundStyle(Theme.secondaryText)
+				}
+				.padding(.leading, Metrics.space3)
+				.frame(minHeight: Metrics.touch)
+				.background(Theme.chip, in: RoundedRectangle(cornerRadius: Metrics.radiusField))
 			}
 			if model.forwardsAttachments {
-				Label("The attachments of the original are sent along.", systemImage: "paperclip").font(.footnote).foregroundStyle(.secondary)
+				HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
+					Image(systemName: "paperclip").accessibilityHidden(true)
+					Text("The attachments of the original are sent along.")
+				}
+				.font(Typo.footnote)
+				.foregroundStyle(Theme.secondaryText)
 			}
 		}
-		.padding(.vertical, 8)
+		// The text ends with its own air below; together with this the attachments stand a group's distance from it.
+		.padding(.top, Metrics.space1)
+		.padding(.bottom, Metrics.space4)
 	}
 }

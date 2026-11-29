@@ -5,6 +5,9 @@ import UIKit
 struct RichTextEditor: UIViewRepresentable {
 	@Binding var text: NSAttributedString
 
+	/// The room to write in that a message shows before it holds more than a few lines.
+	static let leastHeight: CGFloat = 160
+
 	func makeCoordinator() -> Coordinator { Coordinator(self) }
 
 	func makeUIView(context: Context) -> UITextView {
@@ -15,7 +18,9 @@ struct RichTextEditor: UIViewRepresentable {
 		view.backgroundColor = .clear
 		view.font = .preferredFont(forTextStyle: .body)
 		view.adjustsFontForContentSizeCategory = true
-		view.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+		// No inset of its own at the sides, neither the container's nor the line fragment's: the
+		// form around it brings the margin, so the text starts and ends exactly where the subject does.
+		view.textContainerInset = UIEdgeInsets(top: Metrics.space3, left: 0, bottom: Metrics.space3, right: 0)
 		view.textContainer.lineFragmentPadding = 0
 		view.typingAttributes = [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label]
 		view.accessibilityIdentifier = "compose.body"
@@ -31,7 +36,7 @@ struct RichTextEditor: UIViewRepresentable {
 
 	func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
 		guard let width = proposal.width else { return nil }
-		return CGSize(width: width, height: max(160, uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
+		return CGSize(width: width, height: max(Self.leastHeight, uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
 	}
 
 	final class Coordinator: NSObject, UITextViewDelegate {

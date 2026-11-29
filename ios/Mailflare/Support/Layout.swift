@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The measures every screen is laid out on, so that text, fields, icons and bars line up from
 /// one screen to the next. A view takes its distances from here, not from a number of its own.
@@ -7,9 +8,9 @@ nonisolated enum Metrics {
 	static let margin: CGFloat = 16
 
 	// The spacing scale: tight inside a group, generous between groups. Nothing in between.
-	/// An icon and its text, two lines of one entry.
+	/// Two lines of one entry, a small mark and the word it belongs to.
 	static let space1: CGFloat = 4
-	/// The parts of one control or of one row.
+	/// The parts of one control or of one row: an icon and its text, a label and its value.
 	static let space2: CGFloat = 8
 	/// Controls beside each other, the air above and below a row.
 	static let space3: CGFloat = 12
@@ -29,6 +30,9 @@ nonisolated enum Metrics {
 	/// The inset of a bar's edge that holds an icon button: its 44 point area reaches this far
 	/// out so that the mark itself stands on `margin`.
 	static let iconEdge: CGFloat = 4
+	/// What is drawn of a letter starts about a point inside the box of its text. A mark at the
+	/// margin is set in by as much, so that marks and text, not their boxes, form one line.
+	static let inkInset: CGFloat = 1
 	/// The column of a form's labels (From, To, Cc, Bcc), so that what follows starts on one line.
 	static let label: CGFloat = 40
 
@@ -69,19 +73,83 @@ nonisolated enum Typo {
 	static let caption = Font.system(size: 12)
 }
 
+/// How much air a symbol has between what is drawn of it and the box the system lays out for
+/// it. It differs from symbol to symbol (three lines have nearly 3 points at each side, a cross
+/// 2, an arrow less), so it is measured once per symbol instead of guessed.
+@MainActor enum SymbolInk {
+	private static var known: [String: (leading: CGFloat, trailing: CGFloat)] = [:]
+
+	static func air(_ symbol: String, size: CGFloat, weight: Font.Weight = .regular) -> (leading: CGFloat, trailing: CGFloat) {
+		let key = "\(symbol)|\(size)|\(weight.hashValue)"
+		if let hit = known[key] { return hit }
+		let measured = measure(symbol, size: size, weight: weight)
+		known[key] = measured
+		return measured
+	}
+
+	private static func measure(_ symbol: String, size: CGFloat, weight: Font.Weight) -> (leading: CGFloat, trailing: CGFloat) {
+		// What most symbols have; used when one cannot be drawn.
+		let usual: (leading: CGFloat, trailing: CGFloat) = (2, 2)
+		let weights: [Font.Weight: UIImage.SymbolWeight] = [.ultraLight: .ultraLight, .thin: .thin, .light: .light, .regular: .regular, .medium: .medium, .semibold: .semibold, .bold: .bold, .heavy: .heavy, .black: .black]
+		let configuration = UIImage.SymbolConfiguration(pointSize: size, weight: weights[weight] ?? .regular)
+		guard let image = UIImage(systemName: symbol, withConfiguration: configuration), image.size.width > 0, image.size.height > 0 else { return usual }
+		let scale: CGFloat = 3
+		let width = Int((image.size.width * scale).rounded(.up)), height = Int((image.size.height * scale).rounded(.up))
+		let format = UIGraphicsImageRendererFormat()
+		format.scale = 1
+		format.opaque = false
+		// Drawn in white, every byte of a pixel that is covered is above zero, whatever the order of its bytes.
+		let drawn = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
+			image.withTintColor(.white, renderingMode: .alwaysOriginal).draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+		}
+		guard let bitmap = drawn.cgImage, let data = bitmap.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return usual }
+		let perRow = bitmap.bytesPerRow, perPixel = max(1, bitmap.bitsPerPixel / 8)
+		func isCovered(column: Int) -> Bool {
+			for row in 0..<bitmap.height where bytes[row * perRow + column * perPixel] > 60 { return true }
+			return false
+		}
+		guard let first = (0..<bitmap.width).first(where: isCovered), let last = (0..<bitmap.width).last(where: isCovered) else { return usual }
+		return (CGFloat(first) / scale, CGFloat(bitmap.width - 1 - last) / scale)
+	}
+}
+
+/// A mark that is no button and starts or ends a line on the margin: what is drawn of it, not
+/// its box, stands where the text of the lines around it stands.
+struct EdgeMark: View {
+	let symbol: String
+	var size: CGFloat = Metrics.icon
+	var weight: Font.Weight = .regular
+	var edge: HorizontalEdge = .leading
+
+	var body: some View {
+		let ink = SymbolInk.air(symbol, size: size, weight: weight)
+		Image(systemName: symbol)
+			.font(.system(size: size, weight: weight))
+			.offset(x: edge == .leading ? Metrics.inkInset - ink.leading : ink.trailing - Metrics.inkInset)
+	}
+}
+
 /// The mark of an icon button in its 44 point area, for menus and other controls that bring
-/// their own action. `edge` names the side of a bar it ends; the mark then stands exactly on
-/// the margin when the bar is inset by `Metrics.iconEdge` on that side.
+/// their own action. `edge` names the side of a bar it ends; what is drawn of the mark then
+/// stands on the margin, in line with the text above and below, when the bar is inset by
+/// `Metrics.iconEdge` on that side.
 struct IconGlyph: View {
 	let symbol: String
 	var size: CGFloat = Metrics.icon
 	var weight: Font.Weight = .regular
 	var edge: HorizontalEdge?
 
+	/// From the edge of the touch area to the box of the symbol, less the air inside that box.
+	private var inset: CGFloat {
+		guard let edge else { return 0 }
+		let ink = SymbolInk.air(symbol, size: size, weight: weight)
+		return Metrics.margin - Metrics.iconEdge + Metrics.inkInset - (edge == .leading ? ink.leading : ink.trailing)
+	}
+
 	var body: some View {
 		Image(systemName: symbol)
 			.font(.system(size: size, weight: weight))
-			.padding(edge == .leading ? .leading : edge == .trailing ? .trailing : [], Metrics.margin - Metrics.iconEdge)
+			.padding(edge == .leading ? .leading : edge == .trailing ? .trailing : [], inset)
 			.frame(width: Metrics.touch, height: Metrics.touch, alignment: edge == .leading ? .leading : edge == .trailing ? .trailing : .center)
 			.contentShape(Rectangle())
 	}
@@ -146,9 +214,12 @@ struct ChipButtonStyle: ButtonStyle {
 	var selected = false
 
 	func makeBody(configuration: Configuration) -> some View {
+		// As wide as its stronger form, so choosing a chip does not move the ones beside it.
 		configuration.label
-			.font(selected ? Typo.subheadStrong : Typo.subhead)
+			.font(Typo.subheadStrong)
 			.lineLimit(1)
+			.hidden()
+			.overlay { configuration.label.font(selected ? Typo.subheadStrong : Typo.subhead).lineLimit(1).fixedSize() }
 			.padding(.horizontal, Metrics.space3)
 			.frame(height: Metrics.chip)
 			.background(selected ? Theme.selected : Theme.chip, in: RoundedRectangle(cornerRadius: Metrics.radiusChip))

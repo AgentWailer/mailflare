@@ -82,28 +82,58 @@ struct FolderPicker: View {
 	@Environment(\.dismiss) private var dismiss
 
 	var body: some View {
-		NavigationStack {
-			List {
-				Section {
-					Button { choose(.moveToInbox) } label: { Label("Inbox", systemImage: "tray") }
-					Button { choose(.archive) } label: { Label("folder.archive", systemImage: "archivebox") }
-				}
-				if !folders.isEmpty {
-					Section("Folders") {
+		VStack(spacing: 0) {
+			SheetHeader(title: "Move to", closeLabel: "Cancel") { dismiss() }
+			ScrollView {
+				VStack(alignment: .leading, spacing: 0) {
+					target(Text("Inbox"), symbol: "tray") { choose(.moveToInbox) }
+					line
+					target(Text("folder.archive"), symbol: "archivebox") { choose(.archive) }
+					if !folders.isEmpty {
+						Text("Folders")
+							.font(Typo.subheadStrong)
+							.foregroundStyle(Theme.secondaryText)
+							.lineLimit(1)
+							.accessibilityAddTraits(.isHeader)
+							.padding(.horizontal, Metrics.margin)
+							.padding(.top, Metrics.space6)
+							.padding(.bottom, Metrics.space2)
 						ForEach(folders) { folder in
-							Button { choose(.moveToFolder(folder.id)) } label: {
-								Label { Text(folder.name) } icon: { Image(systemName: "folder").foregroundStyle(Color(hex: folder.color) ?? .accentColor) }
-							}
+							if folder.id != folders.first?.id { line }
+							target(Text(folder.name), symbol: "folder", tint: Color(hex: folder.color) ?? Theme.primary) { choose(.moveToFolder(folder.id)) }
 						}
 					}
 				}
 			}
-			.foregroundStyle(.primary)
-			.navigationTitle("Move to")
-			.navigationBarTitleDisplayMode(.inline)
-			.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
 		}
+		.background(Theme.card)
 		.presentationDetents([.medium, .large])
+	}
+
+	/// One place to move to. The marks stand on the margin in a place of one width, so the names
+	/// start on one line, the one a screen's name starts on beside its arrow.
+	private func target(_ name: Text, symbol: String, tint: Color = Theme.foreground, action: @escaping () -> Void) -> some View {
+		Button(action: action) {
+			HStack(spacing: Metrics.space2) {
+				EdgeMark(symbol: symbol)
+					.foregroundStyle(tint)
+					.frame(width: Metrics.space6, alignment: .leading)
+					.accessibilityHidden(true)
+				name
+					.font(Typo.body)
+					.foregroundStyle(Theme.foreground)
+					.lineLimit(1)
+				Spacer(minLength: 0)
+			}
+			.padding(.horizontal, Metrics.margin)
+			.frame(minHeight: Metrics.row)
+			.contentShape(Rectangle())
+		}
+		.buttonStyle(.plain)
+	}
+
+	private var line: some View {
+		Hairline().padding(.horizontal, Metrics.margin)
 	}
 }
 

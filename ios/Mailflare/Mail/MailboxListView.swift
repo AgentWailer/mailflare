@@ -38,35 +38,36 @@ struct SidebarView: View {
 
 	var body: some View {
 		ScrollView {
-			VStack(alignment: .leading, spacing: 2) {
-				HStack(spacing: 12) {
-					Button { shell.showsSidebar = false } label: {
-						Image(systemName: "xmark").font(.system(size: 17)).frame(width: 44, height: 44)
-					}
-					.accessibilityLabel(Text("Close menu"))
-					Logo(size: 30)
-					Text(verbatim: "Mailflare").font(.system(size: 19, weight: .semibold))
+			VStack(alignment: .leading, spacing: 0) {
+				// The first line of the list's header behind it, part for part: as high, the cross
+				// where its menu mark is, the logo and the name where they are there. The names of
+				// the rows below start under the logo.
+				HStack(spacing: 0) {
+					IconButton(symbol: "xmark", label: "Close menu", size: 16, weight: .medium, edge: .leading) { shell.showsSidebar = false }
+					Logo(size: SidebarMetrics.logo)
+					Text(verbatim: "Mailflare").font(Typo.brand).lineLimit(1).padding(.leading, Metrics.space2)
+					Spacer(minLength: 0)
 				}
 				.foregroundStyle(Theme.foreground)
-				.padding(.bottom, 10)
+				.padding(.leading, Metrics.iconEdge)
+				.padding(.trailing, Metrics.margin)
+				.frame(height: Metrics.bar)
 
 				Button {
 					shell.showsSidebar = false
 					composer.intent = .new()
 				} label: {
-					HStack(spacing: 14) {
-						Image(systemName: "square.and.pencil").font(.system(size: 18))
-						Text("Compose").font(.system(size: 16))
-						Spacer()
+					SidebarLine(symbol: "square.and.pencil") {
+						Text("Compose").font(Typo.bodyStrong)
+						Spacer(minLength: 0)
 					}
-					.padding(.horizontal, 14)
-					.frame(height: 50)
 					.foregroundStyle(Theme.onSelected)
-					.background(Theme.selected.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
+					.background(Theme.selected.opacity(0.75), in: RoundedRectangle(cornerRadius: Metrics.radiusField))
 					.shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+					.padding(.horizontal, SidebarMetrics.inset)
 				}
 				.buttonStyle(.plain)
-				.padding(.bottom, 12)
+				.padding(.vertical, Metrics.space2)
 
 				if tree.mailboxes.count > 1 {
 					SidebarHeading("Mailboxes")
@@ -82,19 +83,17 @@ struct SidebarView: View {
 				ForEach(Self.mainFolders, id: \.self) { folder($0) }
 				if !waiting.isEmpty {
 					let failed = waiting.contains { $0.state.kind == .failed }
-					SidebarRow(title: words.text("Outbox"), symbol: failed ? "exclamationmark.circle" : "arrow.up.circle", tint: failed ? .red : nil, count: waiting.count, isCurrent: false) { shell.open(.outbox) }
+					SidebarRow(title: words.text("Outbox"), symbol: failed ? "exclamationmark.circle" : "arrow.up.circle", tint: failed ? Theme.danger : nil, count: waiting.count, isCurrent: false) { shell.open(.outbox) }
 				}
 				Button {
 					withAnimation { showsMoreFolders.toggle() }
 				} label: {
-					HStack(spacing: 14) {
-						Image(systemName: showsMoreFolders ? "chevron.up" : "chevron.down").font(.system(size: 13)).frame(width: 22)
-						Text(showsMoreFolders ? "Fewer folders" : "More folders").font(.system(size: 15))
-						Spacer()
+					SidebarLine(symbol: showsMoreFolders ? "chevron.up" : "chevron.down", size: 13) {
+						Text(showsMoreFolders ? "Fewer folders" : "More folders").font(Typo.body)
+						Spacer(minLength: 0)
 					}
-					.padding(.horizontal, 14)
-					.frame(height: 44)
 					.foregroundStyle(Theme.secondaryText)
+					.padding(.horizontal, SidebarMetrics.inset)
 					.contentShape(Rectangle())
 				}
 				.buttonStyle(.plain)
@@ -121,9 +120,8 @@ struct SidebarView: View {
 				}
 				SidebarRow(title: words.text("Settings"), symbol: "gearshape", count: 0, isCurrent: false) { shell.open(.appSettings) }
 			}
-			.padding(.horizontal, 12)
-			.padding(.top, 4)
-			.padding(.bottom, 32)
+			// The drawer reaches under the home indicator; this keeps the last row clear of it.
+			.padding(.bottom, Metrics.space6)
 		}
 		.task {
 			for await tree in session.store.observeMailboxes() { self.tree = tree }
@@ -134,24 +132,68 @@ struct SidebarView: View {
 	}
 }
 
+/// The sidebar's own measures, put together from the shared ones. A row's highlight stands in
+/// from both edges of the drawer by the same amount, and what the row holds starts and ends on
+/// the margin: the marks in one column, the names in the next, the counts on the other margin.
+private enum SidebarMetrics {
+	/// How far a row's highlight and the compose button stand in from the drawer's edges: as
+	/// far as the area of an icon button at the edge of a bar does.
+	static let inset = Metrics.iconEdge
+	/// From the highlight's edge to what the row holds, which puts that on `Metrics.margin`.
+	static let padding = Metrics.margin - inset
+	/// The column every mark is centred in. It is wider than the marks, so a name never starts
+	/// where its mark happens to end. With `Metrics.space2` after it the names start where the
+	/// area of the cross in the header ends, which is where the logo stands.
+	static let iconColumn = Metrics.space6
+	/// A row and the compose button, as high as the web's rows and the search field of the list.
+	static let row = Metrics.touch
+	/// The product's mark beside its name, as large as in the list's header.
+	static let logo: CGFloat = 28
+}
+
+/// The line every entry of the sidebar is laid out on: its mark in the shared column, then its name.
+private struct SidebarLine<Content: View>: View {
+	let symbol: String
+	var size: CGFloat = Metrics.icon
+	/// The mark's own colour; without one it takes the line's.
+	var tint: Color?
+	@ViewBuilder var content: Content
+
+	var body: some View {
+		HStack(spacing: Metrics.space2) {
+			Image(systemName: symbol)
+				.font(.system(size: size))
+				.foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.foreground))
+				.frame(width: SidebarMetrics.iconColumn)
+				.accessibilityHidden(true)
+			content
+		}
+		.padding(.horizontal, SidebarMetrics.padding)
+		.frame(height: SidebarMetrics.row)
+	}
+}
+
+/// The name of a group of entries, on the margin like the marks under it. It stands right on
+/// its first row, whose own height is the air between them, and further from what is above.
 private struct SidebarHeading: View {
 	let title: LocalizedStringKey
 	init(_ title: LocalizedStringKey) { self.title = title }
 
 	var body: some View {
 		Text(title)
-			.font(.system(size: 12, weight: .medium))
+			.font(Typo.subheadStrong)
 			.foregroundStyle(Theme.secondaryText)
-			.padding(.horizontal, 14)
-			.padding(.top, 8)
-			.padding(.bottom, 6)
+			.lineLimit(1)
+			.padding(.horizontal, Metrics.margin)
+			.padding(.top, Metrics.space3)
 			.accessibilityAddTraits(.isHeader)
 	}
 }
 
+/// The line between two groups, from margin to margin, as far from the row above as from the row below.
 private struct SidebarDivider: View {
 	var body: some View {
-		Rectangle().fill(Theme.border).frame(height: 1).padding(.vertical, 8)
+		Hairline().padding(.horizontal, Metrics.margin).padding(.vertical, Metrics.space2)
 	}
 }
 
@@ -166,18 +208,20 @@ struct SidebarRow: View {
 
 	var body: some View {
 		Button(action: action) {
-			HStack(spacing: 14) {
-				Image(systemName: symbol).font(.system(size: 17)).foregroundStyle(tint ?? Theme.foreground).frame(width: 22)
-				Text(title).font(.system(size: 15, weight: isCurrent || count > 0 ? .semibold : .regular)).lineLimit(1)
-				Spacer()
-				if count > 0 {
-					Text(count, format: .number).font(.system(size: 13, weight: .medium).monospacedDigit())
+			SidebarLine(symbol: symbol, tint: tint) {
+				HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
+					Text(title).font(isCurrent || count > 0 ? Typo.bodyStrong : Typo.body).lineLimit(1)
+					Spacer(minLength: 0)
+					if count > 0 {
+						// The size of a count; its weight follows the name beside it, which is bold while there
+						// is one. Digits of their own width: a 1 of the width of an 8 ends two points short of the margin.
+						Text(count, format: .number).font(Typo.caption.weight(.medium)).fixedSize()
+					}
 				}
 			}
-			.padding(.horizontal, 14)
-			.frame(height: 44)
 			.foregroundStyle(Theme.foreground)
-			.background(isCurrent ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 14))
+			.background(isCurrent ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Metrics.radiusField))
+			.padding(.horizontal, SidebarMetrics.inset)
 			.contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)
@@ -203,8 +247,11 @@ struct AccountSwitcher: View {
 				Button("Add account", systemImage: "plus") { model.beginAddingAccount() }
 			}
 		} label: {
-			Avatar(name: session.account.name.isEmpty ? session.account.email : session.account.name, key: session.account.email, size: 38)
-				.frame(width: 44, height: 44)
+			// As wide as the round picture (36) and as high as a touch area, with no air of its
+			// own around it: whoever places it can put its edge on the margin.
+			Avatar(name: session.account.name.isEmpty ? session.account.email : session.account.name, key: session.account.email)
+				.frame(height: Metrics.touch)
+				.contentShape(Rectangle())
 		}
 		.accessibilityLabel(Text("Account: \(session.account.email)"))
 	}

@@ -2,7 +2,8 @@ import SwiftUI
 import MailflareKit
 
 /// The results of a search in place of the list: first the mail on this device, then what only
-/// the server has.
+/// the server has. It is laid out as the list under it: a line that names what follows where
+/// the list's name stands, and the same rows.
 struct SearchResultsView: View {
 	let model: SearchModel
 	let session: AccountSession
@@ -12,16 +13,17 @@ struct SearchResultsView: View {
 	var body: some View {
 		List {
 			if !model.onDevice.isEmpty {
-				Section("On this device") { rows(model.onDevice) }
+				heading("On this device")
+				rows(model.onDevice)
 			}
-			Section {
+			if !model.onServer.isEmpty {
+				heading("Older mail on the server")
 				rows(model.onServer)
-				serverNote
-			} header: {
-				if !model.onServer.isEmpty { Text("Older mail on the server") }
 			}
+			serverNote
 		}
 		.listStyle(.plain)
+		.scrollContentBackground(.hidden)
 		.overlay {
 			if model.isEmpty && (model.serverState == .done || model.serverState == .failed) { ContentUnavailableView.search(text: model.text) }
 		}
@@ -31,18 +33,37 @@ struct SearchResultsView: View {
 		}
 	}
 
+	/// What the rows under it are, as high and in the same letters as the line that names a list.
+	private func heading(_ text: LocalizedStringKey) -> some View {
+		Text(text)
+			.font(Typo.subheadStrong)
+			.foregroundStyle(Theme.secondaryText)
+			.lineLimit(1)
+			.accessibilityAddTraits(.isHeader)
+			.padding(.horizontal, Metrics.margin)
+			.frame(maxWidth: .infinity, minHeight: Metrics.bar, alignment: .leading)
+			.overlay(alignment: .bottom) { Hairline() }
+			.listRowInsets(EdgeInsets())
+			.listRowBackground(Theme.card)
+			.listRowSeparator(.hidden)
+	}
+
 	private func rows(_ items: [ListItem]) -> some View {
 		ForEach(items) { item in
+			let row = MessageRowView(item: item, showsThread: false, compact: compact)
 			Group {
 				if item.message.status == "draft" {
-					Button { composer.intent = .serverDraft(id: item.id) } label: { MessageRowView(item: item, showsThread: false, compact: compact) }
+					Button { composer.intent = .serverDraft(id: item.id) } label: { row }
 						.buttonStyle(.plain)
 				} else {
-					NavigationLink(value: Route.message(item.id)) { MessageRowView(item: item, showsThread: false, compact: compact) }
+					NavigationLink(value: Route.message(item.id)) { row }
 						.navigationLinkIndicatorVisibility(.hidden)
 				}
 			}
-			.listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 12))
+			// As in the list: the row has its own margins, ground and line.
+			.listRowInsets(EdgeInsets())
+			.listRowBackground(row.background)
+			.listRowSeparator(.hidden)
 		}
 	}
 
@@ -50,18 +71,23 @@ struct SearchResultsView: View {
 		Group {
 			switch model.serverState {
 			case .searching:
-				HStack(spacing: 8) { ProgressView(); Text("Searching the server…") }
+				HStack(spacing: Metrics.space2) {
+					ProgressView().tint(Theme.secondaryText)
+					Text("Searching the server…")
+				}
+				.font(Typo.footnote)
+				.foregroundStyle(Theme.secondaryText)
+				.frame(maxWidth: .infinity)
 			case .needsNetwork:
-				Label("Without a connection only the mail on this device is searched.", systemImage: "wifi.slash")
+				MailListNote(symbol: "wifi.slash", text: "Without a connection only the mail on this device is searched.")
 			case .failed:
-				Label("The server could not be searched.", systemImage: "exclamationmark.triangle")
+				MailListNote(symbol: "exclamationmark.triangle", text: "The server could not be searched.")
 			case .idle, .done:
 				EmptyView()
 			}
 		}
-		.font(.footnote)
-		.foregroundStyle(.secondary)
-		.frame(maxWidth: .infinity)
+		.listRowInsets(EdgeInsets(top: Metrics.space4, leading: Metrics.margin, bottom: Metrics.space4, trailing: Metrics.margin))
+		.listRowBackground(Theme.card)
 		.listRowSeparator(.hidden)
 	}
 }
