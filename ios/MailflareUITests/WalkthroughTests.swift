@@ -448,6 +448,19 @@ final class WalkthroughTests: XCTestCase {
 		expect(suggestion, "A suggestion from the address book")
 		capture("30-compose-suggestion")
 		suggestion.tap()
+
+		// A recipient is dragged to another line: picking it up opens Cc and Bcc to drop on.
+		let chip = app.buttons["recipient.to"].firstMatch
+		expect(chip, "The chosen recipient as a chip")
+		let start = chip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+		start.press(forDuration: 1.0, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 55)), withVelocity: .slow, thenHoldForDuration: 0.5)
+		expect(app.buttons["recipient.cc"].firstMatch, "The recipient on the Cc line")
+		XCTAssertFalse(app.buttons["recipient.to"].exists, "It left the To line")
+		capture("30b-compose-moved")
+		// The way back goes through the chip's menu.
+		app.buttons["recipient.cc"].firstMatch.tap()
+		app.buttons["Nach „An“ verschieben"].firstMatch.tap()
+		expect(app.buttons["recipient.to"].firstMatch, "The recipient back on the To line")
 		let subject = app.textFields["compose.subject"]
 		subject.tap()
 		subject.typeText("Gruß aus dem Simulator")
