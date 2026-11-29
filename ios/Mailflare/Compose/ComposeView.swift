@@ -81,20 +81,19 @@ struct ComposeView: View {
 					.padding(.vertical, 8)
 					Divider()
 					HStack(alignment: .top) {
-						RecipientField(title: "To", identifier: "compose.to", entries: $model.to, suggest: model.suggestions(for:), entry: model.entry(for:))
+						RecipientField(title: "To", identifier: "compose.to", entries: $model.to, suggest: model.suggestions(for:), entry: model.entry(for:), line: .to, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } })
 						if !showsCopies && model.cc.isEmpty && model.bcc.isEmpty {
 							Button("Cc/Bcc") { withAnimation { showsCopies = true } }
 								.font(.system(size: 15))
 								.foregroundStyle(Theme.secondaryText)
-								.padding(.top, 2)
+								.padding(.top, 10)
 						}
 					}
-					.padding(.vertical, 8)
 					Divider()
 					if showsCopies || !model.cc.isEmpty || !model.bcc.isEmpty {
-						RecipientField(title: "Cc", identifier: "compose.cc", entries: $model.cc, suggest: model.suggestions(for:), entry: model.entry(for:)).padding(.vertical, 8)
+						RecipientField(title: "Cc", identifier: "compose.cc", entries: $model.cc, suggest: model.suggestions(for:), entry: model.entry(for:), line: .cc, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } })
 						Divider()
-						RecipientField(title: "Bcc", identifier: "compose.bcc", entries: $model.bcc, suggest: model.suggestions(for:), entry: model.entry(for:)).padding(.vertical, 8)
+						RecipientField(title: "Bcc", identifier: "compose.bcc", entries: $model.bcc, suggest: model.suggestions(for:), entry: model.entry(for:), line: .bcc, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } })
 						Divider()
 					}
 					TextField("Subject", text: $model.subject)

@@ -59,6 +59,24 @@ import MailflareKit
 
 	private let files = FileManager.default.temporaryDirectory.appending(path: "mailflare-compose-tests-\(UUID().uuidString)")
 
+	@Test func `a recipient moves between the lines without being doubled`() async throws {
+		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files)
+		await model.load()
+		model.to = ["Anna Krüger <anna@example.org>", "ben@example.org"]
+		model.cc = ["cleo@example.org"]
+		model.move("anna@example.org", to: .bcc)
+		#expect(model.to == ["ben@example.org"])
+		#expect(model.bcc == ["Anna Krüger <anna@example.org>"], "the entry keeps its name, matched by its address")
+		model.move("BEN@example.org", to: .cc)
+		#expect(model.to.isEmpty && model.cc == ["cleo@example.org", "ben@example.org"])
+		model.move("cleo@example.org", to: .cc)
+		#expect(model.cc == ["cleo@example.org", "ben@example.org"], "dropped on its own line it stays where it is")
+		model.move("some dragged text", to: .to)
+		#expect(model.to.isEmpty, "text that is no address is not taken")
+		model.move("dora@example.org", to: .to)
+		#expect(model.to == ["dora@example.org"], "an address from elsewhere is added")
+	}
+
 	@Test func `a new message is queued with its HTML, its text and the chosen sender`() async throws {
 		let session = try session()
 		let model = ComposeModel(intent: .new(), session: session, filesDirectory: files)

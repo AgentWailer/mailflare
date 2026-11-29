@@ -73,6 +73,23 @@ final class ComposeModel {
 		MailAddress(entry).address.wholeMatch(of: addressPattern) != nil
 	}
 
+	enum RecipientLine: String, CaseIterable { case to, cc, bcc }
+
+	/// Moves a recipient to another line, as `moveRecipient` does on the web: matched by its bare
+	/// address, put at the end, and never twice on one line. An address on no line is added
+	/// when it is one, so an address dragged in from elsewhere works too.
+	func move(_ entry: String, to line: RecipientLine) {
+		let address = MailAddress(entry).address.lowercased()
+		func same(_ other: String) -> Bool { MailAddress(other).address.lowercased() == address }
+		let held = (to + cc + bcc).first(where: same)
+		guard !address.isEmpty, held != nil || Self.isValid(entry) else { return }
+		let moved = held ?? entry
+		func without(_ list: [String]) -> [String] { list.filter { !same($0) } }
+		to = line == .to ? (to.contains(where: same) ? to : to + [moved]) : without(to)
+		cc = line == .cc ? (cc.contains(where: same) ? cc : cc + [moved]) : without(cc)
+		bcc = line == .bcc ? (bcc.contains(where: same) ? bcc : bcc + [moved]) : without(bcc)
+	}
+
 	var invalidRecipients: [String] { (to + cc + bcc).filter { !Self.isValid($0) } }
 
 	var canSend: Bool { !to.isEmpty && invalidRecipients.isEmpty && !from.isEmpty && !isLoading }

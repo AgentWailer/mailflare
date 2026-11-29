@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import MailflareKit
 
 /// One recipient line: the chosen people as chips, a field to type the next one, and
@@ -9,6 +10,15 @@ struct RecipientField: View {
 	@Binding var entries: [String]
 	let suggest: (String) -> [RecipientCandidate]
 	let entry: (RecipientCandidate) -> String
+	/// The line this is, and how a recipient gets from one line to another: by dragging its
+	/// chip onto the line or from the chip's menu.
+	var line: ComposeModel.RecipientLine = .to
+	var move: @MainActor @Sendable (String, ComposeModel.RecipientLine) -> Void = { _, _ in }
+	/// Called when a chip is picked up, so lines that are folded away can be shown to drop on.
+	var onDragStart: () -> Void = {}
+	@State private var isTargeted = false
+	/// The chip whose choices are on show.
+	@State private var asked: String?
 	@State private var typed = ""
 	@FocusState private var isFocused: Bool
 
@@ -30,22 +40,35 @@ struct RecipientField: View {
 				FlowLayout(spacing: 6) {
 					ForEach(entries, id: \.self) { item in
 						let valid = ComposeModel.isValid(item)
-						Button {
-							Haptics.play(.selection)
-							entries.removeAll { $0 == item }
-						} label: {
-							HStack(spacing: 4) {
-								Text(MailAddress(item).label).lineLimit(1)
-								Image(systemName: "xmark").imageScale(.small)
+						// A tap on the name offers the other lines, the cross removes, and a chip held
+						// for a moment is dragged to another line, as on the web.
+						HStack(spacing: 2) {
+							// A plain tap, not a menu button: a menu would take the hold that starts a drag.
+							Text(MailAddress(item).label).lineLimit(1).padding(.leading, 10).padding(.vertical, 5)
+								.contentShape(Rectangle())
+								.onTapGesture { asked = item }
+								.accessibilityAddTraits(.isButton)
+								// The chip says where the mail really goes, whatever name it shows.
+								.accessibilityLabel(Text(MailAddress(item).address))
+								.accessibilityIdentifier("recipient." + line.rawValue)
+							Button {
+								Haptics.play(.selection)
+								entries.removeAll { $0 == item }
+							} label: {
+								Image(systemName: "xmark").imageScale(.small).padding(.trailing, 10).padding(.leading, 4).padding(.vertical, 5)
 							}
-							.font(.subheadline)
-							.padding(.horizontal, 10).padding(.vertical, 5)
-							.background(valid ? Color(.secondarySystemFill) : Color.red.opacity(0.18), in: Capsule())
-							.foregroundStyle(valid ? Color.primary : Color.red)
+							.accessibilityLabel(Text("\(MailAddress(item).address), remove"))
 						}
+						.font(.subheadline)
 						.buttonStyle(.plain)
-						// The chip says where the mail really goes, whatever name it shows.
-						.accessibilityLabel(Text("\(MailAddress(item).address), remove"))
+						.foregroundStyle(valid ? Color.primary : Color.red)
+						.background(valid ? Color(.secondarySystemFill) : Color.red.opacity(0.18), in: Capsule())
+						.contentShape(.dragPreview, Capsule())
+						.onDrag {
+							Haptics.play(.selection)
+							onDragStart()
+							return NSItemProvider(object: item as NSString)
+						}
 					}
 					TextField("", text: $typed)
 						.textContentType(.emailAddress)
@@ -55,7 +78,17 @@ struct RecipientField: View {
 						.focused($isFocused)
 						.frame(minWidth: 120)
 						.onSubmit(commit)
-						.onChange(of: typed) { _, value in
+						.onChange(of: typed) { old, value in
+							// A chip dropped on the field arrives as text all at once, as a pasted address
+							// does. It is a recipient for this line, moved here if another line held it.
+							if value.count > old.count + 1, value.hasPrefix(old) {
+								let arrived = String(value.dropFirst(old.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+								if ComposeModel.isValid(arrived) {
+									typed = old
+									move(arrived, line)
+									return
+								}
+							}
 							if value.hasSuffix(",") || value.hasSuffix(";") || (value.hasSuffix(" ") && ComposeModel.isValid(value.trimmingCharacters(in: .whitespaces))) { commit() }
 						}
 						.onChange(of: isFocused) { _, focused in if !focused { commit() } }
@@ -85,6 +118,37 @@ struct RecipientField: View {
 				}
 				.padding(.leading, 42)
 			}
+		}
+		.frame(maxWidth: .infinity, alignment: .leading)
+		// The line's own air belongs to it, so a chip dropped between two lines still lands on one.
+		.padding(.vertical, 8)
+		.background((isTargeted ? Theme.selected.opacity(0.6) : .clear).padding(.horizontal, -6))
+		.contentShape(Rectangle())
+		.confirmationDialog(asked.map { MailAddress($0).address } ?? "", isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }), titleVisibility: .visible, presenting: asked) { item in
+			ForEach(ComposeModel.RecipientLine.allCases.filter { $0 != line }, id: \.self) { other in
+				Button(Self.moveTitle(other)) { onDragStart(); move(item, other) }
+			}
+			Button("Remove", role: .destructive) { entries.removeAll { $0 == item } }
+		}
+		.onDrop(of: [.plainText], isTargeted: $isTargeted) { providers in
+			guard let provider = providers.first else { return false }
+			let line = line, move = move
+			_ = provider.loadObject(ofClass: NSString.self) { text, _ in
+				guard let text = text as? String else { return }
+				Task { @MainActor in
+					Haptics.play(.selection)
+					move(text, line)
+				}
+			}
+			return true
+		}
+	}
+
+	private static func moveTitle(_ line: ComposeModel.RecipientLine) -> LocalizedStringKey {
+		switch line {
+		case .to: "Move to To"
+		case .cc: "Move to Cc"
+		case .bcc: "Move to Bcc"
 		}
 	}
 }
