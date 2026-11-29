@@ -56,12 +56,14 @@ public enum MailHTML {
 			<style>
 			:root { color-scheme: light dark; }
 			html, body { margin: 0; padding: 0; }
-			body { font: -apple-system-body; font-family: -apple-system, system-ui, sans-serif; line-height: 1.4; padding: 0 16px 16px; overflow-wrap: anywhere; -webkit-text-size-adjust: 100%; }
+			/* The app's own text and link colours (`Theme.foreground`, `Theme.primary`), so a plain message reads like the screen around it. */
+			body { font: -apple-system-body; font-family: -apple-system, system-ui, sans-serif; line-height: 1.4; padding: 0 16px 16px; color: #202124; overflow-wrap: break-word; -webkit-text-size-adjust: 100%; }
 			img, video { max-width: 100%; height: auto; }
 			table { max-width: 100%; }
 			pre { white-space: pre-wrap; }
 			blockquote { margin: 0 0 0 4px; padding-left: 12px; border-left: 3px solid color-mix(in srgb, currentColor 30%, transparent); }
-			a { color: -apple-system-blue; }
+			a { color: #0B57D0; }
+			@media (prefers-color-scheme: dark) { body { color: #E8EAED; } a { color: #8AB4F8; } }
 			.plain { white-space: pre-wrap; }
 			</style></head><body>\(body)</body></html>
 			"""

@@ -323,8 +323,15 @@ struct BottomBar<Content: View>: View {
 
 /// The thin line between two things.
 struct Hairline: View {
+	@Environment(\.displayScale) private var displayScale
+
 	var body: some View {
-		Divider().overlay(Theme.border).accessibilityHidden(true)
+		// Not the system's divider: that one turns upright inside a row of a list.
+		Rectangle()
+			.fill(Theme.border)
+			.frame(maxWidth: .infinity)
+			.frame(height: 1 / max(displayScale, 1))
+			.accessibilityHidden(true)
 	}
 }
 

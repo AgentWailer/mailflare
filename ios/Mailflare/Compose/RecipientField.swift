@@ -1,6 +1,44 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import MailflareKit
+
+/// A recipient carried from one line to another under the finger. The composer holds one and
+/// gives it to its lines; they say where they lie, and the composer draws the chip in hand.
+///
+/// It is the app's own gesture, not the system's drag and drop: a text field takes a system
+/// drop for itself, and the field for typing covers most of a line.
+@Observable
+final class RecipientDrag {
+	/// The space the lines and the finger are measured in.
+	static let space = "compose.recipients"
+
+	/// The entry in hand and the line it was taken from.
+	private(set) var item: String?
+	private(set) var origin: ComposeModel.RecipientLine?
+	/// Where the finger is. Nil until it has moved.
+	var location: CGPoint?
+	/// Where the lines lie.
+	var frames: [ComposeModel.RecipientLine: CGRect] = [:]
+
+	/// The line under the finger, if it is another one than the chip came from.
+	var target: ComposeModel.RecipientLine? {
+		guard item != nil, let location else { return nil }
+		// A line reaches from edge to edge, so only the height counts.
+		let line = frames.first { location.y >= $0.value.minY && location.y < $0.value.maxY }?.key
+		return line == origin ? nil : line
+	}
+
+	func pickUp(_ item: String, from line: ComposeModel.RecipientLine) {
+		self.item = item
+		origin = line
+		location = nil
+	}
+
+	func putDown() {
+		item = nil
+		origin = nil
+		location = nil
+	}
+}
 
 /// One recipient line: the chosen people as chips, a field to type the next one, and
 /// suggestions from the address book while typing.
@@ -16,7 +54,13 @@ struct RecipientField: View {
 	var move: @MainActor @Sendable (String, ComposeModel.RecipientLine) -> Void = { _, _ in }
 	/// Called when a chip is picked up, so lines that are folded away can be shown to drop on.
 	var onDragStart: () -> Void = {}
-	@State private var isTargeted = false
+	/// The chip in hand, shared by the lines of one composer.
+	var drag = RecipientDrag()
+	/// True while a finger holds a chip of this line. It falls back by itself when the touch
+	/// ends or is taken away, which is what puts the chip down in every case.
+	@GestureState private var isHolding = false
+	/// Set while a chip is in hand and for a moment after, so letting it go is not also a tap on it.
+	@State private var wasCarried = false
 	/// The chip whose choices are on show.
 	@State private var asked: String?
 	@State private var typed = ""
@@ -32,6 +76,35 @@ struct RecipientField: View {
 	/// How far a chip takes a touch above and below its own edge: the line around it is its touch
 	/// area, so a finger gets `Metrics.touch` although the chip is drawn smaller.
 	private static let reach = (Metrics.touch - Metrics.token) / 2
+	/// How long a chip is held before it comes along, as on the web: shorter and a swipe over it
+	/// would no longer scroll.
+	private static let hold = 0.3
+
+	private var isTargeted: Bool { drag.target == line }
+
+	/// Holding a chip picks it up; moving then carries it; letting go over another line moves it there.
+	private func carry(_ item: String) -> some Gesture {
+		LongPressGesture(minimumDuration: Self.hold)
+			.sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(RecipientDrag.space)))
+			.updating($isHolding) { value, isHolding, _ in
+				if case .second(true, _) = value { isHolding = true }
+			}
+			.onChanged { value in
+				guard case .second(true, let moved) = value else { return }
+				if drag.item == nil {
+					Haptics.play(.selection)
+					wasCarried = true
+					drag.pickUp(item, from: line)
+					onDragStart()
+				}
+				if let moved { drag.location = moved.location }
+			}
+			.onEnded { value in
+				guard case .second(true, _) = value, drag.item == item, let target = drag.target else { return }
+				Haptics.play(.selection)
+				move(item, target)
+			}
+	}
 
 	/// Takes what was typed as a recipient. Several addresses may be pasted at once.
 	private func commit() {
@@ -61,7 +134,9 @@ struct RecipientField: View {
 								.frame(height: Metrics.token)
 								.padding(.vertical, Self.reach)
 								.contentShape(Rectangle())
-								.onTapGesture { asked = item }
+								// Let go at once, the chip shows its choices; held, it comes along instead.
+								.onTapGesture { if !wasCarried { asked = item } }
+								.simultaneousGesture(carry(item))
 								.accessibilityAddTraits(.isButton)
 								// The chip says where the mail really goes, whatever name it shows.
 								.accessibilityLabel(Text(MailAddress(item).address))
@@ -85,12 +160,8 @@ struct RecipientField: View {
 						.buttonStyle(.plain)
 						.foregroundStyle(valid ? Theme.foreground : Theme.danger)
 						.background(valid ? Theme.muted : Theme.danger.opacity(0.18), in: Capsule())
-						.contentShape(.dragPreview, Capsule())
-						.onDrag {
-							Haptics.play(.selection)
-							onDragStart()
-							return NSItemProvider(object: item as NSString)
-						}
+						// The chip in hand is drawn by the composer under the finger; its place stays, paler.
+						.opacity(drag.item == item && drag.origin == line ? 0.35 : 1)
 					}
 					TextField("", text: $typed)
 						.font(Typo.body)
@@ -103,8 +174,8 @@ struct RecipientField: View {
 						.frame(minWidth: isFocused || !typed.isEmpty ? Self.typingRoom : Self.restingRoom)
 						.onSubmit(commit)
 						.onChange(of: typed) { old, value in
-							// A chip dropped on the field arrives as text all at once, as a pasted address
-							// does. It is a recipient for this line, moved here if another line held it.
+							// A pasted address arrives all at once. It is a recipient for this line, moved here
+							// if another line held it.
 							if value.count > old.count + 1, value.hasPrefix(old) {
 								let arrived = String(value.dropFirst(old.count)).trimmingCharacters(in: .whitespacesAndNewlines)
 								if ComposeModel.isValid(arrived) {
@@ -153,7 +224,7 @@ struct RecipientField: View {
 		// With a row as high as a chip it also brings the line to `Metrics.row`.
 		.padding(.vertical, Metrics.space2)
 		.background {
-			// Shown inside the margins and clear of the hairlines; the line takes the drop on all of its area.
+			// Shown inside the margins and clear of the hairlines while a chip is held over the line.
 			RoundedRectangle(cornerRadius: Metrics.radiusChip)
 				.fill(isTargeted ? Theme.selected.opacity(0.6) : .clear)
 				.padding(.horizontal, -Metrics.space2)
@@ -169,17 +240,21 @@ struct RecipientField: View {
 			}
 			Button("Remove", role: .destructive) { entries.removeAll { $0 == item } }
 		}
-		.onDrop(of: [.plainText], isTargeted: $isTargeted) { providers in
-			guard let provider = providers.first else { return false }
-			let line = line, move = move
-			_ = provider.loadObject(ofClass: NSString.self) { text, _ in
-				guard let text = text as? String else { return }
-				Task { @MainActor in
-					Haptics.play(.selection)
-					move(text, line)
-				}
+		// The line says where it lies, so the chip in hand knows which line it is over.
+		.background {
+			GeometryReader { proxy in
+				Color.clear
+					.onChange(of: proxy.frame(in: .named(RecipientDrag.space)), initial: true) { _, frame in drag.frames[line] = frame }
 			}
-			return true
+		}
+		.onDisappear { drag.frames[line] = nil }
+		.onChange(of: isHolding) { _, holding in
+			guard !holding else { return }
+			if drag.origin == line { drag.putDown() }
+			Task {
+				try? await Task.sleep(for: .milliseconds(300))
+				wasCarried = false
+			}
 		}
 	}
 

@@ -12,6 +12,7 @@ final class ComposeCoordinator {
 struct ComposeView: View {
 	@State private var model: ComposeModel
 	@State private var showsCopies = false
+	@State private var drag = RecipientDrag()
 	@State private var isAskingToKeep = false
 	@State private var isPickingFiles = false
 	@State private var pickedPhotos: [PhotosPickerItem] = []
@@ -73,14 +74,14 @@ struct ComposeView: View {
 					fromLine
 					Hairline()
 					HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
-						RecipientField(title: "To", identifier: "compose.to", entries: $model.to, suggest: model.suggestions(for:), entry: model.entry(for:), line: .to, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } })
+						RecipientField(title: "To", identifier: "compose.to", entries: $model.to, suggest: model.suggestions(for:), entry: model.entry(for:), line: .to, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } }, drag: drag)
 						if !showsCopies && model.cc.isEmpty && model.bcc.isEmpty { copiesButton }
 					}
 					Hairline()
 					if showsCopies || !model.cc.isEmpty || !model.bcc.isEmpty {
-						RecipientField(title: "Cc", identifier: "compose.cc", entries: $model.cc, suggest: model.suggestions(for:), entry: model.entry(for:), line: .cc, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } })
+						RecipientField(title: "Cc", identifier: "compose.cc", entries: $model.cc, suggest: model.suggestions(for:), entry: model.entry(for:), line: .cc, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } }, drag: drag)
 						Hairline()
-						RecipientField(title: "Bcc", identifier: "compose.bcc", entries: $model.bcc, suggest: model.suggestions(for:), entry: model.entry(for:), line: .bcc, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } })
+						RecipientField(title: "Bcc", identifier: "compose.bcc", entries: $model.bcc, suggest: model.suggestions(for:), entry: model.entry(for:), line: .bcc, move: { [model] in model.move($0, to: $1) }, onDragStart: { withAnimation { showsCopies = true } }, drag: drag)
 						Hairline()
 					}
 					// No label: the subject starts on the margin, and says what it is while it is empty.
@@ -112,7 +113,26 @@ struct ComposeView: View {
 					}
 				}
 				.padding(.horizontal, Metrics.margin)
+				// The recipient in hand, a little above the finger so it is not hidden by it.
+				.overlay(alignment: .topLeading) {
+					if let item = drag.item, let location = drag.location {
+						Text(MailAddress(item).label)
+							.font(Typo.subhead)
+							.lineLimit(1)
+							.padding(.horizontal, Metrics.space3)
+							.frame(height: Metrics.token)
+							.background(Theme.muted, in: Capsule())
+							.shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+							.fixedSize()
+							.position(x: location.x, y: location.y - Metrics.touch)
+							.allowsHitTesting(false)
+							.accessibilityHidden(true)
+					}
+				}
+				.coordinateSpace(.named(RecipientDrag.space))
 			}
+			// A chip in hand moves, not the page under it.
+			.scrollDisabled(drag.item != nil)
 			.scrollDismissesKeyboard(.interactively)
 			.background(Theme.card)
 			.safeAreaInset(edge: .top, spacing: 0) {
