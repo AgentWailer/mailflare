@@ -35,7 +35,16 @@ struct MessageListView: View {
 	@FocusState private var isSearchFocused: Bool
 	@Environment(Shell.self) private var shell
 	@Environment(ComposeCoordinator.self) private var composer
+	@Environment(AssistantCoordinator.self) private var assistant
 	private let showsCategories: Bool
+
+	/// The assistant works in one mailbox: the one on show, or the user's own for all of them.
+	private func askAssistant() {
+		isSearchFocused = false
+		let mailboxes = ((try? session.store.mailboxTree()) ?? MailboxTree()).mailboxes
+		guard let mailboxId = scope.mailboxId ?? (mailboxes.first { $0.isPrimary == true } ?? mailboxes.first)?.id else { return }
+		assistant.request = AssistantRequest(mailboxId: mailboxId)
+	}
 
 	init(scope: ListScope, session: AccountSession) {
 		self.session = session
@@ -96,6 +105,11 @@ struct MessageListView: View {
 					Image(systemName: "gearshape").font(.system(size: 19)).frame(width: 44, height: 44)
 				}
 				.accessibilityLabel(Text("Settings"))
+				Button { askAssistant() } label: {
+					Image(systemName: "sparkles").font(.system(size: 19)).frame(width: 40, height: 44)
+				}
+				.accessibilityLabel(Text("Assistant"))
+				.accessibilityIdentifier("assistant.open")
 				AccountSwitcher(session: session)
 			}
 			.foregroundStyle(Theme.foreground)

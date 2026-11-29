@@ -433,6 +433,59 @@ final class WalkthroughTests: XCTestCase {
 	}
 
 	/// Writing a new message with a suggested recipient, and answering one: both end up waiting to be sent.
+	/// The assistant and the writing help, against the stand-in the local server offers for them
+	/// (its second address): the fixture has no model to ask.
+	@MainActor func testAssistant() throws {
+		server = ProcessInfo.processInfo.environment["MAILFLARE_UI_ASSISTANT_SERVER"] ?? server.replacingOccurrences(of: ":8799", with: ":8798")
+		let app = signInFresh(capturing: false)
+		expectList("Posteingang", in: app, "The inbox")
+		expect(upToDate(in: app), "A finished first sync", timeout: 60)
+
+		app.buttons["assistant.open"].firstMatch.tap()
+		expect(app.staticTexts["Wie kann ich dir heute helfen?"], "The assistant's welcome")
+		capture("40-assistant-welcome")
+		app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Aktuelle E-Mails zusammenfassen'")).firstMatch.tap()
+		let approveMove = app.buttons["Verschieben nach Archiv freigeben"].firstMatch
+		expect(approveMove, "The move the assistant prepared, to approve")
+		expect(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Zwei Dinge brauchen dich'")).firstMatch, "The answer")
+		capture("41-assistant-answer")
+		approveMove.tap()
+		XCTAssertTrue(approveMove.waitForNonExistence(timeout: 10), "An approved action needs no second approval")
+
+		// A draft is shown exactly as it would go out before it is sent.
+		let approveSend = app.buttons["Zum Senden freigeben"].firstMatch
+		expect(approveSend, "The draft the assistant wrote")
+		approveSend.tap()
+		expect(app.buttons["Bestätigen und senden"], "The review before sending")
+		expect(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Donnerstag um 14 Uhr passt'")).firstMatch, "The text of the draft")
+		capture("42-assistant-review")
+		app.buttons["Bestätigen und senden"].firstMatch.tap()
+		XCTAssertTrue(approveSend.waitForNonExistence(timeout: 10), "A sent draft cannot be sent again")
+
+		// An earlier chat.
+		app.buttons["assistant.chats"].firstMatch.tap()
+		app.buttons["Was ist neu?"].firstMatch.tap()
+		expect(app.staticTexts["Nichts Dringendes."], "The earlier conversation")
+		app.buttons["Assistenten schließen"].firstMatch.tap()
+
+		// The writing help of the composer.
+		app.buttons["Neue Nachricht"].firstMatch.tap()
+		expect(app.textFields["compose.to"], "The composer")
+		app.buttons["compose.refine"].firstMatch.tap()
+		let instruction = app.textFields["refine.instruction"].firstMatch.exists ? app.textFields["refine.instruction"].firstMatch : app.textViews["refine.instruction"].firstMatch
+		expect(instruction, "The instruction for the writing help")
+		instruction.tap()
+		instruction.typeText("Für die Abrechnung danken")
+		app.buttons["refine.start"].firstMatch.tap()
+		expect(app.staticTexts["refine.suggestion"], "The suggestion")
+		capture("43-refine-suggestion")
+		app.buttons["Ersetzen"].firstMatch.tap()
+		let body = app.textViews["compose.body"]
+		expect(body, "The composer again")
+		XCTAssertTrue((body.value as? String ?? "").contains("vielen Dank für die Abrechnung"), "The suggestion is the text of the message")
+		capture("44-refine-applied")
+	}
+
 	@MainActor func testCompose() throws {
 		let app = signInFresh(capturing: false)
 		expectList("Posteingang", in: app, "The inbox")

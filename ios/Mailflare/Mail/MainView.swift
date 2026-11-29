@@ -9,6 +9,7 @@ struct MainView: View {
 	@Environment(\.scenePhase) private var scenePhase
 	@Environment(AppModel.self) private var model
 	@State private var composer = ComposeCoordinator()
+	@State private var assistant = AssistantCoordinator()
 
 	init(session: AccountSession) {
 		self.session = session
@@ -33,10 +34,17 @@ struct MainView: View {
 		}
 		.overlay { sidebar }
 		.environment(composer)
+		.environment(assistant)
 		.environment(shell)
 		.tint(Theme.primary)
 		.sheet(item: $composer.intent) { intent in
 			ComposeView(intent: intent, session: session)
+		}
+		.sheet(item: $assistant.request) { request in
+			AssistantView(request: request, session: session)
+				.environment(composer)
+				.environment(shell)
+				.tint(Theme.primary)
 		}
 		// An action the server refused is back as it was; say so, or it looks like it never happened.
 		.task {

@@ -289,6 +289,22 @@
         }
       }
     },
+    "Again": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neu"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Again"
+          }
+        }
+      }
+    },
     "All": {
       "localizations": {
         "de": {
@@ -401,6 +417,86 @@
         }
       }
     },
+    "Approve discarding": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verwerfen freigeben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve discarding"
+          }
+        }
+      }
+    },
+    "Approve for sending": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zum Senden freigeben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve for sending"
+          }
+        }
+      }
+    },
+    "Approve moving to %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verschieben nach %@ freigeben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve moving to %@"
+          }
+        }
+      }
+    },
+    "Approve the change of status": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Statusänderung freigeben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve the change of status"
+          }
+        }
+      }
+    },
+    "Approving …": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird freigegeben …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approving …"
+          }
+        }
+      }
+    },
     "Archive": {
       "localizations": {
         "de": {
@@ -413,6 +509,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Archive"
+          }
+        }
+      }
+    },
+    "Ask the assistant": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Assistenten fragen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask the assistant"
+          }
+        }
+      }
+    },
+    "Assistant": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Assistent"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Assistant"
           }
         }
       }
@@ -461,6 +589,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Attachments"
+          }
+        }
+      }
+    },
+    "Attachments: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anhänge: %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachments: %@"
           }
         }
       }
@@ -561,6 +705,22 @@
         }
       }
     },
+    "Catch up on the inbox": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den Posteingang aufholen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Catch up on the inbox"
+          }
+        }
+      }
+    },
     "Categories": {
       "localizations": {
         "de": {
@@ -625,6 +785,54 @@
         }
       }
     },
+    "Chats": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats"
+          }
+        }
+      }
+    },
+    "Check and schedule": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prüfen und planen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check and schedule"
+          }
+        }
+      }
+    },
+    "Check and send": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prüfen und senden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check and send"
+          }
+        }
+      }
+    },
     "Check key": {
       "localizations": {
         "de": {
@@ -637,6 +845,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Check key"
+          }
+        }
+      }
+    },
+    "Check the suggestion before you take it. Your signature and the earlier message stay as they are.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prüf den Vorschlag, bevor du ihn übernimmst. Deine Signatur und die frühere Nachricht bleiben, wie sie sind."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the suggestion before you take it. Your signature and the earlier message stay as they are."
           }
         }
       }
@@ -669,6 +893,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Client Secret"
+          }
+        }
+      }
+    },
+    "Close assistant": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Assistenten schließen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close assistant"
           }
         }
       }
@@ -753,6 +993,70 @@
         }
       }
     },
+    "Confirm and schedule": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bestätigen und planen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm and schedule"
+          }
+        }
+      }
+    },
+    "Confirm and send": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bestätigen und senden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm and send"
+          }
+        }
+      }
+    },
+    "Confirm exactly this draft before it is delivered.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bestätige genau diesen Entwurf, bevor er zugestellt wird."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm exactly this draft before it is delivered."
+          }
+        }
+      }
+    },
+    "Confirm exactly this draft before it is scheduled.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bestätige genau diesen Entwurf, bevor er geplant wird."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm exactly this draft before it is scheduled."
+          }
+        }
+      }
+    },
     "Continue": {
       "localizations": {
         "de": {
@@ -769,6 +1073,22 @@
         }
       }
     },
+    "Correct": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Korrigieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correct"
+          }
+        }
+      }
+    },
     "Delete": {
       "localizations": {
         "de": {
@@ -781,6 +1101,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Delete"
+          }
+        }
+      }
+    },
+    "Delete chat": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat löschen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete chat"
           }
         }
       }
@@ -813,6 +1149,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Delete for good?"
+          }
+        }
+      }
+    },
+    "Describe first what the message should say.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beschreib zuerst, was in der Nachricht stehen soll."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Describe first what the message should say."
+          }
+        }
+      }
+    },
+    "Describe the message or the change …": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nachricht oder Änderung beschreiben …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Describe the message or the change …"
           }
         }
       }
@@ -941,6 +1309,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "E-mail address or password is wrong."
+          }
+        }
+      }
+    },
+    "Earlier chats": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frühere Chats"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Earlier chats"
+          }
+        }
+      }
+    },
+    "Edit draft": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entwurf bearbeiten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit draft"
           }
         }
       }
@@ -1105,6 +1505,54 @@
         }
       }
     },
+    "Find tasks": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aufgaben finden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find tasks"
+          }
+        }
+      }
+    },
+    "Find the next steps in this message": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nächste Schritte in dieser E-Mail finden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find the next steps in this message"
+          }
+        }
+      }
+    },
+    "Find the tasks in my recent e-mails.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finde die Aufgaben in meinen aktuellen E-Mails."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find the tasks in my recent e-mails."
+          }
+        }
+      }
+    },
     "First sync in progress …": {
       "localizations": {
         "de": {
@@ -1153,6 +1601,22 @@
         }
       }
     },
+    "Friendlier": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Freundlicher"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Friendlier"
+          }
+        }
+      }
+    },
     "From": {
       "localizations": {
         "de": {
@@ -1181,6 +1645,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "General"
+          }
+        }
+      }
+    },
+    "Get the most important points": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die wichtigsten Punkte erhalten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Get the most important points"
           }
         }
       }
@@ -1249,6 +1729,22 @@
         }
       }
     },
+    "How can I help you today?": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wie kann ich dir heute helfen?"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How can I help you today?"
+          }
+        }
+      }
+    },
     "If a key was revoked in Cloudflare, enter this device's new one here. Accounts and mail stay.": {
       "localizations": {
         "de": {
@@ -1261,6 +1757,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "If a key was revoked in Cloudflare, enter this device's new one here. Accounts and mail stay."
+          }
+        }
+      }
+    },
+    "Improve": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbessern"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Improve"
           }
         }
       }
@@ -1313,6 +1825,22 @@
         }
       }
     },
+    "Keep": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beibehalten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep"
+          }
+        }
+      }
+    },
     "Keep mail offline": {
       "localizations": {
         "de": {
@@ -1361,6 +1889,22 @@
         }
       }
     },
+    "Language": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sprache"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Language"
+          }
+        }
+      }
+    },
     "List density": {
       "localizations": {
         "de": {
@@ -1373,6 +1917,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "List density"
+          }
+        }
+      }
+    },
+    "List the tasks": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aufgaben auflisten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List the tasks"
+          }
+        }
+      }
+    },
+    "Listed %lld messages": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hat %lld E-Mails aufgelistet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listed %lld messages"
           }
         }
       }
@@ -1553,6 +2129,22 @@
         }
       }
     },
+    "More detailed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ausführlicher"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More detailed"
+          }
+        }
+      }
+    },
     "More folders": {
       "localizations": {
         "de": {
@@ -1565,6 +2157,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "More folders"
+          }
+        }
+      }
+    },
+    "More professional": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Professioneller"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More professional"
           }
         }
       }
@@ -1665,6 +2273,38 @@
         }
       }
     },
+    "Moved %lld messages": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hat %lld E-Mails verschoben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %lld messages"
+          }
+        }
+      }
+    },
+    "New chat": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neuer Chat"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New chat"
+          }
+        }
+      }
+    },
     "New mail": {
       "localizations": {
         "de": {
@@ -1713,6 +2353,22 @@
         }
       }
     },
+    "No AI provider is set up. That is done on the web under Admin → Assistant.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es ist kein KI-Anbieter eingerichtet. Das geht im Web unter Admin → Assistent."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No AI provider is set up. That is done on the web under Admin → Assistant."
+          }
+        }
+      }
+    },
     "No connection. Check the network and try again.": {
       "localizations": {
         "de": {
@@ -1725,6 +2381,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "No connection. Check the network and try again."
+          }
+        }
+      }
+    },
+    "No earlier chats": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine früheren Chats"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No earlier chats"
           }
         }
       }
@@ -2161,6 +2833,22 @@
         }
       }
     },
+    "Prepared %lld messages for approval": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hat %lld E-Mails zur Freigabe vorbereitet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepared %lld messages for approval"
+          }
+        }
+      }
+    },
     "Promotions": {
       "localizations": {
         "de": {
@@ -2177,6 +2865,86 @@
         }
       }
     },
+    "Read %lld messages of the conversation": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hat %lld E-Mails der Unterhaltung gelesen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read %lld messages of the conversation"
+          }
+        }
+      }
+    },
+    "Read my latest e-mail and draft a reply.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lies meine neueste E-Mail und entwirf eine Antwort."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read my latest e-mail and draft a reply."
+          }
+        }
+      }
+    },
+    "Read the conversation containing the e-mail %@ and draft a reply.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lies die Unterhaltung mit der E-Mail %@ und entwirf eine Antwort."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the conversation containing the e-mail %@ and draft a reply."
+          }
+        }
+      }
+    },
+    "Read the conversation containing the e-mail %@ and list the tasks in it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lies die Unterhaltung mit der E-Mail %@ und liste die Aufgaben darin auf."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the conversation containing the e-mail %@ and list the tasks in it."
+          }
+        }
+      }
+    },
+    "Read the conversation containing the e-mail %@ and summarise its most important points.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lies die Unterhaltung mit der E-Mail %@ und fasse die wichtigsten Punkte zusammen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the conversation containing the e-mail %@ and summarise its most important points."
+          }
+        }
+      }
+    },
     "Reading": {
       "localizations": {
         "de": {
@@ -2189,6 +2957,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reading"
+          }
+        }
+      }
+    },
+    "Refine": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Überarbeiten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refine"
           }
         }
       }
@@ -2237,6 +3021,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Remove star"
+          }
+        }
+      }
+    },
+    "Replace": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ersetzen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace"
           }
         }
       }
@@ -2353,6 +3153,22 @@
         }
       }
     },
+    "Schedule": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Planen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schedule"
+          }
+        }
+      }
+    },
     "Scheduled": {
       "localizations": {
         "de": {
@@ -2369,6 +3185,22 @@
         }
       }
     },
+    "Scheduling …": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird geplant …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scheduling …"
+          }
+        }
+      }
+    },
     "Search mail": {
       "localizations": {
         "de": {
@@ -2381,6 +3213,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Search mail"
+          }
+        }
+      }
+    },
+    "Searched %lld messages": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hat %lld E-Mails durchsucht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searched %lld messages"
           }
         }
       }
@@ -2417,6 +3265,22 @@
         }
       }
     },
+    "See what needs attention": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sehen, was Aufmerksamkeit braucht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See what needs attention"
+          }
+        }
+      }
+    },
     "Select": {
       "localizations": {
         "de": {
@@ -2445,6 +3309,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "Send"
+          }
+        }
+      }
+    },
+    "Send at": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senden am"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send at"
+          }
+        }
+      }
+    },
+    "Send message": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nachricht senden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send message"
+          }
+        }
+      }
+    },
+    "Sending …": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird gesendet …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending …"
           }
         }
       }
@@ -2509,6 +3421,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Settings"
+          }
+        }
+      }
+    },
+    "Shorter": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kürzer"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shorter"
           }
         }
       }
@@ -2849,6 +3777,38 @@
         }
       }
     },
+    "Stop the answer": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antwort stoppen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop the answer"
+          }
+        }
+      }
+    },
+    "Style": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stil"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style"
+          }
+        }
+      }
+    },
     "Subject": {
       "localizations": {
         "de": {
@@ -2861,6 +3821,102 @@
           "stringUnit": {
             "state": "translated",
             "value": "Subject"
+          }
+        }
+      }
+    },
+    "Suggest a reply": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antwort vorschlagen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggest a reply"
+          }
+        }
+      }
+    },
+    "Suggesting a reply from the conversation …": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antwort aus der Unterhaltung wird vorgeschlagen …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggesting a reply from the conversation …"
+          }
+        }
+      }
+    },
+    "Suggestion": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorschlag"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggestion"
+          }
+        }
+      }
+    },
+    "Summarise my recent e-mails in this mailbox.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fasse meine aktuellen E-Mails in diesem Postfach zusammen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Summarise my recent e-mails in this mailbox."
+          }
+        }
+      }
+    },
+    "Summarise recent mail": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktuelle E-Mails zusammenfassen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Summarise recent mail"
+          }
+        }
+      }
+    },
+    "Summarise this message": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese E-Mail zusammenfassen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Summarise this message"
           }
         }
       }
@@ -2929,6 +3985,70 @@
         }
       }
     },
+    "The AI request failed. Try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die KI-Anfrage ist fehlgeschlagen. Versuch es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The AI request failed. Try again."
+          }
+        }
+      }
+    },
+    "The action could not be approved.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aktion konnte nicht freigegeben werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The action could not be approved."
+          }
+        }
+      }
+    },
+    "The assistant failed. Try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Assistent ist fehlgeschlagen. Versuch es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The assistant failed. Try again."
+          }
+        }
+      }
+    },
+    "The assistant has been switched off by the administration.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Assistent wurde von der Administration abgeschaltet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The assistant has been switched off by the administration."
+          }
+        }
+      }
+    },
     "The attachments of the original are sent along.": {
       "localizations": {
         "de": {
@@ -2941,6 +4061,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "The attachments of the original are sent along."
+          }
+        }
+      }
+    },
+    "The conversation could not be deleted.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Unterhaltung konnte nicht gelöscht werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The conversation could not be deleted."
+          }
+        }
+      }
+    },
+    "The conversation could not be loaded.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Unterhaltung konnte nicht geladen werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The conversation could not be loaded."
           }
         }
       }
@@ -3005,6 +4157,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "The mail on this device could not be opened."
+          }
+        }
+      }
+    },
+    "The message could not be sent. Check the draft.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Nachricht konnte nicht gesendet werden. Prüf den Entwurf."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The message could not be sent. Check the draft."
+          }
+        }
+      }
+    },
+    "The review of the draft could not be opened.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Prüfung des Entwurfs konnte nicht geöffnet werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The review of the draft could not be opened."
           }
         }
       }
@@ -3085,6 +4269,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "The server reported an error (%lld)."
+          }
+        }
+      }
+    },
+    "The suggestion was incomplete. Try a shorter text.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Vorschlag war unvollständig. Versuch es mit einem kürzeren Text."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The suggestion was incomplete. Try a shorter text."
+          }
+        }
+      }
+    },
+    "The text is too long or the request is incomplete. Refine at most 12,000 characters at once.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Text ist zu lang oder die Anfrage unvollständig. Überarbeite höchstens 12.000 Zeichen auf einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The text is too long or the request is incomplete. Refine at most 12,000 characters at once."
+          }
+        }
+      }
+    },
+    "The text of this message, and for a reply the conversation it answers, is sent to the AI provider set up for this installation.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Text dieser Nachricht und bei einer Antwort die Unterhaltung, auf die sie antwortet, gehen an den KI-Anbieter, der für diese Installation eingerichtet ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The text of this message, and for a reply the conversation it answers, is sent to the AI provider set up for this installation."
           }
         }
       }
@@ -3265,6 +4497,22 @@
         }
       }
     },
+    "Too many AI requests. Try again shortly.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zu viele KI-Anfragen. Versuch es gleich noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many AI requests. Try again shortly."
+          }
+        }
+      }
+    },
     "Too many attempts. Try again in %lld seconds.": {
       "localizations": {
         "de": {
@@ -3277,6 +4525,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Too many attempts. Try again in %lld seconds."
+          }
+        }
+      }
+    },
+    "Tool": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Werkzeug"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tool"
           }
         }
       }
@@ -3309,6 +4573,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Try again"
+          }
+        }
+      }
+    },
+    "Undo the suggestion": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorschlag rückgängig machen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo the suggestion"
           }
         }
       }
@@ -3425,6 +4705,22 @@
         }
       }
     },
+    "Waiting for the model …": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warten auf das Modell …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the model …"
+          }
+        }
+      }
+    },
     "Waiting to send": {
       "localizations": {
         "de": {
@@ -3457,6 +4753,22 @@
         }
       }
     },
+    "What you ask, and the mail the assistant reads for it, is sent to the AI provider set up for this installation. Nothing is sent or moved without your approval.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Was du fragst und die Mails, die der Assistent dafür liest, gehen an den KI-Anbieter, der für diese Installation eingerichtet ist. Ohne deine Freigabe wird nichts gesendet oder verschoben."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What you ask, and the mail the assistant reads for it, is sent to the AI provider set up for this installation. Nothing is sent or moved without your approval."
+          }
+        }
+      }
+    },
     "Without a connection only the mail on this device is searched.": {
       "localizations": {
         "de": {
@@ -3469,6 +4781,118 @@
           "stringUnit": {
             "state": "translated",
             "value": "Without a connection only the mail on this device is searched."
+          }
+        }
+      }
+    },
+    "Work details": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arbeitsdetails"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work details"
+          }
+        }
+      }
+    },
+    "Worked for %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hat %@ gearbeitet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worked for %@"
+          }
+        }
+      }
+    },
+    "Working on your text …": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dein Text wird überarbeitet …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Working on your text …"
+          }
+        }
+      }
+    },
+    "Write a draft to check": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einen Entwurf zur Prüfung erstellen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write a draft to check"
+          }
+        }
+      }
+    },
+    "Write text": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text erstellen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write text"
+          }
+        }
+      }
+    },
+    "Writing help": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schreibhilfe"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writing help"
+          }
+        }
+      }
+    },
+    "Writing instruction": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schreibauftrag"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writing instruction"
           }
         }
       }
@@ -3505,6 +4929,22 @@
         }
       }
     },
+    "You may not write messages in this mailbox.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du darfst in diesem Postfach keine Nachrichten schreiben."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You may not write messages in this mailbox."
+          }
+        }
+      }
+    },
     "Your Mailflare": {
       "localizations": {
         "de": {
@@ -3517,6 +4957,614 @@
           "stringUnit": {
             "state": "translated",
             "value": "Your Mailflare"
+          }
+        }
+      }
+    },
+    "agent.tool.create_event.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termin erstellt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Created event"
+          }
+        }
+      }
+    },
+    "agent.tool.create_event.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termin wird erstellt…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creating event…"
+          }
+        }
+      }
+    },
+    "agent.tool.delete_events.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termine gelöscht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted events"
+          }
+        }
+      }
+    },
+    "agent.tool.delete_events.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termine werden gelöscht…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleting events…"
+          }
+        }
+      }
+    },
+    "agent.tool.discard_draft.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entfernen des Entwurfs vorbereitet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepared draft removal"
+          }
+        }
+      }
+    },
+    "agent.tool.discard_draft.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entfernen des Entwurfs wird vorbereitet…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing draft removal…"
+          }
+        }
+      }
+    },
+    "agent.tool.draft_email.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mail verfasst"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafted email"
+          }
+        }
+      }
+    },
+    "agent.tool.draft_email.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mail wird verfasst…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafting email…"
+          }
+        }
+      }
+    },
+    "agent.tool.draft_reply.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antwort verfasst"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafted reply"
+          }
+        }
+      }
+    },
+    "agent.tool.draft_reply.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antwort wird verfasst…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafting reply…"
+          }
+        }
+      }
+    },
+    "agent.tool.find_contacts.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kontakt gesucht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Looked up contact"
+          }
+        }
+      }
+    },
+    "agent.tool.find_contacts.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kontakt wird gesucht…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Looking up contact…"
+          }
+        }
+      }
+    },
+    "agent.tool.find_free_time.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Freie Zeiten gefunden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Found free time"
+          }
+        }
+      }
+    },
+    "agent.tool.find_free_time.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Freie Zeiten werden gesucht…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finding free time…"
+          }
+        }
+      }
+    },
+    "agent.tool.get_calendars.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender abgerufen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Got calendars"
+          }
+        }
+      }
+    },
+    "agent.tool.get_calendars.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender werden abgerufen…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Getting calendars…"
+          }
+        }
+      }
+    },
+    "agent.tool.get_email.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mail gelesen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read email"
+          }
+        }
+      }
+    },
+    "agent.tool.get_email.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mail wird gelesen…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading email…"
+          }
+        }
+      }
+    },
+    "agent.tool.get_event.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termin gelesen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read event"
+          }
+        }
+      }
+    },
+    "agent.tool.get_event.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termin wird gelesen…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading event…"
+          }
+        }
+      }
+    },
+    "agent.tool.get_schedule.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminplan abgerufen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Got schedule"
+          }
+        }
+      }
+    },
+    "agent.tool.get_schedule.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminplan wird abgerufen…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Getting schedule…"
+          }
+        }
+      }
+    },
+    "agent.tool.get_thread.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unterhaltung gelesen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read thread"
+          }
+        }
+      }
+    },
+    "agent.tool.get_thread.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unterhaltung wird gelesen…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading thread…"
+          }
+        }
+      }
+    },
+    "agent.tool.list_emails.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mails aufgelistet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listed emails"
+          }
+        }
+      }
+    },
+    "agent.tool.list_emails.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mails werden aufgelistet…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listing emails…"
+          }
+        }
+      }
+    },
+    "agent.tool.mark_email_read.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lesestatus vorbereitet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepared read status"
+          }
+        }
+      }
+    },
+    "agent.tool.mark_email_read.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lesestatus wird vorbereitet…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing read status…"
+          }
+        }
+      }
+    },
+    "agent.tool.move_email.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verschieben der E-Mail vorbereitet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepared email move"
+          }
+        }
+      }
+    },
+    "agent.tool.move_email.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verschieben der E-Mail wird vorbereitet…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing email move…"
+          }
+        }
+      }
+    },
+    "agent.tool.move_emails.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verschieben der E-Mails vorbereitet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepared email moves"
+          }
+        }
+      }
+    },
+    "agent.tool.move_emails.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verschieben der E-Mails wird vorbereitet…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing email moves…"
+          }
+        }
+      }
+    },
+    "agent.tool.search_emails.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mails durchsucht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searched email"
+          }
+        }
+      }
+    },
+    "agent.tool.search_emails.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E-Mails werden durchsucht…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching emails…"
+          }
+        }
+      }
+    },
+    "agent.tool.search_events.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termine durchsucht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searched events"
+          }
+        }
+      }
+    },
+    "agent.tool.search_events.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termine werden durchsucht…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching events…"
+          }
+        }
+      }
+    },
+    "agent.tool.update_events.completed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termine aktualisiert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated events"
+          }
+        }
+      }
+    },
+    "agent.tool.update_events.running": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termine werden aktualisiert…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating events…"
           }
         }
       }

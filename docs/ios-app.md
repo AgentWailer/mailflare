@@ -53,6 +53,20 @@ browser.
   from the notification, for every signed-in account, once the phone is unlocked. Tapping opens the message, in its
   account. The notification also wakes the app so the mail is on the phone by then.
 
+- Tick boxes show only while selecting (the small tick in the line under the header); the
+  count there offers all rows shown, all rows of the list that the phone holds, or none.
+  Recipients move between To, Cc and Bcc by dragging a chip or from its choices.
+
+- The assistant, from the sparkle in the header or **Ask the assistant** in a message's
+  menu: a chat that reads the mailbox with the server's tools, shows what it did, and
+  leaves drafts and moves for the user to approve. A draft is shown exactly as it would go
+  out before it is sent. Earlier chats are kept by the server and open from the clock
+  symbol. The composer's sparkle is the writing help: a text from an instruction, a reply
+  suggested from the conversation, or a better version of what is written, shown first and
+  taken with **Replace**; the signature and the earlier message stay. Both need an AI
+  provider set up on the web (Admin → Assistant); without one they say so. The assistant's
+  settings, the automatic drafts and their jobs are on the web only.
+
 Notifications still lack answering from the notification and the silent update of the
 number at the icon when mail is read on another device; the number is corrected by every
 sync instead. Writing still

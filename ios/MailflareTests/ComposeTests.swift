@@ -59,6 +59,34 @@ import MailflareKit
 
 	private let files = FileManager.default.temporaryDirectory.appending(path: "mailflare-compose-tests-\(UUID().uuidString)")
 
+	@Test func `the writing help leaves the signature alone and can be undone`() async throws {
+		let transport = RouteTransport.signedIn()
+		transport.answer("/api/compose/refine", #"{"text":"Hallo Anna,\n\ngern."}"#)
+		let model = ComposeModel(intent: .new(), session: try session(transport, signature: "<p>Viele Grüße<br>Me</p>"), filesDirectory: files)
+		await model.load()
+		#expect(model.writtenText.isEmpty, "the signature is not the user's text")
+		#expect(model.refineRequest(mode: .polish, language: .keep, instruction: "zusagen")?.action == .compose, "nothing written and nothing answered: a text from the instruction")
+		let signed = model.body.string
+		model.body = NSAttributedString(string: "hallo anna gerne" + signed)
+		let request = try #require(model.refineRequest(mode: .shorter, language: .de, instruction: ""))
+		#expect(request.action == .refine && request.text == "hallo anna gerne" && request.mailboxId == "box")
+		model.applySuggestion(try await model.session.api.refine(request))
+		#expect(model.body.string == "Hallo Anna,\n\ngern." + signed)
+		#expect(model.canUndoSuggestion)
+		model.undoSuggestion()
+		#expect(model.body.string == "hallo anna gerne" + signed && !model.canUndoSuggestion)
+	}
+
+	@Test func `under an earlier message the writing help suggests a reply to it`() async throws {
+		let model = ComposeModel(intent: .reply(messageId: "m1", all: false), session: try session(), filesDirectory: files)
+		await model.load()
+		let request = try #require(model.refineRequest(mode: .polish, language: .keep, instruction: ""))
+		#expect(request.action == .reply)
+		#expect(request.inReplyTo?.contains("abc@example.org") == true)
+		#expect(request.threadId == "t1")
+		#expect(request.quotedText?.contains("Passt dir 14 Uhr?") == true, "the conversation goes along when the server does not hold it")
+	}
+
 	@Test func `a recipient moves between the lines without being doubled`() async throws {
 		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files)
 		await model.load()
