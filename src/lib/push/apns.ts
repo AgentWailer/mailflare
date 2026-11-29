@@ -161,6 +161,8 @@ export async function sendAppNotifications(
 				console.warn(`Apple push delivery failed for a device of user ${device.user.id}`, error);
 			}
 		}));
+		// One line per notified message, so the live log shows whether Apple was asked at all.
+		console.log(`Apple push: ${devices.length} device(s), ${result.sent} sent, ${result.failed} failed`);
 	} catch (error) {
 		// Never the mail pipeline's problem: a missing table or key error is said and left.
 		// The cause is the short part; a query error's own text repeats the whole statement.

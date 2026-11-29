@@ -68,7 +68,7 @@ export async function showBrowserNewMessageNotification(event: NewMessageEvent):
 	try {
 		const notification = new Notification(event.subject || "New email", {
 			body: `From ${event.fromName ?? event.from}`,
-			icon: "/icon-96.png",
+			icon: "/icon-96.png?v=2",
 			tag: event.messageId,
 		});
 		notification.onclick = () => {

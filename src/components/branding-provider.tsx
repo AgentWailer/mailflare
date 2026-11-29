@@ -29,7 +29,7 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
 	return (
 		<BrandingContext.Provider value={{
 			...branding,
-			iconUrl: branding.hasCustomIcon ? `/api/branding/icon?v=${iconVersion}` : "/icon-96.png",
+			iconUrl: branding.hasCustomIcon ? `/api/branding/icon?v=${iconVersion}` : "/icon-96.png?v=2",
 			refreshBranding,
 		}}>
 			{children}
@@ -40,7 +40,7 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
 export function useBranding() {
 	return useContext(BrandingContext) ?? {
 		...DEFAULT_BRANDING,
-		iconUrl: "/icon-96.png",
+		iconUrl: "/icon-96.png?v=2",
 		refreshBranding: async () => undefined,
 	};
 }

@@ -14,7 +14,7 @@ import "./globals.css";
 export const metadata: Metadata = {
 	title: "Mailflare",
 	description: "Multi-tenant email on Cloudflare",
-	icons: { icon: "/api/branding/icon", apple: "/icon-192.png" },
+	icons: { icon: "/api/branding/icon?v=2", apple: "/icon-192.png?v=2" },
 	appleWebApp: {
 		capable: true,
 		title: "Mailflare",
@@ -65,7 +65,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
 				<script dangerouslySetInnerHTML={{ __html: earlyRequestsBootstrapScript }} />
 				<script dangerouslySetInnerHTML={{ __html: sidebarBootstrapScript }} />
 				<script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
-				<link rel="icon" href="/api/branding/icon"></link>
+				<link rel="icon" href="/api/branding/icon?v=2"></link>
 			</head>
 			<body className="antialiased">
 				<LanguageProvider initialLocale={locale} initialMessages={messages}><Providers>{children}</Providers><ForkSource /></LanguageProvider>
