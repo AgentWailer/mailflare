@@ -185,10 +185,58 @@ final class ComposeModel {
 
 	/// The mailbox's signature as text, two lines below where the writing starts.
 	private func signatureText(for address: String, tree: MailboxTree) -> String {
+		signatureSuffix = ""
 		guard let mailboxId = senders.first(where: { $0.address == address })?.mailboxId,
 		      let signature = tree.mailboxes.first(where: { $0.id == mailboxId })?.signature else { return "" }
 		let text = ReplyBuilder.plainText(fromHTML: signature)
-		return text.isEmpty ? "" : "\n\n\(text)"
+		signatureSuffix = text.isEmpty ? "" : "\n\n\(text)"
+		return signatureSuffix
+	}
+
+	// MARK: Writing help
+
+	/// The signature as it was put under the message, so the writing help leaves it alone.
+	private var signatureSuffix = ""
+	private var beforeSuggestion: NSAttributedString?
+
+	/// What the user wrote, without the signature below it.
+	var writtenText: String {
+		let text = body.string
+		let own = !signatureSuffix.isEmpty && text.hasSuffix(signatureSuffix) ? String(text.dropLast(signatureSuffix.count)) : text
+		return own.trimmingCharacters(in: .whitespacesAndNewlines)
+	}
+
+	/// True when there is an earlier message a reply can be suggested to.
+	var answersMessage: Bool { inReplyTo != nil && quotedHTML != nil }
+
+	var canUndoSuggestion: Bool { beforeSuggestion != nil }
+
+	/// What the writing help is asked: a reply when nothing is written under an earlier message,
+	/// a text from the instruction when nothing is written at all, and otherwise a better version
+	/// of what is written. Nil without a mailbox to write from.
+	func refineRequest(mode: RefineRequest.Mode, language: RefineRequest.Language, instruction: String) -> RefineRequest? {
+		guard let mailboxId = senders.first(where: { $0.address == from })?.mailboxId else { return nil }
+		let text = writtenText
+		let action: RefineRequest.Action = !text.isEmpty ? .refine : answersMessage ? .reply : .compose
+		return RefineRequest(
+			mailboxId: mailboxId, action: action, text: text, instruction: instruction.trimmingCharacters(in: .whitespacesAndNewlines), mode: mode, language: language,
+			subject: subject, from: from, to: to.joined(separator: ", "), cc: cc.joined(separator: ", "),
+			threadId: action == .reply ? threadId : nil, inReplyTo: action == .reply ? inReplyTo : nil,
+			quotedText: action == .reply ? quotedHTML.map(ReplyBuilder.plainText(fromHTML:)) : nil
+		)
+	}
+
+	/// Puts a suggestion in place of what was written. The signature stays, and so does the way back.
+	func applySuggestion(_ text: String) {
+		beforeSuggestion = body
+		let keepsSignature = !signatureSuffix.isEmpty && body.string.hasSuffix(signatureSuffix)
+		setBody(text.trimmingCharacters(in: .whitespacesAndNewlines) + (keepsSignature ? signatureSuffix : ""))
+	}
+
+	func undoSuggestion() {
+		guard let beforeSuggestion else { return }
+		body = beforeSuggestion
+		self.beforeSuggestion = nil
 	}
 
 	/// A reply comes from the address the original was written to, when that is one of the user's.

@@ -13,6 +13,7 @@ struct MessageView: View {
 	@Environment(\.openURL) private var openURL
 	@Environment(\.dismiss) private var dismiss
 	@Environment(ComposeCoordinator.self) private var composer
+	@Environment(AssistantCoordinator.self) private var assistant
 
 	/// Actions after which there is nothing left to read here.
 	private static let leavesReader: Set<RowAction> = [.archive, .trash, .spam, .moveToInbox]
@@ -98,6 +99,9 @@ struct MessageView: View {
 						.accessibilityLabel(Text(action.title))
 					}
 					Menu {
+						if let mailboxId = row.mailboxId {
+							Button("Ask the assistant", systemImage: "sparkles") { assistant.request = AssistantRequest(mailboxId: mailboxId, messageId: row.id) }
+						}
 						ForEach(offer.menu.filter { !quick.contains($0) }, id: \.self) { action in
 							RowActionButton(action: action) { run(action) }
 						}

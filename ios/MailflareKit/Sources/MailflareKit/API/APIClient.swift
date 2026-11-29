@@ -5,7 +5,7 @@ import Foundation
 public struct APIClient: Sendable {
 	public let access: ServerAccess
 	public let sessionToken: String?
-	private let transport: any HTTPTransport
+	let transport: any HTTPTransport
 
 	public init(access: ServerAccess, sessionToken: String?, transport: any HTTPTransport = URLSessionTransport()) {
 		self.access = access
@@ -249,7 +249,7 @@ public struct APIClient: Sendable {
 		return decoder
 	}()
 
-	private func request(_ method: Method, _ path: String, query: [URLQueryItem], body: Data?) throws -> URLRequest {
+	func request(_ method: Method, _ path: String, query: [URLQueryItem], body: Data?) throws -> URLRequest {
 		guard var components = URLComponents(url: access.baseURL, resolvingAgainstBaseURL: false) else { throw APIError.server(status: 0, message: nil) }
 		components.percentEncodedPath = path
 		components.queryItems = query.isEmpty ? nil : query
@@ -272,8 +272,10 @@ public struct APIClient: Sendable {
 	}
 
 	/// Sends a request and returns the body of a successful answer, or throws what the answer means.
-	private func data(_ method: Method, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, expectJSON: Bool = true, signingIn: Bool = false) async throws -> Data {
-		let request = try request(method, path, query: query, body: body)
+	func data(_ method: Method, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, expectJSON: Bool = true, signingIn: Bool = false, timeout: TimeInterval? = nil) async throws -> Data {
+		var request = try request(method, path, query: query, body: body)
+		// Writing with a model takes longer than a page of mail.
+		if let timeout { request.timeoutInterval = timeout }
 		let data: Data
 		let response: HTTPURLResponse
 		do {
@@ -288,32 +290,35 @@ public struct APIClient: Sendable {
 			throw APIError.offline
 		}
 
+		if let failure = Self.failure(response, data, expectJSON: expectJSON, signingIn: signingIn) { throw failure }
+		return data
+	}
+
+	/// What an answer means when it is not the success the caller asked for; nil when it is.
+	static func failure(_ response: HTTPURLResponse, _ data: Data, expectJSON: Bool, signingIn: Bool = false) -> APIError? {
 		let status = response.statusCode
 		let isJSON = (response.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased().contains("json")
 		// Cloudflare Access answers for the installation with a redirect or a page of its own.
-		if (300..<400).contains(status) { throw APIError.accessDenied }
-		if (200..<300).contains(status) {
-			if expectJSON && !isJSON { throw APIError.accessDenied }
-			return data
-		}
+		if (300..<400).contains(status) { return .accessDenied }
+		if (200..<300).contains(status) { return expectJSON && !isJSON ? .accessDenied : nil }
 		let answer = isJSON ? try? JSONDecoder().decode(ErrorAnswer.self, from: data) : nil
 		let message = answer?.message
 		// With Managed OAuth, Access refuses with a 401 of its own, in JSON like Mailflare's.
 		// It is told apart by its challenge and by the pointer to its metadata.
 		let challenge = response.value(forHTTPHeaderField: "WWW-Authenticate") ?? ""
-		if status == 401, challenge.localizedCaseInsensitiveContains("OAuth") || answer?.isAccessRefusal == true { throw APIError.accessDenied }
+		if status == 401, challenge.localizedCaseInsensitiveContains("OAuth") || answer?.isAccessRefusal == true { return .accessDenied }
 		switch status {
-		case 401 where signingIn && isJSON: throw APIError.server(status: 401, message: message)
-		case 401: throw isJSON || !expectJSON ? APIError.signedOut : APIError.accessDenied
-		case 403 where !isJSON && expectJSON: throw APIError.accessDenied
-		case 404: throw APIError.notFound
-		case 429: throw APIError.rateLimited(retryAfter: Int(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 60)
-		default: throw APIError.server(status: status, message: message)
+		case 401 where signingIn && isJSON: return .server(status: 401, message: message)
+		case 401: return isJSON || !expectJSON ? .signedOut : .accessDenied
+		case 403 where !isJSON && expectJSON: return .accessDenied
+		case 404: return .notFound
+		case 429: return .rateLimited(retryAfter: Int(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 60)
+		default: return .server(status: status, message: message)
 		}
 	}
 
-	private func decode<T: Decodable>(_ type: T.Type, _ method: Method, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, signingIn: Bool = false) async throws -> T {
-		let data = try await data(method, path, query: query, body: body, signingIn: signingIn)
+	func decode<T: Decodable>(_ type: T.Type, _ method: Method, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, signingIn: Bool = false, timeout: TimeInterval? = nil) async throws -> T {
+		let data = try await data(method, path, query: query, body: body, signingIn: signingIn, timeout: timeout)
 		do {
 			return try Self.decoder.decode(type, from: data)
 		} catch {
@@ -333,12 +338,13 @@ private struct ErrorAnswer: Decodable {
 	/// True for the answer Cloudflare Access gives in Mailflare's place.
 	let isAccessRefusal: Bool
 
-	enum CodingKeys: String, CodingKey { case error, resourceMetadata = "resource_metadata" }
+	enum CodingKeys: String, CodingKey { case error, code, resourceMetadata = "resource_metadata" }
 
 	init(from decoder: any Decoder) throws {
 		let container = try? decoder.container(keyedBy: CodingKeys.self)
 		// `error` is a sentence, or for a rejected form an object of field errors.
-		message = try? container?.decode(String.self, forKey: .error)
+		// The writing help names its refusals with a `code` instead.
+		message = (try? container?.decode(String.self, forKey: .error)) ?? (try? container?.decode(String.self, forKey: .code))
 		isAccessRefusal = container?.contains(.resourceMetadata) ?? false
 	}
 }

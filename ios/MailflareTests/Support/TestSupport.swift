@@ -38,8 +38,9 @@ final class RouteTransport: HTTPTransport {
 		if let failure = failure.withLock({ $0 }) { throw failure }
 		let path = request.url?.path ?? ""
 		let answer = routes.withLock { $0[path] } ?? (404, #"{"error":"Not found"}"#, false)
-		let response = HTTPURLResponse(url: request.url!, statusCode: answer.status, httpVersion: "HTTP/1.1",
-		                               headerFields: ["Content-Type": answer.html ? "text/html" : "application/json"])!
+		// An answer written line by line is the assistant's stream.
+		let type = answer.html ? "text/html" : answer.body.hasPrefix(#"{"type":"#) ? "application/x-ndjson; charset=utf-8" : "application/json"
+		let response = HTTPURLResponse(url: request.url!, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": type])!
 		return (Data(answer.body.utf8), response)
 	}
 

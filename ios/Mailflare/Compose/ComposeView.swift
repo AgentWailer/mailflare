@@ -17,6 +17,7 @@ struct ComposeView: View {
 	@State private var pickedPhotos: [PhotosPickerItem] = []
 	@State private var isPickingPhotos = false
 	@State private var attachmentProblem: String?
+	@State private var isRefining = false
 	@Environment(\.dismiss) private var dismiss
 
 	init(intent: ComposeIntent, session: AccountSession) {
@@ -148,6 +149,17 @@ struct ComposeView: View {
 						Image(systemName: "paperclip").font(.system(size: 18)).frame(width: 44, height: 44)
 					}
 					.accessibilityLabel(Text("Attach"))
+					Button { isRefining = true } label: {
+						Image(systemName: "sparkles").font(.system(size: 18)).frame(width: 44, height: 44)
+					}
+					.accessibilityLabel(Text("Writing help"))
+					.accessibilityIdentifier("compose.refine")
+					if model.canUndoSuggestion {
+						Button { model.undoSuggestion(); Haptics.play(.selection) } label: {
+							Image(systemName: "arrow.uturn.backward").font(.system(size: 17)).frame(width: 44, height: 44)
+						}
+						.accessibilityLabel(Text("Undo the suggestion"))
+					}
 					Spacer()
 					Button {
 						if model.hasContent { isAskingToKeep = true } else { model.discard(); dismiss() }
@@ -163,6 +175,7 @@ struct ComposeView: View {
 			}
 			.toolbar(.hidden, for: .navigationBar)
 			.overlay { if model.isLoading { ProgressView() } }
+			.sheet(isPresented: $isRefining) { RefineSheet(model: model) }
 			.task { await model.load() }
 			.confirmationDialog("Keep this message?", isPresented: $isAskingToKeep, titleVisibility: .visible) {
 				Button("Save as draft") { model.saveDraft(); dismiss() }

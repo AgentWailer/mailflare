@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import http from 'node:http';
 import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -16,6 +17,9 @@ import bcrypt from 'bcryptjs';
 
 const root = process.cwd();
 const port = Number(process.env.PORT ?? 8799);
+// The fixture has no model to ask. A second address passes everything on to the server above
+// and answers the assistant's own requests with a fixed conversation, so its screens can be walked through.
+const assistantPort = Number(process.env.ASSISTANT_PORT ?? port - 1);
 assert(existsSync('dist/server/wrangler.json'), 'Run "npm run build" first.');
 const built = JSON.parse(readFileSync('dist/server/wrangler.json', 'utf8'));
 const database = built.d1_databases.find((item) => item.binding === 'DB');
@@ -87,7 +91,64 @@ INSERT INTO message_attachments (id,message_id,filename,content_type,size,r2_key
 `;
 
 let preview;
-const stop = () => { preview?.kill('SIGTERM'); rmSync(temporary, {recursive: true, force: true}); };
+
+const json = (response, status, body) => { response.writeHead(status, {'Content-Type': 'application/json'}); response.end(JSON.stringify(body)); };
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const proposal = {action: 'move_email', status: 'pending_approval', emailIds: ['m-angebot'], destination: 'archived', emails: [{id: 'm-angebot', subject: 'Angebot Dach', status: 'received'}]};
+const history = [
+	{id: 'chat_1', conversationId: 'conv_demo', role: 'user', content: 'Was ist neu?', toolName: null, createdAt: new Date(Date.now() - 60_000).toISOString()},
+	{id: 'chat_2', conversationId: 'conv_demo', role: 'assistant', content: 'Nichts Dringendes.', toolName: null, createdAt: new Date(Date.now() - 55_000).toISOString()},
+];
+async function standIn(request, response) {
+	const url = new URL(request.url, 'http://local');
+	if (!url.pathname.startsWith('/api/agent/') && url.pathname !== '/api/compose/refine') return false;
+	if (!request.headers['x-mailflare-session']) { json(response, 401, {error: 'Unauthorized'}); return true; }
+	let body = '';
+	for await (const chunk of request) body += chunk;
+	const sent = body ? JSON.parse(body) : {};
+	if (url.pathname === '/api/agent/availability') json(response, 200, {enabled: true});
+	else if (url.pathname === '/api/agent/conversations') json(response, 200, {conversations: [{id: 'conv_demo', title: 'Was ist neu?'}]});
+	else if (url.pathname === '/api/agent/conversations/conv_demo') json(response, 200, request.method === 'DELETE' ? {ok: true} : {messages: history});
+	else if (url.pathname === '/api/compose/refine') {
+		await pause(600);
+		if (sent.action === 'compose' && !sent.instruction) json(response, 400, {code: 'invalid_request'});
+		else json(response, 200, {text: sent.action === 'refine' ? 'Hallo Anna,\n\nvielen Dank, das passt mir gut.' : 'Guten Tag,\n\nvielen Dank für die Abrechnung. Ich melde mich, falls Fragen offen sind.'});
+	} else if (url.pathname === '/api/agent/chat') {
+		response.writeHead(200, {'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Conversation-Id': 'conv_new'});
+		const emit = async (event, ms = 150) => { response.write(JSON.stringify(event) + '\n'); await pause(ms); };
+		await emit({type: 'conversation', conversationId: 'conv_new'});
+		await emit({type: 'reasoning', text: 'Ich sehe im Posteingang nach.'});
+		await emit({type: 'tool', id: 'call_1', name: 'list_emails', state: 'running'}, 500);
+		await emit({type: 'tool', id: 'call_1', name: 'list_emails', state: 'complete', recordId: 'chat_tool_1', result: {emails: [
+			{id: 'm-termin-3', subject: 'Re: Termin am Donnerstag', from: 'anna.krueger@example.org', status: 'received'},
+			{id: 'm-rechnung', subject: 'Ihre Abrechnung für November', from: 'service@stadtwerke.example', status: 'received'},
+		]}});
+		for (const text of ['Zwei Dinge brauchen dich:\n\n', '- **Anna Krüger** bestätigt den Termin am Donnerstag.\n', '- Die [Abrechnung der Stadtwerke](/invoices/m-rechnung) ist da.\n\n', 'Das Angebot vom Dachbau kann ins Archiv, und für Anna liegt eine Antwort als Entwurf bereit.']) await emit({type: 'text', text});
+		await emit({type: 'tool', id: 'call_2', name: 'move_email', state: 'complete', recordId: 'chat_tool_2', result: proposal});
+		await emit({type: 'tool', id: 'call_3', name: 'draft_reply', state: 'complete', recordId: 'chat_tool_3', result: {draftId: 'm-draft', revision: 1, status: 'draft'}});
+		await emit({type: 'done'}, 0);
+		response.end();
+	} else if (url.pathname === '/api/agent/actions/confirm') json(response, 200, {...proposal, status: 'approved', result: {moved: 1}});
+	else if (url.pathname === '/api/agent/approvals') json(response, 200, {approvalId: 'approval_demo', status: 'pending_approval', snapshot: {from: 'anna@example.test', to: 'anna.krueger@example.org', cc: null, bcc: null, subject: 'Re: Termin am Donnerstag', text: 'Hallo Anna,\n\nDonnerstag um 14 Uhr passt. Bis dann!', html: null, scheduledAt: null, attachments: []}});
+	else if (url.pathname === '/api/agent/approvals/approval_demo/confirm') json(response, 200, {status: 'sent', messageId: 'm-sent-demo', scheduled: false});
+	else json(response, 404, {error: 'Not found'});
+	return true;
+}
+const assistant = http.createServer(async (request, response) => {
+	try {
+		if (await standIn(request, response)) return;
+		const upstream = http.request({host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers}, (answer) => {
+			response.writeHead(answer.statusCode ?? 502, answer.headers);
+			answer.pipe(response);
+		});
+		upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });
+		request.pipe(upstream);
+	} catch {
+		if (!response.headersSent) response.writeHead(500);
+		response.end();
+	}
+});
+const stop = () => { assistant.close(); preview?.kill('SIGTERM'); rmSync(temporary, {recursive: true, force: true}); };
 process.on('SIGINT', () => { stop(); process.exit(0); });
 process.on('SIGTERM', () => { stop(); process.exit(0); });
 try {
@@ -109,7 +170,8 @@ try {
 		} catch { /* not up yet */ }
 		await new Promise((done) => setTimeout(done, 250));
 	}
-	console.log(`\nMailflare fixture ready: http://127.0.0.1:${port}\n  anna@example.test / admin@example.test, password: ${password}\n  ${messages.length} messages. Stop with Ctrl-C.\n`);
+	assistant.listen(assistantPort, '127.0.0.1');
+	console.log(`\nMailflare fixture ready: http://127.0.0.1:${port}\n  with a stand-in for the assistant: http://127.0.0.1:${assistantPort}\n  anna@example.test / admin@example.test, password: ${password}\n  ${messages.length} messages. Stop with Ctrl-C.\n`);
 	await once(preview, 'exit');
 } finally {
 	stop();
