@@ -322,8 +322,8 @@ async function deliverPushNotifications(
 				}
 				const notificationPayload = JSON.stringify({
 					...content,
-					icon: "/icon-192.png",
-					badge: "/icon-96.png",
+					icon: "/icon-192.png?v=2",
+					badge: "/icon-96.png?v=2",
 					tag: payload?.messageId ?? "mailflare-push-test",
 					url: payload ? `/inbox/${payload.messageId}` : "/settings/inbox",
 					unreadCount: await unreadCount,

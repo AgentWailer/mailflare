@@ -1,8 +1,8 @@
 const DEFAULT_NOTIFICATION = {
 	title: "New email",
 	body: "You have a new message",
-	icon: "/icon-192.png",
-	badge: "/icon-96.png",
+	icon: "/icon-192.png?v=2",
+	badge: "/icon-96.png?v=2",
 	url: "/inbox",
 };
 

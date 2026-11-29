@@ -19,7 +19,7 @@ export function LoadingTransition({ children, ready }: LoadingTransitionProps) {
 	const loaderVisible = showInitialLoader && !pageMounted;
 	const contentVisible = !loaderVisible;
 	const initialLoadComplete = !showInitialLoader || pageMounted;
-	const iconUrl = failedIcon === branding.iconUrl ? "/icon-96.png" : branding.iconUrl;
+	const iconUrl = failedIcon === branding.iconUrl ? "/icon-96.png?v=2" : branding.iconUrl;
 	const [pendingLoads, setPendingLoads] = useState(0);
 	const loadingIds = useRef(new Set<string>());
 

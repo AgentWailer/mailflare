@@ -42,7 +42,7 @@ export function AuthShell({
                   width={32} height={32}
                   src={iconUrl}
                   onError={() => {
-                    if (iconUrl !== "/icon-96.png") setIconUrl("/icon-96.png");
+                    if (iconUrl !== "/icon-96.png?v=2") setIconUrl("/icon-96.png?v=2");
                     else setIconFailed(true);
                   }}
                   alt=""
