@@ -48,13 +48,20 @@ final class AssistantModel {
 	var draftActions: [AgentDraftAction] { AssistantLogic.draftActions(in: messages) }
 
 	static func message(for error: any Error) -> String {
-		guard let error = error as? APIError else { return String(localized: "The assistant failed. Try again.") }
+		guard let error = error as? APIError else { return String(localized: "The assistant failed. Try again.") + Self.detail(of: error) }
 		switch error {
 		case .server(_, "Assistant is disabled"?): return String(localized: "The assistant has been switched off by the administration.")
 		case .server(_, "AI provider is not configured"?): return String(localized: "No AI provider is set up. That is done on the web under Admin → Assistant.")
 		case .rateLimited: return String(localized: "Too many AI requests. Try again shortly.")
 		default: return error.userMessage
 		}
+	}
+
+	/// What the system called a failure that is none of the server's answers, such as a connection
+	/// that broke while the answer was arriving. Short, and enough to tell one cause from another.
+	static func detail(of error: any Error) -> String {
+		let underlying = error as NSError
+		return " (\(underlying.domain.replacingOccurrences(of: "NSURLErrorDomain", with: "URL")) \(underlying.code))"
 	}
 
 	/// Brings the earlier chats and goes on with the one that was open last.

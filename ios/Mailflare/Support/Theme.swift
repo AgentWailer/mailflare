@@ -31,6 +31,8 @@ nonisolated enum Theme {
 	static let selected = dynamic(0xD3E3FD, 0x33486A)
 	static let onSelected = dynamic(0x0B57D0, 0xE8EAED)
 	static let star = dynamic(0xF4B400, 0xE8710A)
+	/// Something that went wrong, and what cannot be undone.
+	static let danger = dynamic(0xDC2626, 0xF87171)
 
 	/// The colours behind a correspondent's initial, picked by their address so one sender keeps one.
 	private static let avatars: [Color] = [

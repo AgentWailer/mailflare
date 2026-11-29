@@ -35,7 +35,7 @@ struct RefineSheet: View {
 	}
 
 	static func message(for error: any Error) -> String {
-		guard let error = error as? APIError else { return String(localized: "The AI request failed. Try again.") }
+		guard let error = error as? APIError else { return String(localized: "The AI request failed. Try again.") + AssistantModel.detail(of: error) }
 		switch error {
 		case .server(_, "disabled"?): return String(localized: "The assistant has been switched off by the administration.")
 		case .server(_, "not_configured"?): return String(localized: "No AI provider is set up. That is done on the web under Admin → Assistant.")
