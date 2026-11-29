@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		04CA509871FC0E6CCC303A42 /* OutboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62AD974C662E1D771511E48 /* OutboxView.swift */; };
 		05A5E68B0087D758A5249D76 /* SetupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C84278AE964BA8C9AEE26D /* SetupViews.swift */; };
 		08A135FD614F243A2C4977C1 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 060BA86142822C2062D52090 /* Haptics.swift */; };
 		0EEC9A5C1BF752F0B4FDAF70 /* MailboxListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ACAD72910ED4FCF4849B426 /* MailboxListView.swift */; };
@@ -40,6 +41,7 @@
 		899F516C93280F30DE459EA0 /* MailBodyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98C9B7B629502B07168AEF19 /* MailBodyView.swift */; };
 		904F6659D99C5B25A472CB0C /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64DC182B7288F1E7F8D67459 /* Theme.swift */; };
 		914FDA1C934320E173085D5F /* MessageListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60854C2D14D6C727E1464F32 /* MessageListView.swift */; };
+		9483B614C441616F2CEB26DC /* Layout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 874AC1BD4F0458B45B38397F /* Layout.swift */; };
 		98D359E8B9F3E86B3C66E06F /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED9AE53A2F06897281F7BE4B /* MainView.swift */; };
 		9E48435D861292DAA2B343BA /* MessageListModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 052E305D9BF3F7D296F10BA0 /* MessageListModelTests.swift */; };
 		9EFFC795A3D1B767B5DF2FEA /* AssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D29E69F47B98EDB631268945 /* AssistantView.swift */; };
@@ -114,12 +116,14 @@
 		7C2D23399A2D0B17FD320EAC /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		85ACB0EDB414FDD6037F77C1 /* BackgroundRefresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundRefresh.swift; sourceTree = "<group>"; };
 		86822F3A9CD77C7B3169109C /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		874AC1BD4F0458B45B38397F /* Layout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Layout.swift; sourceTree = "<group>"; };
 		8C96E13C1EE2DD75FDE0605C /* RichTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichTextEditor.swift; sourceTree = "<group>"; };
 		8EC8D69BD3CDF11AA463B81F /* WebSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSession.swift; sourceTree = "<group>"; };
 		93C6103C1065FF17FF255FFB /* ComposeModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposeModel.swift; sourceTree = "<group>"; };
 		98C9B7B629502B07168AEF19 /* MailBodyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailBodyView.swift; sourceTree = "<group>"; };
 		9A1710F4BB71F461AAE1B236 /* ComposeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposeView.swift; sourceTree = "<group>"; };
 		9E03CB149725E1C88FFCD715 /* WebSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSessionTests.swift; sourceTree = "<group>"; };
+		A62AD974C662E1D771511E48 /* OutboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboxView.swift; sourceTree = "<group>"; };
 		A7818EE14A4EB112A1112DB5 /* WebAreaView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebAreaView.swift; sourceTree = "<group>"; };
 		AB559F2089FCDFCACB6C7873 /* MessageRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageRowView.swift; sourceTree = "<group>"; };
 		AB6BADA1416C95388593FB0A /* MailActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailActionsTests.swift; sourceTree = "<group>"; };
@@ -180,6 +184,7 @@
 			children = (
 				93C6103C1065FF17FF255FFB /* ComposeModel.swift */,
 				9A1710F4BB71F461AAE1B236 /* ComposeView.swift */,
+				A62AD974C662E1D771511E48 /* OutboxView.swift */,
 				C1AA6197723C7BBA59B00AE2 /* RecipientField.swift */,
 				79C1A9D2E667BE30C1C72CEC /* RefineSheet.swift */,
 				8C96E13C1EE2DD75FDE0605C /* RichTextEditor.swift */,
@@ -224,6 +229,7 @@
 			children = (
 				62DDAFC8291B4F60C39ACF8E /* Connectivity.swift */,
 				060BA86142822C2062D52090 /* Haptics.swift */,
+				874AC1BD4F0458B45B38397F /* Layout.swift */,
 				AC2FE52762FB1DF0BD379050 /* Messages.swift */,
 				3EF10FA018326DC32EED258D /* Presentation.swift */,
 				64DC182B7288F1E7F8D67459 /* Theme.swift */,
@@ -529,6 +535,7 @@
 				20C6B9E19CA64ACBBD233B88 /* ComposeView.swift in Sources */,
 				43CAD425F28DF5930F17D692 /* Connectivity.swift in Sources */,
 				08A135FD614F243A2C4977C1 /* Haptics.swift in Sources */,
+				9483B614C441616F2CEB26DC /* Layout.swift in Sources */,
 				E6A5F31A483313384002497F /* MailActionControls.swift in Sources */,
 				E8C38A56100217F0CF775FF2 /* MailActions.swift in Sources */,
 				899F516C93280F30DE459EA0 /* MailBodyView.swift in Sources */,
@@ -542,6 +549,7 @@
 				BC0E12A584CCE5DF2291FBBF /* MessageView.swift in Sources */,
 				348F83C124418A28BE18862B /* Messages.swift in Sources */,
 				F0269657CC59454C57FFFEDB /* Notifications.swift in Sources */,
+				04CA509871FC0E6CCC303A42 /* OutboxView.swift in Sources */,
 				EAC33CE3382935DD8A9A3761 /* Presentation.swift in Sources */,
 				F47B4350DE01504E6D802565 /* RecipientField.swift in Sources */,
 				E031C9A840A58E621CA4E435 /* RefineSheet.swift in Sources */,
@@ -664,7 +672,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 4F3M4YYQN3;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -726,7 +734,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 4F3M4YYQN3;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

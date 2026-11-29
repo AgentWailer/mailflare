@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import MailflareKit
 
 /// What the screens of the signed-in app share: the list on show, what lies on top of it, and
@@ -71,13 +72,12 @@ struct MessageListView: View {
 						Image(systemName: "pencil")
 							.font(.system(size: 22, weight: .medium))
 							.foregroundStyle(.white)
-							.frame(width: 56, height: 56)
+							.frame(width: ListMeasure.composeButton, height: ListMeasure.composeButton)
 							.background(Theme.action, in: Circle())
 							.shadow(color: .black.opacity(0.25), radius: 6, y: 3)
 					}
 					.accessibilityLabel(Text("New message"))
-					.padding(.trailing, 16)
-					.padding(.bottom, 12)
+					.padding([.trailing, .bottom], Metrics.margin)
 				}
 			}
 			.background(Theme.card)
@@ -90,53 +90,69 @@ struct MessageListView: View {
 	}
 
 	private var header: some View {
-		VStack(spacing: 10) {
-			HStack(spacing: 4) {
-				Button { isSearchFocused = false; shell.showsSidebar = true } label: {
-					Image(systemName: "line.3.horizontal").font(.system(size: 20)).frame(width: 44, height: 44)
-				}
-				.accessibilityLabel(Text("Menu"))
-				Logo(size: 28).padding(.trailing, 6)
+		VStack(spacing: Metrics.space2) {
+			HStack(spacing: 0) {
+				IconButton(symbol: "line.3.horizontal", label: "Menu", edge: .leading) { isSearchFocused = false; shell.showsSidebar = true }
+				Logo(size: ListMeasure.logo)
 				Text(verbatim: "Mailflare")
-					.font(.system(size: 20, weight: .bold))
+					.font(Typo.brand)
 					.foregroundStyle(Theme.primary)
-				Spacer()
-				Button { shell.open(.appSettings) } label: {
-					Image(systemName: "gearshape").font(.system(size: 19)).frame(width: 44, height: 44)
-				}
-				.accessibilityLabel(Text("Settings"))
-				Button { askAssistant() } label: {
-					Image(systemName: "sparkles").font(.system(size: 19)).frame(width: 40, height: 44)
-				}
-				.accessibilityLabel(Text("Assistant"))
-				.accessibilityIdentifier("assistant.open")
+					.lineLimit(1)
+					.padding(.leading, Metrics.space2)
+				Spacer(minLength: Metrics.space2)
+				IconButton(symbol: "gearshape", label: "Settings") { shell.open(.appSettings) }
+				IconButton(symbol: "sparkles", label: "Assistant") { askAssistant() }
+					.accessibilityIdentifier("assistant.open")
+				// The avatar is narrower than the area of a mark; this keeps the three at one distance.
 				AccountSwitcher(session: session)
+					.padding(.leading, Metrics.space1)
 			}
 			.foregroundStyle(Theme.foreground)
-			HStack(spacing: 10) {
-				Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
-				TextField("Search mail", text: $query)
-					.focused($isSearchFocused)
-					.autocorrectionDisabled()
-					.textInputAutocapitalization(.never)
-					.submitLabel(.search)
-					.accessibilityIdentifier("search")
-				if !query.isEmpty || isSearchFocused {
-					Button { query = ""; isSearchFocused = false } label: {
-						Image(systemName: "xmark").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText).frame(width: 30, height: 30)
-					}
-					.accessibilityLabel(Text("End search"))
-				}
-			}
-			.padding(.horizontal, 14)
-			.frame(height: 44)
-			.background(Theme.muted, in: RoundedRectangle(cornerRadius: 14))
-			.padding(.horizontal, 12)
+			// The menu's mark and the avatar stand on the margin, over the ends of the search field.
+			.padding(.leading, Metrics.iconEdge)
+			.padding(.trailing, Metrics.margin)
+			.frame(height: Metrics.bar)
+			searchField
 		}
-		.padding(.horizontal, 4)
-		.padding(.bottom, 12)
+		.padding(.bottom, Metrics.space3)
 		.background(Theme.background.ignoresSafeArea(edges: .top))
 	}
+
+	private var searchField: some View {
+		let endsSearch = !query.isEmpty || isSearchFocused
+		return HStack(spacing: Metrics.space1) {
+			// The glass has a place of one width, so what is typed starts under the logo.
+			Image(systemName: "magnifyingglass")
+				.foregroundStyle(Theme.secondaryText)
+				.frame(width: Metrics.space4)
+			TextField("Search mail", text: $query)
+				.foregroundStyle(Theme.foreground)
+				.focused($isSearchFocused)
+				.autocorrectionDisabled()
+				.textInputAutocapitalization(.never)
+				.submitLabel(.search)
+				.accessibilityIdentifier("search")
+			if endsSearch {
+				IconButton(symbol: "xmark", label: "End search", size: 14, weight: .medium, edge: .trailing) { query = ""; isSearchFocused = false }
+					.foregroundStyle(Theme.secondaryText)
+			}
+		}
+		.font(Typo.body)
+		// The cross brings its own inset, the same as the glass has at the other end.
+		.padding(.leading, Metrics.space3)
+		.padding(.trailing, endsSearch ? 0 : Metrics.space3)
+		.frame(height: Metrics.touch)
+		.background(Theme.muted, in: RoundedRectangle(cornerRadius: Metrics.radiusField))
+		.padding(.horizontal, Metrics.margin)
+	}
+}
+
+/// The measures only the lists have.
+private nonisolated enum ListMeasure {
+	/// The round button that starts a message.
+	static let composeButton: CGFloat = 56
+	/// The product's mark beside its name.
+	static let logo: CGFloat = 28
 }
 
 private struct MessageListContent: View {
@@ -235,8 +251,8 @@ private struct MessageListContent: View {
 					.accessibilityAddTraits(.isButton)
 					.listRowInsets(EdgeInsets())
 					.listRowBackground(row.background)
-					.listRowSeparatorTint(Theme.border)
-					.alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+					// The row draws its line itself, from edge to edge.
+					.listRowSeparator(.hidden)
 					.swipeActions(edge: .leading, allowsFullSwipe: true) {
 						ForEach(offer.leading, id: \.self) { action in
 							RowActionButton(action: action) { run(action, on: item) }.tint(action.tint)
@@ -257,6 +273,8 @@ private struct MessageListContent: View {
 		}
 		.listStyle(.plain)
 		.scrollContentBackground(.hidden)
+		// The last row can be moved clear of the round button, which would lie on its star.
+		.contentMargins(.bottom, ListMeasure.composeButton + 2 * Metrics.margin, for: .scrollContent)
 		.background(Theme.card)
 		.actionPrompts(prompts, tree: tree, onDone: endSelecting) { await model.perform($0, on: $1) }
 		.overlay {
@@ -266,7 +284,7 @@ private struct MessageListContent: View {
 			VStack(spacing: 0) {
 				bar
 				if showsCategories { CategoryBar(selection: $category) }
-				Divider().overlay(Theme.border)
+				Hairline()
 			}
 			.background(Theme.card)
 		}
@@ -289,55 +307,46 @@ private struct MessageListContent: View {
 	}
 
 	/// The line under the header: the list's name and its state, or, while selecting, what is
-	/// chosen and what can be done with it.
+	/// chosen and what can be done with it. The name starts on the margin, and so do the marks
+	/// at both ends.
 	private var bar: some View {
-		HStack(spacing: 4) {
+		HStack(spacing: 0) {
 			if isSelecting {
-				Button(action: endSelecting) {
-					Image(systemName: "xmark").font(.system(size: 17)).frame(width: 44, height: 44)
-				}
-				.foregroundStyle(Theme.foreground)
-				.accessibilityLabel(Text("End selecting"))
-				.accessibilityIdentifier("select.end")
+				IconButton(symbol: "xmark", label: "End selecting", size: 16, weight: .medium, edge: .leading, action: endSelecting)
+					.accessibilityIdentifier("select.end")
 				Menu {
 					Button("All shown (\(model.items.count))") { select(model.items.map(\.id)) }
 					Button("All in this list (\(wholeCount))") { select(wholeList, wholeList: true) }
 					Button("None") { select([]) }
 				} label: {
-					HStack(spacing: 4) {
-						Text("\(selection.count) selected").font(.system(size: 14, weight: .medium))
+					HStack(spacing: Metrics.space1) {
+						Text("\(selection.count) selected").font(Typo.subheadStrong)
 						Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
 					}
 					.foregroundStyle(Theme.foreground)
-					.frame(height: 44)
+					.frame(height: Metrics.touch)
+					.contentShape(Rectangle())
 				}
 				.accessibilityIdentifier("select.menu")
-				Spacer()
-				ForEach(selectionOffer, id: \.self) { action in
-					Button { runOnSelection(action) } label: {
-						Image(systemName: action.symbol).font(.system(size: 18)).frame(width: 44, height: 44)
-					}
-					.accessibilityLabel(Text(action.title))
-					.foregroundStyle(action.isDestructive ? Color.red : Theme.foreground)
+				Spacer(minLength: Metrics.space2)
+				let offer = selectionOffer
+				ForEach(offer, id: \.self) { action in
+					IconButton(symbol: action.symbol, label: action.title, edge: action == offer.last ? .trailing : nil) { runOnSelection(action) }
+						.foregroundStyle(action.isDestructive ? Theme.danger : Theme.foreground)
 				}
 			} else {
-				Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText).lineLimit(1)
+				Text(title).font(Typo.subheadStrong).foregroundStyle(Theme.secondaryText).lineLimit(1)
 					.accessibilityAddTraits(.isHeader)
 					.accessibilityIdentifier("list.title")
-					.padding(.leading, 10)
 					.layoutPriority(1)
-				Spacer()
+				Spacer(minLength: Metrics.space3)
 				SyncStatusLabel(status: model.status)
-				Button {
+				IconButton(symbol: "checkmark.circle", label: "Select") {
 					Haptics.play(.selection)
 					wholeCount = wholeList.count
 					withAnimation { isSelecting = true }
-				} label: {
-					Image(systemName: "checkmark.circle").font(.system(size: 18)).frame(width: 40, height: 44)
 				}
-				.foregroundStyle(Theme.foreground)
 				.disabled(model.items.isEmpty)
-				.accessibilityLabel(Text("Select"))
 				.accessibilityIdentifier("select.mode")
 				Menu {
 					Picker("Show", selection: $model.unreadOnly) {
@@ -346,16 +355,16 @@ private struct MessageListContent: View {
 					}
 					Toggle("Group conversations", isOn: $conversations)
 				} label: {
-					Image(systemName: "line.3.horizontal.decrease")
-						.font(.system(size: 18))
+					IconGlyph(symbol: "line.3.horizontal.decrease", edge: .trailing)
 						.foregroundStyle(model.unreadOnly ? Theme.primary : Theme.foreground)
-						.frame(width: 40, height: 44)
 				}
 				.accessibilityLabel(Text("Filter"))
 			}
 		}
-		.padding(.horizontal, 6)
-		.frame(height: 48)
+		.foregroundStyle(Theme.foreground)
+		.padding(.leading, isSelecting ? Metrics.iconEdge : Metrics.margin)
+		.padding(.trailing, Metrics.iconEdge)
+		.frame(height: Metrics.bar)
 	}
 
 	@ViewBuilder private var footer: some View {
@@ -363,16 +372,18 @@ private struct MessageListContent: View {
 			Group {
 				switch model.olderState {
 				case .idle, .loading:
-					HStack { Spacer(); ProgressView(); Spacer() }
+					ProgressView()
+						.tint(Theme.secondaryText)
+						.frame(maxWidth: .infinity)
 						.task(id: model.items.count) { await model.loadOlder() }
 				case .needsNetwork:
-					Label("Older mail loads when you are online again.", systemImage: "wifi.slash")
-						.font(.footnote).foregroundStyle(.secondary)
-						.frame(maxWidth: .infinity)
+					MailListNote(symbol: "wifi.slash", text: "Older mail loads when you are online again.")
 				case .end:
 					EmptyView()
 				}
 			}
+			.listRowInsets(EdgeInsets(top: Metrics.space4, leading: Metrics.margin, bottom: Metrics.space4, trailing: Metrics.margin))
+			.listRowBackground(Theme.card)
 			.listRowSeparator(.hidden)
 		}
 	}
@@ -388,41 +399,37 @@ private struct MessageListContent: View {
 	}
 }
 
-/// The inbox and its categories as a row of chips.
+/// The inbox and its categories as a row of chips. The first starts on the margin; the row
+/// moves under the screen's edges.
 struct CategoryBar: View {
 	@Binding var selection: SystemFolder
 	private let words = Presentation.current
 
 	var body: some View {
 		ScrollViewReader { proxy in
-		ScrollView(.horizontal, showsIndicators: false) {
-			HStack(spacing: 8) {
-				ForEach(SystemFolder.categories, id: \.self) { folder in
-					let selected = folder == selection
-					Button {
-						guard !selected else { return }
-						Haptics.play(.selection)
-						selection = folder
-					} label: {
-						Text(words.categoryChip(folder))
-							.font(.system(size: 13, weight: selected ? .semibold : .regular))
-							.padding(.horizontal, 10)
-							.frame(height: 36)
-							.background(selected ? Theme.selected : Theme.chip, in: RoundedRectangle(cornerRadius: 8))
-							.foregroundStyle(selected ? Theme.onSelected : Theme.foreground)
+			ScrollView(.horizontal, showsIndicators: false) {
+				HStack(spacing: Metrics.space2) {
+					ForEach(SystemFolder.categories, id: \.self) { folder in
+						let selected = folder == selection
+						Button {
+							guard !selected else { return }
+							Haptics.play(.selection)
+							selection = folder
+						} label: {
+							Text(words.categoryChip(folder))
+						}
+						.buttonStyle(.chip(selected: selected))
+						.accessibilityAddTraits(selected ? .isSelected : [])
+						.id(folder)
 					}
-					.buttonStyle(.plain)
-					.accessibilityAddTraits(selected ? .isSelected : [])
-					.id(folder)
 				}
+				.padding(.horizontal, Metrics.margin)
+				.padding(.bottom, Metrics.space3)
 			}
-			.padding(.horizontal, 8)
-			.padding(.bottom, 10)
-		}
-		// A chip chosen at the edge of the screen moves fully into view.
-		.onChange(of: selection, initial: true) { _, folder in
-			withAnimation { proxy.scrollTo(folder, anchor: .center) }
-		}
+			// A chip chosen at the edge of the screen moves fully into view.
+			.onChange(of: selection, initial: true) { _, folder in
+				withAnimation { proxy.scrollTo(folder, anchor: .center) }
+			}
 		}
 	}
 }
@@ -441,9 +448,25 @@ struct SyncStatusLabel: View {
 		// The wording depends on the clock, so it is refreshed while it is on screen.
 		TimelineView(.periodic(from: .now, by: 30)) { context in
 			Text(Presentation.current.syncStatus(status, now: context.date))
-				.font(.caption)
-				.foregroundStyle(isProblem ? Color.orange : Theme.secondaryText)
+				.font(Typo.footnote)
+				.foregroundStyle(isProblem ? Theme.warning : Theme.secondaryText)
 				.lineLimit(1)
 		}
+	}
+}
+
+/// A line at the end of a list that says what state it is in: a mark and a sentence, in the middle.
+struct MailListNote: View {
+	let symbol: String
+	let text: LocalizedStringKey
+
+	var body: some View {
+		HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
+			Image(systemName: symbol).accessibilityHidden(true)
+			Text(text)
+		}
+		.font(Typo.footnote)
+		.foregroundStyle(Theme.secondaryText)
+		.frame(maxWidth: .infinity)
 	}
 }

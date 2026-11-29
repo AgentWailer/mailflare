@@ -11,6 +11,7 @@ struct RefineSheet: View {
 	@State private var problem: String?
 	@State private var task: Task<Void, Never>?
 	@State private var isWorking = false
+	@FocusState private var isInstructing: Bool
 	@Environment(\.dismiss) private var dismiss
 
 	private var action: RefineRequest.Action { !model.writtenText.isEmpty ? .refine : model.answersMessage ? .reply : .compose }
@@ -35,7 +36,7 @@ struct RefineSheet: View {
 	}
 
 	static func message(for error: any Error) -> String {
-		guard let error = error as? APIError else { return String(localized: "The AI request failed. Try again.") }
+		guard let error = error as? APIError else { return String(localized: "The AI request failed. Try again.") + AssistantModel.detail(of: error) }
 		switch error {
 		case .server(_, "disabled"?): return String(localized: "The assistant has been switched off by the administration.")
 		case .server(_, "not_configured"?): return String(localized: "No AI provider is set up. That is done on the web under Admin → Assistant.")
@@ -72,106 +73,105 @@ struct RefineSheet: View {
 		}
 	}
 
+	/// What a part of the sheet is called, above it.
+	private func label(_ title: LocalizedStringKey) -> some View {
+		Text(title).font(Typo.subheadStrong).foregroundStyle(Theme.secondaryText)
+	}
+
+	/// An explanation under what it explains.
+	private func hint(_ text: LocalizedStringKey) -> some View {
+		Text(text).font(Typo.footnote).foregroundStyle(Theme.secondaryText)
+	}
+
 	var body: some View {
-		NavigationStack {
-			ScrollView {
-				VStack(alignment: .leading, spacing: 16) {
-					if let suggestion {
-						Text("Suggestion").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.secondaryText)
+		ScrollView {
+			// Parts are a group's distance apart; a part's name, its control and its hint stay close.
+			VStack(alignment: .leading, spacing: Metrics.space4) {
+				if let suggestion {
+					VStack(alignment: .leading, spacing: Metrics.space2) {
+						label("Suggestion")
 						Text(suggestion)
-							.font(.system(size: 16))
+							.font(Typo.body)
+							.foregroundStyle(Theme.foreground)
 							.textSelection(.enabled)
 							.frame(maxWidth: .infinity, alignment: .leading)
-							.padding(12)
-							.background(Theme.muted, in: RoundedRectangle(cornerRadius: 12))
+							.padding(Metrics.space3)
+							.background(Theme.muted, in: RoundedRectangle(cornerRadius: Metrics.radiusField))
 							.accessibilityIdentifier("refine.suggestion")
-						Text("Check the suggestion before you take it. Your signature and the earlier message stay as they are.")
-							.font(.footnote).foregroundStyle(Theme.secondaryText)
-					} else {
-						VStack(alignment: .leading, spacing: 6) {
-							Text("Writing instruction").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.secondaryText)
-							TextField("Describe the message or the change …", text: $instruction, axis: .vertical)
-								.lineLimit(2...5)
-								.padding(10)
-								.background(Theme.muted, in: RoundedRectangle(cornerRadius: 12))
-								.accessibilityIdentifier("refine.instruction")
-						}
-						VStack(alignment: .leading, spacing: 6) {
-							Text("Style").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.secondaryText)
-							FlowLayoutPlain(spacing: 8) {
-								ForEach(RefineRequest.Mode.allCases, id: \.self) { item in
-									let selected = item == mode
-									Button { mode = item; Haptics.play(.selection) } label: {
-										Text(Self.title(item))
-											.font(.system(size: 14, weight: selected ? .semibold : .regular))
-											.padding(.horizontal, 12).frame(height: 36)
-											.background(selected ? Theme.selected : Theme.chip, in: RoundedRectangle(cornerRadius: 8))
-											.foregroundStyle(selected ? Theme.onSelected : Theme.foreground)
-									}
-									.buttonStyle(.plain)
+						hint("Check the suggestion before you take it. Your signature and the earlier message stay as they are.")
+					}
+				} else {
+					VStack(alignment: .leading, spacing: Metrics.space2) {
+						label("Writing instruction")
+						TextField("Describe the message or the change …", text: $instruction, prompt: Text("Describe the message or the change …").foregroundStyle(Theme.secondaryText), axis: .vertical)
+							.font(Typo.body)
+							.foregroundStyle(Theme.foreground)
+							.lineLimit(2...5)
+							.focused($isInstructing)
+							.padding(Metrics.space3)
+							.background(Theme.muted, in: RoundedRectangle(cornerRadius: Metrics.radiusField))
+							// All of the box starts the writing, not only the field's own lines of text.
+							.onTapGesture { isInstructing = true }
+							.accessibilityIdentifier("refine.instruction")
+					}
+					VStack(alignment: .leading, spacing: Metrics.space2) {
+						label("Style")
+						FlowLayoutPlain(spacing: Metrics.space2) {
+							ForEach(RefineRequest.Mode.allCases, id: \.self) { item in
+								let selected = item == mode
+								Button { mode = item; Haptics.play(.selection) } label: { Text(Self.title(item)) }
+									.buttonStyle(.chip(selected: selected))
 									.accessibilityAddTraits(selected ? .isSelected : [])
-								}
 							}
 						}
-						VStack(alignment: .leading, spacing: 6) {
-							Text("Language").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.secondaryText)
-							Picker("Language", selection: $language) {
-								Text("Keep").tag(RefineRequest.Language.keep)
-								Text(verbatim: "Deutsch").tag(RefineRequest.Language.de)
-								Text(verbatim: "English").tag(RefineRequest.Language.en)
-							}
-							.pickerStyle(.segmented)
-						}
-						Text("The text of this message, and for a reply the conversation it answers, is sent to the AI provider set up for this installation.")
-							.font(.footnote).foregroundStyle(Theme.secondaryText)
 					}
-					if let problem {
-						Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red)
-							.accessibilityIdentifier("refine.problem")
-					}
-					if isWorking {
-						HStack(spacing: 10) {
-							ProgressView()
-							Text(action == .reply ? "Suggesting a reply from the conversation …" : "Working on your text …").font(.callout).foregroundStyle(Theme.secondaryText)
+					VStack(alignment: .leading, spacing: Metrics.space2) {
+						label("Language")
+						Picker("Language", selection: $language) {
+							Text("Keep").tag(RefineRequest.Language.keep)
+							Text(verbatim: "Deutsch").tag(RefineRequest.Language.de)
+							Text(verbatim: "English").tag(RefineRequest.Language.en)
 						}
+						.pickerStyle(.segmented)
+					}
+					hint("The text of this message, and for a reply the conversation it answers, is sent to the AI provider set up for this installation.")
+				}
+				if let problem {
+					ProblemNote(text: problem).accessibilityIdentifier("refine.problem")
+				}
+				if isWorking {
+					// A state, in the size and with the small spinner the assistant shows its work with.
+					HStack(spacing: Metrics.space2) {
+						ProgressView().controlSize(.mini)
+						Text(action == .reply ? "Suggesting a reply from the conversation …" : "Working on your text …").font(Typo.footnote).foregroundStyle(Theme.secondaryText)
 					}
 				}
-				.padding(16)
 			}
-			.background(Theme.card)
-			.safeAreaInset(edge: .bottom, spacing: 0) {
-				HStack(spacing: 10) {
-					if suggestion != nil {
-						Button("Again") { suggestion = nil; start() }
-							.buttonStyle(.bordered)
-						Spacer()
-						Button {
-							if let suggestion { model.applySuggestion(suggestion) }
-							dismiss()
-						} label: {
-							Text("Replace").font(.system(size: 15, weight: .medium)).foregroundStyle(.white)
-								.padding(.horizontal, 22).frame(height: 44).background(Theme.action, in: Capsule())
-						}
-						.buttonStyle(.plain)
-					} else {
-						Spacer()
-						Button(action: start) {
-							Text(startTitle).font(.system(size: 15, weight: .medium)).foregroundStyle(.white)
-								.padding(.horizontal, 22).frame(height: 44).background(Theme.action.opacity(isWorking ? 0.45 : 1), in: Capsule())
-						}
-						.buttonStyle(.plain)
+			.frame(maxWidth: .infinity, alignment: .leading)
+			.padding(Metrics.margin)
+		}
+		.background(Theme.card)
+		.safeAreaInset(edge: .top, spacing: 0) {
+			SheetHeader(title: "Writing help", closeLabel: "Cancel", onClose: { task?.cancel(); dismiss() })
+		}
+		.safeAreaInset(edge: .bottom, spacing: 0) {
+			// The one action of the sheet at the trailing end, the quiet one at the leading end.
+			BottomBar {
+				if suggestion != nil {
+					Button("Again") { suggestion = nil; start() }
+						.buttonStyle(.pill(prominent: false))
+					Spacer(minLength: 0)
+					Button("Replace") {
+						if let suggestion { model.applySuggestion(suggestion) }
+						dismiss()
+					}
+					.buttonStyle(.pill)
+				} else {
+					Spacer(minLength: 0)
+					Button(startTitle, action: start)
+						.buttonStyle(.pill)
 						.disabled(isWorking)
 						.accessibilityIdentifier("refine.start")
-					}
-				}
-				.padding(.horizontal, 16).padding(.vertical, 10)
-				.background(Theme.card)
-			}
-			.navigationTitle("Writing help")
-			.navigationBarTitleDisplayMode(.inline)
-			.toolbar {
-				ToolbarItem(placement: .cancellationAction) {
-					Button("Cancel") { task?.cancel(); dismiss() }
 				}
 			}
 		}
@@ -182,7 +182,7 @@ struct RefineSheet: View {
 
 /// Chips in rows, each as wide as its text.
 struct FlowLayoutPlain: Layout {
-	var spacing: CGFloat = 8
+	var spacing: CGFloat = Metrics.space2
 
 	private func rows(_ subviews: Subviews, width: CGFloat) -> [(y: CGFloat, height: CGFloat, items: [(Int, CGFloat, CGSize)])] {
 		var rows: [(y: CGFloat, height: CGFloat, items: [(Int, CGFloat, CGSize)])] = [(0, 0, [])]

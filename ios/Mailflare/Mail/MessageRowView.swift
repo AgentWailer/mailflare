@@ -3,6 +3,10 @@ import MailflareKit
 
 /// One row of a list, laid out as the web lays it out on a phone: a tick box, who and when,
 /// the subject, one line of the text, and the star at the lower right.
+///
+/// Across, everything stands on the margin: the tick box or the unread dot at the leading end,
+/// the date, the tags and the star at the trailing end. The three texts share one leading edge,
+/// read or unread, because the dot keeps its place when it is not shown.
 struct MessageRowView: View {
 	let item: ListItem
 	let showsThread: Bool
@@ -14,94 +18,124 @@ struct MessageRowView: View {
 	var onStar: (() -> Void)?
 	private let words = Presentation.current
 
+	/// The unread dot, and the dot of a label's colour.
+	private static let dot: CGFloat = 8
+	/// The widest a label's tag gets beside the name; a longer name is cut short.
+	private static let tagWidth: CGFloat = 96
+
 	private var row: MessageRow { item.message }
-	private var titleSize: CGFloat { compact ? 13 : 16 }
-	private var snippetSize: CGFloat { compact ? 12 : 14 }
 	private var isUnread: Bool { showsThread ? item.threadUnread > 0 || !row.read : !row.read }
 	var background: Color { isSelected ? Theme.selected : isUnread ? Theme.rowUnread : Theme.rowRead }
+
+	/// The height of each of the three lines, as on the web (20, compact less). The lines are boxes
+	/// of this height with nothing between them, so the row is set tight, a mark can be centred on
+	/// the line it belongs to, and a row is exactly as high with a tag, a paperclip, a count or a
+	/// star as without.
+	private var line: CGFloat { compact ? 16 : 20 }
+	private var titleFont: Font { (compact ? Typo.footnote : Typo.body).weight(isUnread ? .semibold : .regular) }
+	private var snippetFont: Font { compact ? Typo.caption : Typo.subhead }
+	private var smallFont: Font { compact ? Typo.caption : Typo.footnote }
+	private var starSize: CGFloat { compact ? 16 : Metrics.icon }
 
 	var body: some View {
 		HStack(alignment: .top, spacing: 0) {
 			if let onSelect {
 				Button(action: onSelect) {
-					Checkbox(isOn: isSelected).frame(width: 44, height: 44)
+					Checkbox(isOn: isSelected)
+						.frame(width: Metrics.touch, height: Metrics.touch)
+						.contentShape(Rectangle())
 				}
 				.buttonStyle(.plain)
 				.accessibilityLabel(Text(isSelected ? "Deselect" : "Select"))
 				.accessibilityIdentifier("select." + row.id)
-				.padding(.top, compact ? -13 : -10)
+				// Only the box takes room, so it stands on the margin and on the first line; the area
+				// a finger gets reaches around it.
+				.frame(width: Metrics.icon, height: line)
+				.padding(.trailing, Metrics.space3)
 			}
 			Circle()
 				.fill(isUnread ? Theme.primary : .clear)
-				.frame(width: 7, height: 7)
-				.padding(.top, compact ? 5 : 8)
-				.padding(.trailing, 6)
+				.frame(width: Self.dot, height: Self.dot)
+				.frame(height: line)
+				.padding(.trailing, Metrics.space2)
 				.accessibilityHidden(true)
-			VStack(alignment: .leading, spacing: compact ? 1 : 3) {
-				HStack(alignment: .firstTextBaseline, spacing: 8) {
+			VStack(alignment: .leading, spacing: 0) {
+				HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
 					Text(words.correspondent(of: row))
-						.font(.system(size: titleSize, weight: isUnread ? .semibold : .regular))
+						.font(titleFont)
 						.lineLimit(1)
 						.layoutPriority(-1)
 					if showsThread && item.threadCount > 1 {
 						Text(item.threadCount, format: .number)
-							.font(.system(size: 13).monospacedDigit())
+							.font(smallFont.monospacedDigit())
 							.foregroundStyle(Theme.secondaryText)
 					}
-					Spacer(minLength: 8)
-					// The labels stand beside the name, so a row with labels is as tall as one without.
+					Spacer(minLength: 0)
 					ForEach(row.labels.prefix(2), id: \.id) { label in
-						HStack(spacing: 4) {
-							Circle().fill(Color(hex: label.color) ?? .gray).frame(width: 7, height: 7)
-							Text(label.name).font(.system(size: compact ? 11 : 12)).lineLimit(1)
+						HStack(spacing: Metrics.space1) {
+							Circle().fill(Color(hex: label.color) ?? Theme.secondaryText).frame(width: Self.dot, height: Self.dot)
+							Text(label.name).font(Typo.caption).lineLimit(1)
 						}
-						.padding(.horizontal, 5).padding(.vertical, 2)
-						.background(Theme.chip, in: RoundedRectangle(cornerRadius: 4))
-						.frame(maxWidth: 96)
+						.padding(.horizontal, Metrics.space2)
+						// The tag's ground reaches a little above and below its text without taking
+						// room: the tag stays inside the line, on the baseline of the name and the date.
+						.background { RoundedRectangle(cornerRadius: Metrics.radiusChip).fill(Theme.chip).padding(.vertical, compact ? -1 : -2) }
+						.frame(maxWidth: Self.tagWidth)
 						.fixedSize()
 					}
 					Text(words.rowDate(row.createdAt))
-						.font(.system(size: 12, weight: isUnread ? .semibold : .regular).monospacedDigit())
+						.font(Typo.caption.weight(isUnread ? .semibold : .regular).monospacedDigit())
 						.foregroundStyle(isUnread ? Theme.foreground : Theme.secondaryText)
 				}
-				HStack(spacing: 6) {
+				.frame(height: line)
+				HStack(spacing: Metrics.space1) {
 					Text(words.subject(of: row))
-						.font(.system(size: titleSize, weight: isUnread ? .semibold : .regular))
+						.font(titleFont)
 						.lineLimit(1)
-					if row.attachmentCount > 0 { Image(systemName: "paperclip").font(.system(size: 13)).foregroundStyle(Theme.secondaryText) }
+					if row.attachmentCount > 0 {
+						Image(systemName: "paperclip").font(.system(size: compact ? 11 : 13)).foregroundStyle(Theme.secondaryText)
+					}
 				}
-				HStack(alignment: .bottom, spacing: 8) {
-					VStack(alignment: .leading, spacing: 5) {
-						if let snippet = row.snippet, !snippet.isEmpty {
-							Text(snippet)
-								.font(.system(size: snippetSize))
-								.foregroundStyle(Theme.secondaryText)
-								.lineLimit(1)
-						}
+				.frame(height: line)
+				HStack(spacing: 0) {
+					if let snippet = row.snippet, !snippet.isEmpty {
+						Text(snippet)
+							.font(snippetFont)
+							.foregroundStyle(Theme.secondaryText)
+							.lineLimit(1)
 					}
 					Spacer(minLength: 0)
-					if let onStar {
-						Button(action: onStar) {
-							Image(systemName: row.starred ? "star.fill" : "star")
-								.font(.system(size: compact ? 16 : 19))
-								.foregroundStyle(row.starred ? Theme.star : Theme.secondaryText)
-								.frame(width: 36, height: compact ? 20 : 30)
-						}
-						.buttonStyle(.plain)
-						.accessibilityLabel(Text(row.starred ? "Remove star" : "Star"))
-					} else if row.starred {
-						Image(systemName: "star.fill").font(.system(size: 15)).foregroundStyle(Theme.star)
-					}
+					star
 				}
+				.frame(height: line)
 			}
 		}
-		.padding(.leading, onSelect == nil ? 16 : 4)
-		.padding(.trailing, 10)
-		.padding(.vertical, compact ? 6 : 12)
+		.padding(.horizontal, Metrics.margin)
+		.padding(.vertical, compact ? Metrics.space2 : Metrics.space3)
 		.foregroundStyle(Theme.foreground)
+		// The row draws its own line, from edge to edge; the list's own stops short of the trailing edge.
+		.overlay(alignment: .bottom) { Hairline() }
 		.contentShape(Rectangle())
 		.accessibilityElement(children: .contain)
 		.accessibilityLabel(accessibilityText)
+	}
+
+	/// The star on the line of the snippet, its mark on the margin under the date.
+	@ViewBuilder private var star: some View {
+		if let onStar {
+			IconButton(symbol: row.starred ? "star.fill" : "star", label: row.starred ? "Remove star" : "Star", size: starSize, edge: .trailing, action: onStar)
+				.foregroundStyle(row.starred ? Theme.star : Theme.secondaryText)
+				// Only the mark takes room. The area a finger gets reaches into the margin, as at the
+				// end of a bar, and over the lines above and below, so the line stays as high as its text.
+				.padding(.trailing, Metrics.iconEdge - Metrics.margin)
+				.frame(width: starSize, height: line, alignment: .trailing)
+				.padding(.leading, Metrics.space3)
+		} else if row.starred {
+			EdgeMark(symbol: "star.fill", size: starSize, edge: .trailing)
+				.foregroundStyle(Theme.star)
+				.frame(width: starSize, height: line, alignment: .trailing)
+				.padding(.leading, Metrics.space3)
+		}
 	}
 
 	private var accessibilityText: Text {

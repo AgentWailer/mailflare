@@ -253,6 +253,35 @@ Taken by the walk-through in the simulator, with made-up mail:
 | --- | --- |
 | ![Results from the phone](screenshots/ios/40-search-device.png) | ![A result only the server has](screenshots/ios/41-search-server.png) |
 
+## Layout
+
+One file holds the measures of every screen, `ios/Mailflare/Support/Layout.swift`, so that
+text, fields, marks and bars line up from one screen to the next.
+
+- **One margin.** Text, fields, chips, the content of a row and the outer marks of a bar
+  start and end 16 points from the edge (`Metrics.margin`).
+- **Marks are flush too.** An icon button is `IconButton`, or `IconGlyph` inside a menu: a
+  touch area of 44 by 44 points around an 18 point mark. At the end of a bar it gets
+  `edge:` and the bar is inset by `Metrics.iconEdge` on that side. A symbol has air inside
+  its own box, a different amount for each; `SymbolInk` measures it once per symbol, and
+  the mark is moved by it so that what is drawn stands where the text around it stands.
+- **Distances** come from one scale: 4, 8, 12, 16, 24 (`Metrics.space1` to `space6`). Tight
+  inside a group, generous between groups. An optical correction of a point or two says in
+  a comment what it corrects.
+- **Heights.** A bar and a line of a form are 48, anything tappable at least 44, a chip 36.
+- **Text** has a size by its role (`Typo`: display, brand, title, body, callout, button,
+  subhead, footnote, caption), not a number of its own. The sizes are fixed; the app does
+  not follow the system's text size yet.
+- **Colours** come from `Theme` only, which is what makes light and dark agree with the web.
+- **Corners** are 8 (chips), 12 (fields and cards), 18 (a bubble) or a capsule.
+- **Buttons with words** are `.pill` (the one action of a screen), `.pill(prominent: false)`
+  (the actions beside it) or `.chip(selected:)` (a choice among a few).
+- **A sheet** starts with `SheetHeader` and has its actions in a `BottomBar`; **a screen
+  opened from another** starts with `ScreenHeader`. Neither shows the system's navigation bar.
+
+What the system draws itself stays as it is: alerts, confirmation dialogs, the contents of
+menus, swipe actions, switches and pickers.
+
 ## What only a real iPhone can show
 
 The simulator and the tests cannot prove these, and none of them has been tried on a device:

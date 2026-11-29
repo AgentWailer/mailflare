@@ -10,6 +10,7 @@ struct WebAreaView: View {
 	@State private var state: LoadState = .preparing
 	@State private var store: WKWebsiteDataStore?
 	@Environment(\.openURL) private var openURL
+	@Environment(\.dismiss) private var dismiss
 
 	enum LoadState: Equatable { case preparing, ready, failed(String) }
 
@@ -23,28 +24,33 @@ struct WebAreaView: View {
 	}
 
 	var body: some View {
-		Group {
-			switch state {
-			case .preparing:
-				ProgressView()
-			case .failed(let message):
-				ContentUnavailableView {
-					Label("Cannot open this page", systemImage: "wifi.slash")
-				} description: {
-					Text(message)
-				} actions: {
-					Button("Try again") { Task { await prepare() } }
-				}
-			case .ready:
-				if let store {
-					InstallationWebView(url: session.api.access.baseURL.appending(path: area.path), access: session.api.access, store: store,
-					                    onExternalLink: { openURL($0) }, onFailure: { state = .failed($0) })
-						.ignoresSafeArea(edges: .bottom)
+		VStack(spacing: 0) {
+			ScreenHeader(title: title) { dismiss() }
+			Group {
+				switch state {
+				case .preparing:
+					ProgressView()
+				case .failed(let message):
+					ContentUnavailableView {
+						Label("Cannot open this page", systemImage: "wifi.slash")
+					} description: {
+						Text(message)
+					} actions: {
+						Button("Try again") { Task { await prepare() } }
+					}
+				case .ready:
+					if let store {
+						InstallationWebView(url: session.api.access.baseURL.appending(path: area.path), access: session.api.access, store: store,
+						                    onExternalLink: { openURL($0) }, onFailure: { state = .failed($0) })
+							.ignoresSafeArea(edges: .bottom)
+					}
 				}
 			}
+			// The page, the wait for it and what went wrong all take the room under the header.
+			.frame(maxWidth: .infinity, maxHeight: .infinity)
 		}
-		.navigationTitle(title)
-		.navigationBarTitleDisplayMode(.inline)
+		.background(Theme.background)
+		.toolbar(.hidden, for: .navigationBar)
 		.task { await prepare() }
 	}
 

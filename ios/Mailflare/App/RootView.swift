@@ -15,7 +15,8 @@ struct RootView: View {
 	var body: some View {
 		Group {
 			switch model.phase {
-			case .loading: ProgressView()
+			// On the colour of the screens that follow, so the start does not flash from the system's white or black.
+			case .loading: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.card.ignoresSafeArea())
 			case .needsServer: ServerSetupView()
 			case .needsAccessKey: AccessKeyView()
 			case .needsSignIn: SignInView()

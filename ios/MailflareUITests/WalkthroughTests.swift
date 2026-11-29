@@ -94,7 +94,7 @@ final class WalkthroughTests: XCTestCase {
 		target.tap()
 	}
 
-	@MainActor private func expect(_ element: XCUIElement, _ what: String, timeout: TimeInterval = 20) {
+	@MainActor private func expect(_ element: XCUIElement, _ what: String, timeout: TimeInterval = 75) {
 		// The offer to save the password can come a minute after the sign-in; until it has been
 		// answered, every step first looks for it.
 		if signedIn, !passwordOfferAnswered { declinePasswordOffer(in: XCUIApplication(), within: 0) }
@@ -146,6 +146,15 @@ final class WalkthroughTests: XCTestCase {
 		app.buttons["Anmelden"].firstMatch.tap()
 		signedIn = true
 		declinePasswordOffer(in: app, within: 8)
+		// On a busy machine iOS puts its offer to save the password up before the tap on the
+		// button lands and takes the tap; answering it then empties the field. Then it is typed again.
+		for _ in 0..<3 where passwordField.exists && app.buttons["Anmelden"].firstMatch.exists && !app.buttons["Anmelden"].firstMatch.isEnabled {
+			passwordOfferAnswered = false
+			focus(passwordField, in: app)
+			passwordField.typeText(password)
+			app.buttons["Anmelden"].firstMatch.tap()
+			declinePasswordOffer(in: app, within: 8)
+		}
 
 		return app
 	}
@@ -159,9 +168,13 @@ final class WalkthroughTests: XCTestCase {
 		repeat {
 			for host in hosts {
 				for title in ["Später", "Not Now", "Jetzt nicht"] where host.buttons[title].exists {
+					// On a busy machine a tap while the offer is still sliding in goes nowhere: it only
+					// counts as answered once it is gone.
 					host.buttons[title].tap()
-					passwordOfferAnswered = true
-					return
+					if host.buttons[title].waitForNonExistence(timeout: 3) {
+						passwordOfferAnswered = true
+						return
+					}
 				}
 			}
 			Thread.sleep(forTimeInterval: 0.5)
@@ -510,8 +523,17 @@ final class WalkthroughTests: XCTestCase {
 		expect(app.buttons["recipient.cc"].firstMatch, "The recipient on the Cc line")
 		XCTAssertFalse(app.buttons["recipient.to"].exists, "It left the To line")
 		capture("30b-compose-moved")
-		// The way back goes through the chip's menu.
-		app.buttons["recipient.cc"].firstMatch.tap()
+		// Back by dropping it on the field of the To line, which covers most of that line.
+		app.buttons["recipient.cc"].firstMatch.press(forDuration: 1.0, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.5)
+		expect(app.buttons["recipient.to"].firstMatch, "The recipient back on the To line")
+		XCTAssertFalse(app.buttons["recipient.cc"].exists, "It left the Cc line")
+		// And once through the chip's choices.
+		app.buttons["recipient.to"].firstMatch.tap()
+		expect(app.buttons["Nach „Bcc“ verschieben"], "The chip's choices")
+		app.buttons["Nach „Bcc“ verschieben"].firstMatch.tap()
+		expect(app.buttons["recipient.bcc"].firstMatch, "The recipient on the Bcc line")
+		app.buttons["recipient.bcc"].firstMatch.tap()
+		expect(app.buttons["Nach „An“ verschieben"], "The chip's choices again")
 		app.buttons["Nach „An“ verschieben"].firstMatch.tap()
 		expect(app.buttons["recipient.to"].firstMatch, "The recipient back on the To line")
 		let subject = app.textFields["compose.subject"]
