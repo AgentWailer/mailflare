@@ -42,12 +42,24 @@ struct MessageRowView: View {
 					Text(words.correspondent(of: row))
 						.font(.system(size: titleSize, weight: isUnread ? .semibold : .regular))
 						.lineLimit(1)
+						.layoutPriority(-1)
 					if showsThread && item.threadCount > 1 {
 						Text(item.threadCount, format: .number)
 							.font(.system(size: 13).monospacedDigit())
 							.foregroundStyle(Theme.secondaryText)
 					}
 					Spacer(minLength: 8)
+					// The labels stand beside the name, so a row with labels is as tall as one without.
+					ForEach(row.labels.prefix(2), id: \.id) { label in
+						HStack(spacing: 4) {
+							Circle().fill(Color(hex: label.color) ?? .gray).frame(width: 7, height: 7)
+							Text(label.name).font(.system(size: compact ? 11 : 12)).lineLimit(1)
+						}
+						.padding(.horizontal, 5).padding(.vertical, 2)
+						.background(Theme.chip, in: RoundedRectangle(cornerRadius: 4))
+						.frame(maxWidth: 96)
+						.fixedSize()
+					}
 					Text(words.rowDate(row.createdAt))
 						.font(.system(size: 12, weight: isUnread ? .semibold : .regular).monospacedDigit())
 						.foregroundStyle(isUnread ? Theme.foreground : Theme.secondaryText)
@@ -65,18 +77,6 @@ struct MessageRowView: View {
 								.font(.system(size: snippetSize))
 								.foregroundStyle(Theme.secondaryText)
 								.lineLimit(1)
-						}
-						if !row.labels.isEmpty {
-							HStack(spacing: 4) {
-								ForEach(row.labels.prefix(3), id: \.id) { label in
-									HStack(spacing: 4) {
-										Circle().fill(Color(hex: label.color) ?? .gray).frame(width: 7, height: 7)
-										Text(label.name).font(.system(size: 12))
-									}
-									.padding(.horizontal, 5).padding(.vertical, 2)
-									.background(Theme.chip, in: RoundedRectangle(cornerRadius: 4))
-								}
-							}
 						}
 					}
 					Spacer(minLength: 0)
