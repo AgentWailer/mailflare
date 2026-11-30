@@ -257,6 +257,22 @@
         }
       }
     },
+    "Adapt to dark mode": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dunkel anpassen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adapt to dark mode"
+          }
+        }
+      }
+    },
     "Add account": {
       "localizations": {
         "de": {
@@ -2733,6 +2749,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Orders"
+          }
+        }
+      }
+    },
+    "Original colors": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Originalfarben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original colors"
           }
         }
       }

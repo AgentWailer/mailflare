@@ -349,6 +349,8 @@ GERMAN = {
     "This message loads as soon as you are online again.": "Diese Nachricht wird geladen, sobald du wieder online bist.",
     "Try again": "Erneut versuchen",
     "Load pictures from the internet": "Bilder aus dem Internet laden",
+    "Original colors": "Originalfarben",
+    "Adapt to dark mode": "Dunkel anpassen",
     "Hide quoted text": "Zitierten Text ausblenden",
     "Show quoted text": "Zitierten Text anzeigen",
     "Other messages of this conversation": "Weitere Nachrichten dieser Unterhaltung",

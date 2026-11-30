@@ -308,10 +308,25 @@ final class WalkthroughTests: XCTestCase {
 		capture("17-dark-plain")
 		back(app)
 		openFolder("Alle E-Mails", in: app)
-		app.staticTexts["Neu im Dezember: Lesungen und Öffnungszeiten"].firstMatch.tap()
+		let darkNewsletter = app.staticTexts["Neu im Dezember: Lesungen und Öffnungszeiten"].firstMatch
+		expect(darkNewsletter, "The newsletter among all mail in dark")
+		// The sidebar may still be closing; a tap during that is lost.
+		sleep(1)
+		darkNewsletter.tap()
 		expect(app.webViews.staticTexts["Dezember in der Bibliothek"], "The newsletter in dark")
 		sleep(1)
 		capture("18-dark-newsletter")
+		// A box the message paints white with its text left at the default colour stays readable,
+		// and its own colours are one tap away, as on the web.
+		expect(app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Öffnungszeiten ab Januar'")).firstMatch, "Text in a white box in dark")
+		app.swipeUp()
+		sleep(1)
+		capture("18b-dark-newsletter-box")
+		app.swipeDown()
+		app.buttons["Originalfarben"].tap()
+		expect(app.buttons["Dunkel anpassen"], "The way back to adapted colours")
+		sleep(1)
+		capture("19-dark-newsletter-original")
 	}
 
 	/// Reading, swiping and selecting change mail at once, reach the server, and survive a start without a connection.

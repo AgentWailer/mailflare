@@ -63,6 +63,7 @@
 		E6A5F31A483313384002497F /* MailActionControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78462848D288432FE4C98E44 /* MailActionControls.swift */; };
 		E8C38A56100217F0CF775FF2 /* MailActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0655C30FAB3D4ADF778EC43D /* MailActions.swift */; };
 		EAC33CE3382935DD8A9A3761 /* Presentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EF10FA018326DC32EED258D /* Presentation.swift */; };
+		EB4C194E9222ADF07F81FC5E /* MailColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 905FD2DEDD1FC23F806F6CBE /* MailColors.swift */; };
 		F0269657CC59454C57FFFEDB /* Notifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33C5392A134E33C695D312D1 /* Notifications.swift */; };
 		F47B4350DE01504E6D802565 /* RecipientField.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AA6197723C7BBA59B00AE2 /* RecipientField.swift */; };
 /* End PBXBuildFile section */
@@ -119,6 +120,7 @@
 		874AC1BD4F0458B45B38397F /* Layout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Layout.swift; sourceTree = "<group>"; };
 		8C96E13C1EE2DD75FDE0605C /* RichTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichTextEditor.swift; sourceTree = "<group>"; };
 		8EC8D69BD3CDF11AA463B81F /* WebSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSession.swift; sourceTree = "<group>"; };
+		905FD2DEDD1FC23F806F6CBE /* MailColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailColors.swift; sourceTree = "<group>"; };
 		93C6103C1065FF17FF255FFB /* ComposeModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposeModel.swift; sourceTree = "<group>"; };
 		98C9B7B629502B07168AEF19 /* MailBodyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailBodyView.swift; sourceTree = "<group>"; };
 		9A1710F4BB71F461AAE1B236 /* ComposeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposeView.swift; sourceTree = "<group>"; };
@@ -173,6 +175,7 @@
 			isa = PBXGroup;
 			children = (
 				98C9B7B629502B07168AEF19 /* MailBodyView.swift */,
+				905FD2DEDD1FC23F806F6CBE /* MailColors.swift */,
 				0F6FAB48BECB1D238D54CE8E /* MessageModel.swift */,
 				08B4DB0154FD3AD1C37DC2FB /* MessageView.swift */,
 			);
@@ -539,6 +542,7 @@
 				E6A5F31A483313384002497F /* MailActionControls.swift in Sources */,
 				E8C38A56100217F0CF775FF2 /* MailActions.swift in Sources */,
 				899F516C93280F30DE459EA0 /* MailBodyView.swift in Sources */,
+				EB4C194E9222ADF07F81FC5E /* MailColors.swift in Sources */,
 				0EEC9A5C1BF752F0B4FDAF70 /* MailboxListView.swift in Sources */,
 				D51EF5944D5A4D7B3D3CC0AD /* MailflareApp.swift in Sources */,
 				98D359E8B9F3E86B3C66E06F /* MainView.swift in Sources */,
@@ -672,7 +676,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 4F3M4YYQN3;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -734,7 +738,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 4F3M4YYQN3;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

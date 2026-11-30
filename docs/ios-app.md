@@ -23,6 +23,12 @@ browser.
 - Keeps the mail of the last 30 days on the phone, with content, and the smaller
   attachments. Lists and messages open without a network.
 - Shows mailboxes, the folders, the five inbox categories, conversations and messages.
+- In the dark, a message that brings its own design is adapted as on the web: its white
+  boxes turn dark and its colours are lifted until they read, while coloured buttons and
+  pictures keep theirs (`Mailflare/Reader/MailColors.swift`, a port of
+  `src/components/messages/email-theme.ts`). It runs as the app's own script in a world of
+  its own; the message's JavaScript stays off. Until it has run, and with **Original
+  colors**, the message stands on white paper, so it is readable either way.
 - Opens calendar, Drive, the account's settings and administration as web pages inside
   the app.
 - Follows changes while it is on screen, and asks iOS to wake it now and then.
