@@ -10,21 +10,29 @@ public enum MailHTML {
 		public var html: String
 		/// True when the mail refers to pictures on the internet that were not loaded.
 		public var blockedRemoteContent: Bool
+		/// True when the message brings its own design, which the reader may show in its original colours.
+		public var isHTML: Bool
 	}
 
 	/// - Parameter inlineImages: embedded pictures by content id, as `data:` URLs.
 	public static func document(html: String?, text: String?, snippet: String?, allowRemoteContent: Bool, inlineImages: [String: String] = [:]) -> Document {
 		var blocked = false
+		var isHTML = false
 		let body: String
 		if let html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-			body = sanitize(html, allowRemote: allowRemoteContent, inlineImages: inlineImages, blocked: &blocked)
+			isHTML = true
+			// Wrapped in an element of the app's own that the message cannot close: a stray `</div>` would end a `div`.
+			body = "<\(wrapper) data-email-layout>\(sanitize(html, allowRemote: allowRemoteContent, inlineImages: inlineImages, blocked: &blocked))</\(wrapper)>"
 		} else if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 			body = "<div class=\"plain\">\(linkify(escape(text)))</div>"
 		} else {
 			body = "<div class=\"plain\">\(escape(snippet ?? ""))</div>"
 		}
-		return Document(html: page(body, allowRemote: allowRemoteContent), blockedRemoteContent: blocked)
+		return Document(html: page(body, allowRemote: allowRemoteContent), blockedRemoteContent: blocked, isHTML: isHTML)
 	}
+
+	/// The element that holds a message's own markup, so the page and `MailColors` can tell it apart.
+	static let wrapper = "mailflare-message"
 
 	public static func escape(_ text: String) -> String {
 		text.replacingOccurrences(of: "&", with: "&amp;")
@@ -63,8 +71,20 @@ public enum MailHTML {
 			pre { white-space: pre-wrap; }
 			blockquote { margin: 0 0 0 4px; padding-left: 12px; border-left: 3px solid color-mix(in srgb, currentColor 30%, transparent); }
 			a { color: #0B57D0; }
-			@media (prefers-color-scheme: dark) { body { color: #E8EAED; } a { color: #8AB4F8; } }
+			@media (prefers-color-scheme: dark) {
+				body { color: #E8EAED; padding-top: 8px; }
+				a { color: #8AB4F8; }
+				/* A message is designed for white paper and often paints white boxes of its own while it leaves
+				   their text at the default colour, which light text would make invisible. In the dark it stands
+				   on white paper, readable as sent, until the app's script (`MailColors`) has adapted its colours
+				   and marked the page; then the paper goes. The paper reaches 8px beyond the text, drawn as a
+				   shadow so that the text keeps its place. */
+				mailflare-message { color: #202124; background: #fff; color-scheme: light; box-shadow: 0 0 0 8px #fff; border-radius: 1px; }
+				:where(mailflare-message) a { color: #0B57D0; }
+				html.adapted mailflare-message { color: #E8EAED; background: transparent; color-scheme: dark; box-shadow: none; }
+			}
 			.plain { white-space: pre-wrap; }
+			mailflare-message { display: block; }
 			</style></head><body>\(body)</body></html>
 			"""
 	}
@@ -129,6 +149,8 @@ public enum MailHTML {
 
 		func filtered(_ element: String, _ name: String, _ value: String?) -> String? {
 			guard name.wholeMatch(of: /[a-z_:][a-z0-9_:.\-]*/) != nil, !name.hasPrefix("on") else { return nil }
+			// The mark of the page's own wrapper, which the colours script looks for.
+			guard name != "data-email-layout" else { return nil }
 			guard let value else { return name }
 			switch name {
 			case "srcset", "ping", "data-src", "action", "formaction", "srcdoc", "http-equiv":
@@ -218,7 +240,7 @@ public enum MailHTML {
 				if !closing { skipping = name }
 				continue
 			}
-			if removedTags.contains(name) { continue }
+			if removedTags.contains(name) || name == wrapper { continue }
 			if name == "style", !closing {
 				// The sheet is text up to its closing tag, not markup.
 				let close = start(of: "</style", in: scalars, from: index) ?? scalars.count

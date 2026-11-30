@@ -1,10 +1,13 @@
 import SwiftUI
 import WebKit
 
-/// Shows the prepared page of a message. No JavaScript runs, nothing is stored, and the view
-/// never navigates: a tapped link is handed to the caller instead.
+/// Shows the prepared page of a message. The message's own JavaScript never runs, nothing is
+/// stored, and the view never navigates: a tapped link is handed to the caller instead. The only
+/// script is the app's own, which adapts the colours in the dark (`MailColors`).
 struct MailBodyView: UIViewRepresentable {
 	let html: String
+	/// The message's own colours in the dark instead of adapted ones.
+	var originalColors = false
 	@Binding var height: CGFloat
 	let onLink: (URL) -> Void
 
@@ -15,6 +18,7 @@ struct MailBodyView: UIViewRepresentable {
 		configuration.websiteDataStore = .nonPersistent()
 		configuration.defaultWebpagePreferences.allowsContentJavaScript = false
 		configuration.suppressesIncrementalRendering = false
+		configuration.userContentController.addUserScript(MailColors.userScript)
 		let view = WKWebView(frame: .zero, configuration: configuration)
 		view.navigationDelegate = context.coordinator
 		view.isOpaque = false
@@ -32,8 +36,12 @@ struct MailBodyView: UIViewRepresentable {
 
 	func updateUIView(_ view: WKWebView, context: Context) {
 		context.coordinator.parent = self
-		guard context.coordinator.loaded != html else { return }
+		guard context.coordinator.loaded != html else {
+			context.coordinator.showOriginal(originalColors, in: view)
+			return
+		}
 		context.coordinator.loaded = html
+		context.coordinator.original = false
 		view.loadHTMLString(html, baseURL: nil)
 	}
 
@@ -45,6 +53,8 @@ struct MailBodyView: UIViewRepresentable {
 		var parent: MailBodyView
 		var loaded: String?
 		var observation: NSKeyValueObservation?
+		/// What the page shows: a new page starts with adapted colours.
+		var original = false
 
 		init(_ parent: MailBodyView) { self.parent = parent }
 
@@ -57,6 +67,18 @@ struct MailBodyView: UIViewRepresentable {
 					self.parent.height = height
 				}
 			}
+		}
+
+		func showOriginal(_ wanted: Bool, in view: WKWebView) {
+			guard wanted != original else { return }
+			original = wanted
+			view.evaluateJavaScript(MailColors.showOriginal(wanted), in: nil, in: MailColors.world) { _ in }
+		}
+
+		func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+			// A page loaded while the original colours were asked for shows them as well.
+			original = false
+			showOriginal(parent.originalColors, in: webView)
 		}
 
 		func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {

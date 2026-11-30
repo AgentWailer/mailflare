@@ -8,6 +8,9 @@ struct MessageView: View {
 	// Starts small: the page reports its own height, and never less than the view already has.
 	@State private var bodyHeight: CGFloat = 24
 	@State private var showsRecipients = false
+	/// The page whose own colours are shown in the dark, as on the web: a new page starts adapted.
+	@State private var originalColorsOf: String?
+	@Environment(\.colorScheme) private var colorScheme
 	@State private var prompts = ActionPrompts()
 	@State private var tree = MailboxTree()
 	@Environment(\.openURL) private var openURL
@@ -311,8 +314,21 @@ struct MessageView: View {
 					.labelStyle(MarkedLabelStyle())
 					.padding(.horizontal, Metrics.margin)
 				}
+				if document.isHTML && colorScheme == .dark {
+					let original = originalColorsOf == document.html
+					Button {
+						Haptics.play(.selection)
+						originalColorsOf = original ? nil : document.html
+					} label: {
+						Label(original ? "Adapt to dark mode" : "Original colors", systemImage: original ? "moon" : "paintpalette")
+					}
+					.buttonStyle(.pill(prominent: false, compact: true))
+					.labelStyle(MarkedLabelStyle())
+					.padding(.horizontal, Metrics.margin)
+					.accessibilityIdentifier("reader.colors")
+				}
 				// The page brings its own margin left and right, so its text starts where the subject does.
-				MailBodyView(html: document.html, height: $bodyHeight) { url in
+				MailBodyView(html: document.html, originalColors: originalColorsOf == document.html, height: $bodyHeight) { url in
 					let scheme = url.scheme?.lowercased() ?? ""
 					if ["https", "http", "tel"].contains(scheme) { openURL(url) }
 					// A mail link starts a message here instead of leaving for another app.

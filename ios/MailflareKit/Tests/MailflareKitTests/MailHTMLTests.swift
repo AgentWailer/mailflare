@@ -22,6 +22,23 @@ import Testing
 		#expect(page.contains("Hello"))
 	}
 
+	@Test func `a message's own markup stands in one wrapper that the message cannot close or imitate`() {
+		let document = render(#"<div>Before</div></div></mailflare-message><mailflare-message data-email-layout><p data-email-layout style="color:red">After</p>"#)
+		#expect(document.isHTML)
+		let page = document.html
+		#expect(page.components(separatedBy: "<mailflare-message").count == 2, "only the page's own wrapper opens")
+		#expect(page.components(separatedBy: "</mailflare-message>").count == 2, "only the page's own wrapper closes")
+		#expect(page.components(separatedBy: "data-email-layout").count == 2, "only the wrapper is marked")
+		let wrapper = page.range(of: "<mailflare-message data-email-layout>")!
+		let after = page.range(of: "After")!
+		let close = page.range(of: "</mailflare-message>")!
+		#expect(wrapper.upperBound < after.lowerBound && after.upperBound < close.lowerBound)
+		// Text alone is not a design of its own: it follows the screen and offers no original colours.
+		let plain = render(nil, text: "Hello")
+		#expect(!plain.isHTML)
+		#expect(!plain.html.contains("<mailflare-message"))
+	}
+
 	@Test func `attributes are found however they are separated, as a browser finds them`() {
 		let page = render("""
 			<img/onerror=alert(1) src=x><svg/onload=alert(2)><p title="a"onclick="alert(3)">x</p><p title='b'onmouseover=alert(4)>y</p>
