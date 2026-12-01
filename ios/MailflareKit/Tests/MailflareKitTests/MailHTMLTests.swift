@@ -144,6 +144,30 @@ import Testing
 		#expect(!page.contains("<title>T"))
 	}
 
+	@Test func `a style sheet's html, root and body mean the message's own, as on the web`() {
+		let page = render("""
+			<html><head><style>body, html { background: #FFF } :root { --x: 1 } .body p, #body, [title="body"], tbody > td { color: red }
+			@media (prefers-color-scheme: dark) { BODY { background: #000 } .x { content: "} body {" } } @font-face { font-family: x; src: local(body) }</style></head>
+			<body bgcolor="#f4f4f4" text="#333" link="#0066cc" class="main" onload="steal()" style="margin:0"><p>Hi</p></body></html>
+			""").html
+		#expect(page.contains("mailflare-body, mailflare-message { background: #FFF }"))
+		#expect(page.contains("mailflare-message { --x: 1 }"))
+		#expect(page.contains(".body p, #body, [title=\"body\"], tbody > td { color: red }"), "classes, ids, attributes and child selectors stay")
+		#expect(page.contains("mailflare-body { background: #000 }"), "rules inside a media query are pointed at the message too")
+		#expect(page.contains("content: \"} body {\""), "strings stay as written")
+		#expect(page.contains("src: local(body)"), "declarations stay as written")
+		// The body's own attributes go to its stand-in, the old presentational ones as style.
+		#expect(page.contains("<mailflare-message data-email-layout><mailflare-body class=\"main\" style=\"margin:0;background-color:#f4f4f4;color:#333\">"))
+		#expect(page.contains("<style>mailflare-body a:link{color:#0066cc}</style><p>Hi</p></mailflare-body></mailflare-message>"))
+		#expect(!page.lowercased().contains("onload"))
+		// Without a body of its own the message still stands in one, so `body` rules reach it.
+		#expect(render("<style>body{color:red}</style><p>x</p>").html.contains("<mailflare-message data-email-layout><mailflare-body><style>mailflare-body{color:red}</style><p>x</p></mailflare-body></mailflare-message>"))
+		// The message cannot open or close the stand-in itself.
+		let imitation = render("<p>a</p></mailflare-body><mailflare-body style=\"x\"><p>b</p>").html
+		#expect(imitation.components(separatedBy: "<mailflare-body").count == 2)
+		#expect(imitation.components(separatedBy: "</mailflare-body>").count == 2)
+	}
+
 	@Test func `plain text is escaped, keeps its lines and turns addresses of pages into links`() {
 		let page = render(nil, text: "Hello <b>Anna</b> & co\nSecond line\nSee https://example.org/a?b=1&c=2.").html
 		#expect(page.contains("Hello &lt;b&gt;Anna&lt;/b&gt; &amp; co"))

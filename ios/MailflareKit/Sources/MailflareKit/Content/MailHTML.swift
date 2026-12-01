@@ -21,8 +21,11 @@ public enum MailHTML {
 		let body: String
 		if let html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 			isHTML = true
-			// Wrapped in an element of the app's own that the message cannot close: a stray `</div>` would end a `div`.
-			body = "<\(wrapper) data-email-layout>\(sanitize(html, allowRemote: allowRemoteContent, inlineImages: inlineImages, blocked: &blocked))</\(wrapper)>"
+			// Wrapped in elements of the app's own that the message cannot close: a stray `</div>` would end a `div`.
+			// They stand for the message's own `html` and `body`, which its style sheets are pointed at instead of the page's.
+			var bodyAttributes: [String]? = []
+			let content = sanitize(html, allowRemote: allowRemoteContent, inlineImages: inlineImages, blocked: &blocked, body: &bodyAttributes)
+			body = "<\(wrapper) data-email-layout><\(([bodyWrapper] + (bodyAttributes ?? [])).joined(separator: " "))>\(content)</\(bodyWrapper)></\(wrapper)>"
 		} else if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 			body = "<div class=\"plain\">\(linkify(escape(text)))</div>"
 		} else {
@@ -32,7 +35,10 @@ public enum MailHTML {
 	}
 
 	/// The element that holds a message's own markup, so the page and `MailColors` can tell it apart.
+	/// It stands for the message's `html` element.
 	static let wrapper = "mailflare-message"
+	/// The element that stands for the message's `body`, with the attributes the message gave it.
+	static let bodyWrapper = "mailflare-body"
 
 	public static func escape(_ text: String) -> String {
 		text.replacingOccurrences(of: "&", with: "&amp;")
@@ -64,6 +70,8 @@ public enum MailHTML {
 			<style>
 			:root { color-scheme: light dark; }
 			html, body { margin: 0; padding: 0; }
+			/* The page itself stays clear whatever a message's style sheet says about every element. */
+			html:root, html:root > body { background: none !important; }
 			/* The app's own text and link colours (`Theme.foreground`, `Theme.primary`), so a plain message reads like the screen around it. */
 			body { font: -apple-system-body; font-family: -apple-system, system-ui, sans-serif; line-height: 1.4; padding: 0 16px 16px; color: #202124; overflow-wrap: break-word; -webkit-text-size-adjust: 100%; }
 			img, video { max-width: 100%; height: auto; }
@@ -84,7 +92,7 @@ public enum MailHTML {
 				html.adapted mailflare-message { color: #E8EAED; background: transparent; color-scheme: dark; box-shadow: none; }
 			}
 			.plain { white-space: pre-wrap; }
-			mailflare-message { display: block; }
+			mailflare-message, mailflare-body { display: block; }
 			</style></head><body>\(body)</body></html>
 			"""
 	}
@@ -114,7 +122,15 @@ public enum MailHTML {
 	/// Walks the markup tag by tag and writes back only what is harmless. It reads code points,
 	/// as a browser's tokenizer does, so an accent placed after a quote or a bracket cannot hide
 	/// it. Text between tags is never touched.
+	/// The message's markup without anything active, as it may be sent on in a quote.
 	static func sanitize(_ source: String, allowRemote: Bool, inlineImages: [String: String], blocked: inout Bool) -> String {
+		var reader: [String]?
+		return sanitize(source, allowRemote: allowRemote, inlineImages: inlineImages, blocked: &blocked, body: &reader)
+	}
+
+	/// - Parameter body: for the reader, receives the attributes of the message's own `body`, to be put
+	///   on the page's stand-in for it, and its style sheets are pointed at that stand-in. Nil for a quote.
+	static func sanitize(_ source: String, allowRemote: Bool, inlineImages: [String: String], blocked: inout Bool, body: inout [String]?) -> String {
 		let scalars = Array(source.unicodeScalars)
 		var output = ""
 		var index = 0
@@ -135,16 +151,16 @@ public enum MailHTML {
 
 		// Style sheets may not pull in others, their pictures follow the same rule as any picture,
 		// and whatever they contain cannot be read as markup.
-		func css(_ text: String) -> String {
+		func css(_ text: String, sheet: Bool = false) -> String {
 			var css = text.replacing(/@import[^;]*;?/.ignoresCase(), with: "")
 			css = css.replacing(/url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\)/.ignoresCase()) { match in
 				let inner = unquote(String(match.output.dropFirst(4).dropLast()).trimmingCharacters(in: .whitespaces))
 				guard let allowed = resource(inner) else { return "none" }
 				return "url(\"\(allowed.replacingOccurrences(of: "\"", with: "%22"))\")"
 			}
-			return css.replacing(/expression\s*\(/.ignoresCase(), with: "(")
-				.replacingOccurrences(of: "<", with: "\\3C ")
-				.replacingOccurrences(of: ">", with: "\\3E ")
+			// In a sheet only `<` could end the element early; `>` is a child selector there and stays.
+			css = css.replacing(/expression\s*\(/.ignoresCase(), with: "(").replacingOccurrences(of: "<", with: "\\3C ")
+			return sheet ? css : css.replacingOccurrences(of: ">", with: "\\3E ")
 		}
 
 		func filtered(_ element: String, _ name: String, _ value: String?) -> String? {
@@ -169,6 +185,32 @@ public enum MailHTML {
 			default:
 				return "\(name)=\"\(attribute(value))\""
 			}
+		}
+
+		// The body's old presentational attributes only work on a real `body`, so they become its style.
+		var bodyFound = false
+		func bodyAttributes(_ attributes: [(name: String, value: String?)]) -> [String] {
+			var style: [String] = []
+			var kept: [String] = []
+			for (name, value) in attributes {
+				guard let value else { continue }
+				let plain = value.trimmingCharacters(in: .whitespaces)
+				let color = plain.wholeMatch(of: /#?[0-9a-zA-Z]{3,20}/) != nil
+				switch name {
+				case "bgcolor" where color: style.append("background-color:\(plain)")
+				case "text" where color: style.append("color:\(plain)")
+				case "background":
+					if let image = resource(value) { style.append("background-image:url(\"\(image.replacingOccurrences(of: "\"", with: "%22"))\")") }
+				case "topmargin", "bottommargin", "leftmargin", "rightmargin":
+					if plain.wholeMatch(of: /[0-9]{1,4}/) != nil { style.append("margin-\(name.dropLast(6)):\(plain)px") }
+				case "style": style.insert(css(value), at: 0)
+				case "class", "id", "dir", "lang":
+					if let attribute = filtered("div", name, value) { kept.append(attribute) }
+				default: continue
+				}
+			}
+			let joined = style.filter { !$0.isEmpty }.joined(separator: ";")
+			return kept + (joined.isEmpty ? [] : ["style=\"\(attribute(joined))\""])
 		}
 
 		while index < scalars.count {
@@ -240,11 +282,20 @@ public enum MailHTML {
 				if !closing { skipping = name }
 				continue
 			}
-			if removedTags.contains(name) || name == wrapper { continue }
+			if body != nil, name == "body", !closing, !bodyFound {
+				bodyFound = true
+				body = bodyAttributes(attributes)
+				if let link = attributes.first(where: { $0.name == "link" })?.value, link.wholeMatch(of: /#[0-9a-fA-F]{3,8}/) != nil {
+					output.append("<style>\(bodyWrapper) a:link{color:\(link)}</style>")
+				}
+				continue
+			}
+			if removedTags.contains(name) || name == wrapper || name == bodyWrapper { continue }
 			if name == "style", !closing {
 				// The sheet is text up to its closing tag, not markup.
 				let close = start(of: "</style", in: scalars, from: index) ?? scalars.count
-				output.append("<style>\(css(text(scalars[index..<close])))</style>")
+				let sheet = text(scalars[index..<close])
+				output.append("<style>\(css(body != nil ? scopeSelectors(sheet) : sheet, sheet: true))</style>")
 				index = end(of: ">", in: scalars, from: close) ?? scalars.count
 				continue
 			}
@@ -252,6 +303,120 @@ public enum MailHTML {
 			output.append(closing ? "</\(name)>" : "<\(([name] + kept).joined(separator: " "))>")
 		}
 		return output
+	}
+
+	/// At-rules whose block holds rules again, rather than declarations.
+	private static let groupingRules: Set<String> = ["media", "supports", "container", "layer", "document", "-moz-document", "scope", "starting-style"]
+
+	/// Points a message's style sheet at the page's stand-ins for its own `html` and `body`, as the web's
+	/// reader does (`transformCss` in `src/lib/email/html.ts`). Left alone, `body { background: #fff }`
+	/// would paint the whole page, also under the text the dark adaptation has made light.
+	static func scopeSelectors(_ sheet: String) -> String {
+		let scalars = Array(sheet.unicodeScalars)
+		var output = String.UnicodeScalarView()
+		var prelude = String.UnicodeScalarView()
+		// One entry per open block: true where the block holds rules, false where it holds declarations.
+		var blocks: [Bool] = []
+		var index = 0
+		func holdsRules() -> Bool { blocks.last ?? true }
+		func append(_ scalar: Scalar) { if holdsRules() { prelude.append(scalar) } else { output.append(scalar) } }
+		func atRule(_ text: String) -> String? {
+			let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard trimmed.hasPrefix("@") else { return nil }
+			return String(trimmed.dropFirst().prefix { !isSpace($0.unicodeScalars.first!) && $0 != "(" && $0 != "{" }).lowercased()
+		}
+		while index < scalars.count {
+			let scalar = scalars[index]
+			if scalar == "/", index + 1 < scalars.count, scalars[index + 1] == "*" {
+				let close = end(of: "*/", in: scalars, from: index + 2) ?? scalars.count
+				scalars[index..<close].forEach(append)
+				index = close
+				continue
+			}
+			if scalar == "\\" {
+				scalars[index..<min(index + 2, scalars.count)].forEach(append)
+				index += 2
+				continue
+			}
+			if scalar == "\"" || scalar == "'" {
+				var close = index + 1
+				while close < scalars.count, scalars[close] != scalar, scalars[close] != "\n" { close += scalars[close] == "\\" ? 2 : 1 }
+				close = min(close + 1, scalars.count)
+				scalars[index..<close].forEach(append)
+				index = close
+				continue
+			}
+			index += 1
+			switch scalar {
+			case "{" where holdsRules():
+				let text = String(prelude)
+				let name = atRule(text)
+				output.append(contentsOf: (name == nil ? scopedSelector(text) : text).unicodeScalars)
+				output.append(scalar)
+				prelude = String.UnicodeScalarView()
+				blocks.append(name.map { groupingRules.contains($0) } ?? false)
+			case "{":
+				output.append(scalar)
+				blocks.append(false)
+			case "}":
+				output.append(contentsOf: prelude)
+				prelude = String.UnicodeScalarView()
+				output.append(scalar)
+				if !blocks.isEmpty { blocks.removeLast() }
+			case ";" where holdsRules():
+				output.append(contentsOf: prelude)
+				prelude = String.UnicodeScalarView()
+				output.append(scalar)
+			default:
+				append(scalar)
+			}
+		}
+		output.append(contentsOf: prelude)
+		return String(output)
+	}
+
+	/// Replaces `html`, `:root` and `body` where they name an element in a selector list,
+	/// not where they are part of a class, an id, an attribute or a string.
+	private static func scopedSelector(_ selector: String) -> String {
+		let scalars = Array(selector.unicodeScalars)
+		var output = String.UnicodeScalarView()
+		var index = 0
+		var bracket = 0
+		func isName(_ scalar: Scalar) -> Bool { isASCIILetter(scalar) || (scalar >= "0" && scalar <= "9") || scalar == "-" || scalar == "_" || scalar.value > 0x7F || scalar == "\\" }
+		while index < scalars.count {
+			let scalar = scalars[index]
+			if scalar == "\"" || scalar == "'" {
+				var close = index + 1
+				while close < scalars.count, scalars[close] != scalar { close += scalars[close] == "\\" ? 2 : 1 }
+				close = min(close + 1, scalars.count)
+				output.append(contentsOf: scalars[index..<close])
+				index = close
+				continue
+			}
+			if scalar == "[" { bracket += 1 } else if scalar == "]" { bracket = max(0, bracket - 1) }
+			guard bracket == 0, isASCIILetter(scalar) else {
+				output.append(scalar)
+				index += 1
+				if scalar == "\\", index < scalars.count { output.append(scalars[index]); index += 1 }
+				continue
+			}
+			var stop = index
+			while stop < scalars.count, isName(scalars[stop]) { stop += 1 }
+			let name = text(scalars[index..<stop])
+			let before = index > 0 ? scalars[index - 1] : " "
+			let pseudo = before == ":" && !(index > 1 && scalars[index - 2] == ":")
+			let lowered = name.lowercased()
+			if pseudo, lowered == "root" {
+				output.removeLast()
+				output.append(contentsOf: wrapper.unicodeScalars)
+			} else if !isName(before), before != ".", before != "#", before != ":", before != "@", lowered == "html" || lowered == "body" {
+				output.append(contentsOf: (lowered == "html" ? wrapper : bodyWrapper).unicodeScalars)
+			} else {
+				output.append(contentsOf: scalars[index..<stop])
+			}
+			index = stop
+		}
+		return String(output)
 	}
 
 	/// Where `needle` (ASCII) begins at or after `from`, compared without regard to case.

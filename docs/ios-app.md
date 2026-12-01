@@ -28,7 +28,9 @@ browser.
   pictures keep theirs (`Mailflare/Reader/MailColors.swift`, a port of
   `src/components/messages/email-theme.ts`). It runs as the app's own script in a world of
   its own; the message's JavaScript stays off. Until it has run, and with **Original
-  colors**, the message stands on white paper, so it is readable either way.
+  colors**, the message stands on white paper, so it is readable either way. Its style
+  sheets reach only its own `html` and `body`, never the page's, and its own rules for
+  light and dark follow the colours shown.
 - Opens calendar, Drive, the account's settings and administration as web pages inside
   the app.
 - Follows changes while it is on screen, and asks iOS to wake it now and then.

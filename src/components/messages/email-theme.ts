@@ -39,8 +39,29 @@ function cssColor(color: Color) { return `rgba(${color[0]},${color[1]},${color[2
 /** Presentation only: never change the stored message, quotes or outgoing HTML. */
 export function createEmailTheme(root: ShadowRoot) {
 	const saved = new Map<HTMLElement, string | null>();
+	const schemes = new Map<CSSMediaRule, string>();
 	let applied = false;
-	const restore = () => {
+	// A message's own rules for light and dark follow the colours shown, not the system's setting:
+	// its dark rules on the white paper of the original colours would put white text on white.
+	const followScheme = (dark: boolean | null) => {
+		const visit = (rules: CSSRuleList) => {
+			for (const rule of Array.from(rules)) {
+				if (rule instanceof CSSMediaRule) {
+					const original = schemes.get(rule) ?? rule.media.mediaText;
+					if (/prefers-color-scheme/i.test(original)) {
+						schemes.set(rule, original);
+						rule.media.mediaText = dark === null ? original : original.replace(/\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi, (_, scheme: string) => (scheme.toLowerCase() === "dark") === dark ? "(min-width: 0px)" : "(min-width: 100000px)");
+					}
+				}
+				if ("cssRules" in rule) visit((rule as CSSGroupingRule).cssRules);
+			}
+		};
+		for (const sheet of Array.from(root.styleSheets)) {
+			try { visit(sheet.cssRules); } catch { /* A sheet that cannot be read keeps its rules. */ }
+		}
+		if (dark === null) schemes.clear();
+	};
+	const restoreStyles = () => {
 		for (const [element, original] of saved) {
 			if (original === null) {
 				// Remove the attribute node: CSSOM can otherwise serialize a removed style as "".
@@ -50,9 +71,11 @@ export function createEmailTheme(root: ShadowRoot) {
 		}
 		saved.clear(); applied = false;
 	};
+	const restore = () => { restoreStyles(); followScheme(null); };
 	function setDark(dark: boolean) {
+		followScheme(dark);
 		if (dark === applied) return;
-		if (!dark) { restore(); return; }
+		if (!dark) { restoreStyles(); return; }
 		const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
 		if (!context) return;
 		const colors = new Map<string, Color>();
@@ -67,7 +90,7 @@ export function createEmailTheme(root: ShadowRoot) {
 		const entries = Array.from(root.querySelectorAll<HTMLElement>("*")).filter(element => element.style && element.tagName !== "STYLE" && !element.hasAttribute("data-email-layout")).map(element => {
 			const originalStyle = element.getAttribute("style");
 			const style = getComputedStyle(element);
-			return { element, originalStyle, color: parse(style.color), background: parse(style.backgroundColor), image: style.backgroundImage, textShadow: style.textShadow, borders: ["top", "right", "bottom", "left"].map(side => ({ name: `border-${side}-color`, color: parse(style.getPropertyValue(`border-${side}-color`)) })) };
+			return { element, originalStyle, color: parse(style.color), fill: parse(style.getPropertyValue("-webkit-text-fill-color")), background: parse(style.backgroundColor), image: style.backgroundImage, textShadow: style.textShadow, borders: ["top", "right", "bottom", "left"].map(side => ({ name: `border-${side}-color`, color: parse(style.getPropertyValue(`border-${side}-color`)) })) };
 		});
 		const backgrounds = new Map<Element, { original: Color; dark: Color }>();
 		for (const entry of entries) {
@@ -87,6 +110,9 @@ export function createEmailTheme(root: ShadowRoot) {
 			} else {
 				set("background-color", cssColor(surface(entry.background)));
 				set("color", cssColor(readable(entry.color, darkBackground)));
+				// Some messages paint their text with `-webkit-text-fill-color`, which wins over `color`;
+				// where it only follows `color`, this gives the same colour.
+				set("-webkit-text-fill-color", cssColor(readable(entry.fill, darkBackground)));
 				for (const border of entry.borders) set(border.name, cssColor(readable(border.color, darkBackground, 1.5)));
 				if (entry.image !== "none" && !/url\(|image-set\(/i.test(entry.image)) set("background-image", "none");
 				if (entry.textShadow !== "none") set("text-shadow", "none");
