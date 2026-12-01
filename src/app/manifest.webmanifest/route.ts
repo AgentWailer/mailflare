@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 import { MAILTO_HANDLER_PATH } from "@/components/compose/mailto-utils";
+import { MANIFEST_ICON_192_DATA_URL, MANIFEST_ICON_512_DATA_URL } from "@/lib/branding/web-icons";
 
 // Use an explicit route, rather than file-based manifest metadata, so the root
 // layout can emit exactly one credentialed manifest link for Cloudflare Access.
@@ -16,8 +17,9 @@ export function GET(): Response {
 		background_color: "#ffffff",
 		theme_color: "#ffffff",
 		icons: [
-			{ src: "/icon-192.png?v=2", sizes: "192x192", type: "image/png" },
-			{ src: "/icon-512.png?v=2", sizes: "512x512", type: "image/png" },
+			// Pictures inside the manifest: browsers fetch an installed app's icons without the Access cookie.
+			{ src: MANIFEST_ICON_192_DATA_URL, sizes: "192x192", type: "image/png" },
+			{ src: MANIFEST_ICON_512_DATA_URL, sizes: "512x512", type: "image/png" },
 		],
 		// The installed app offers itself for mail links clicked anywhere on the computer.
 		protocol_handlers: [{ protocol: "mailto", url: MAILTO_HANDLER_PATH }],
