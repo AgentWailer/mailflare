@@ -9,12 +9,13 @@ import { getRequestLocale, loadServerMessages } from "@/lib/i18n/server";
 import { sidebarBootstrapScript } from "@/components/sidebar-state-utils";
 import { earlyRequestsBootstrapScript } from "@/lib/auth/early-requests";
 import { themeBootstrapScript } from "@/components/theme-utils";
+import { TOUCH_ICON_DATA_URL } from "@/lib/branding/touch-icon";
 import "./globals.css";
 
 export const metadata: Metadata = {
 	title: "Mailflare",
 	description: "Multi-tenant email on Cloudflare",
-	icons: { icon: "/api/branding/icon?v=2", apple: "/icon-192.png?v=2" },
+	icons: { icon: "/api/branding/icon?v=2" },
 	appleWebApp: {
 		capable: true,
 		title: "Mailflare",
@@ -66,6 +67,9 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
 				<script dangerouslySetInnerHTML={{ __html: sidebarBootstrapScript }} />
 				<script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
 				<link rel="icon" href="/api/branding/icon?v=2"></link>
+				{/* In the page itself, because iOS fetches it without the Access cookie; here rather than in
+				    the metadata, which a page's own icons would replace. */}
+				<link rel="apple-touch-icon" sizes="180x180" href={TOUCH_ICON_DATA_URL} />
 			</head>
 			<body className="antialiased">
 				<LanguageProvider initialLocale={locale} initialMessages={messages}><Providers>{children}</Providers><ForkSource /></LanguageProvider>
