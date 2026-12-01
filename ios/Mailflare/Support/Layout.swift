@@ -363,3 +363,12 @@ struct ProblemNote: View {
 		.foregroundStyle(Theme.danger)
 	}
 }
+
+extension View {
+	/// For a row that scrolls sideways: it is exactly as tall as its content and does not move up
+	/// or down under a finger that drags it.
+	func horizontalOnly() -> some View {
+		fixedSize(horizontal: false, vertical: true)
+			.scrollBounceBehavior(.basedOnSize, axes: .vertical)
+	}
+}

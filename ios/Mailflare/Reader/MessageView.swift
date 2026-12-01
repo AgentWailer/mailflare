@@ -183,6 +183,7 @@ struct MessageView: View {
 					}
 					.padding(.horizontal, Metrics.margin)
 				}
+				.horizontalOnly()
 				.padding(.top, Metrics.space2)
 			}
 			sender(row)
