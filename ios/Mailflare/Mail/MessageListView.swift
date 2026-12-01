@@ -426,6 +426,7 @@ struct CategoryBar: View {
 				.padding(.horizontal, Metrics.margin)
 				.padding(.bottom, Metrics.space3)
 			}
+			.horizontalOnly()
 			// A chip chosen at the edge of the screen moves fully into view.
 			.onChange(of: selection, initial: true) { _, folder in
 				withAnimation { proxy.scrollTo(folder, anchor: .center) }
