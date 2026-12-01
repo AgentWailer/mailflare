@@ -58,7 +58,28 @@ enum MailColors {
 		const root = document.querySelector("mailflare-message");
 		if (!root) return;
 		const saved = new Map();
+		const schemes = new Map();
 		let applied = false;
+		// A message's own rules for light and dark follow the colours shown, not the system's setting:
+		// its dark rules on the white paper of the original colours would put white text on white.
+		const followScheme = dark => {
+			const visit = rules => {
+				for (const rule of Array.from(rules)) {
+					if (rule instanceof CSSMediaRule) {
+						const original = schemes.get(rule) ?? rule.media.mediaText;
+						if (/prefers-color-scheme/i.test(original)) {
+							schemes.set(rule, original);
+							rule.media.mediaText = original.replace(/\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi, (_, scheme) => (scheme.toLowerCase() === "dark") === dark ? "(min-width: 0px)" : "(min-width: 100000px)");
+						}
+					}
+					if ("cssRules" in rule) visit(rule.cssRules);
+				}
+			};
+			for (const sheet of Array.from(document.styleSheets)) {
+				if (!sheet.ownerNode || !root.contains(sheet.ownerNode)) continue;
+				try { visit(sheet.cssRules); } catch {}
+			}
+		};
 		const restore = () => {
 			for (const [element, original] of saved) {
 				if (original === null) {
@@ -69,6 +90,7 @@ enum MailColors {
 			saved.clear(); applied = false;
 		};
 		const setDark = dark => {
+			followScheme(dark);
 			if (dark === applied) return;
 			if (!dark) { restore(); return; }
 			const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -84,7 +106,7 @@ enum MailColors {
 			const entries = Array.from(root.querySelectorAll("*")).filter(element => element.style && element.tagName !== "STYLE" && !element.hasAttribute("data-email-layout")).map(element => {
 				const originalStyle = element.getAttribute("style");
 				const style = getComputedStyle(element);
-				return { element, originalStyle, color: parse(style.color), background: parse(style.backgroundColor), image: style.backgroundImage, textShadow: style.textShadow, borders: ["top", "right", "bottom", "left"].map(side => ({ name: `border-${side}-color`, color: parse(style.getPropertyValue(`border-${side}-color`)) })) };
+				return { element, originalStyle, color: parse(style.color), fill: parse(style.getPropertyValue("-webkit-text-fill-color")), background: parse(style.backgroundColor), image: style.backgroundImage, textShadow: style.textShadow, borders: ["top", "right", "bottom", "left"].map(side => ({ name: `border-${side}-color`, color: parse(style.getPropertyValue(`border-${side}-color`)) })) };
 			});
 			const backgrounds = new Map();
 			for (const entry of entries) {
@@ -103,6 +125,9 @@ enum MailColors {
 				} else {
 					set("background-color", cssColor(surface(entry.background)));
 					set("color", cssColor(readable(entry.color, darkBackground)));
+				// Some messages paint their text with `-webkit-text-fill-color`, which wins over `color`;
+				// where it only follows `color`, this gives the same colour.
+				set("-webkit-text-fill-color", cssColor(readable(entry.fill, darkBackground)));
 					for (const border of entry.borders) set(border.name, cssColor(readable(border.color, darkBackground, 1.5)));
 					if (entry.image !== "none" && !/url\(|image-set\(/i.test(entry.image)) set("background-image", "none");
 					if (entry.textShadow !== "none") set("text-shadow", "none");
