@@ -115,7 +115,7 @@ test('nothing is swept while a backup lists the live objects', async (t) => {
 	assert.ok(app.isRawSweepSlot(new Date('2026-12-02T14:00:00Z')) && !app.isRawSweepSlot(new Date('2026-12-02T14:05:00Z')), 'once on the five-minute cron');
 });
 
-test('the self-hosted file bucket lists in key order after a key', async (t) => {
+test('the self-hosted file bucket lists in key order after a key', async () => {
 	const root = mkdtempSync(join(directory, 'bucket-'));
 	const bucket = new app.FileBucket(root);
 	for (const key of ['inbound/3.eml', 'inbound/1.eml', 'inbound/2.eml', 'drive/x.bin']) await bucket.put(key, 'x');
