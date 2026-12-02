@@ -16,7 +16,6 @@ import { authFetch } from "@/lib/auth/client";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AttachmentRisk } from "@/lib/email/attachment-risk-types";
 import type { MessageAttachmentViewerProps } from "./message-attachment-viewer-types";
-import { isFlagged, needsArchiveCheck } from "./attachment-risk-utils";
 import {
 	getAttachmentFileUrl,
 	getAttachmentPreviewKind,
@@ -123,7 +122,9 @@ function AttachmentPreviewBody({ attachment, messageId, onClose, downloadUrl, op
 function useAttachmentRisk(attachment: MessageAttachmentViewerProps["attachment"], messageId: string, open: boolean) {
 	const [checked, setChecked] = useState<{ key: string; risk: AttachmentRisk | null } | null>(null);
 	const key = attachment ? `${messageId}:${attachment.id}` : "";
-	const archive = !!attachment && open && needsArchiveCheck(attachment.risk);
+	// Only an archive's verdict can change once its contents are read. (Kept inline: a shared module would
+	// become a startup request of its own.)
+	const archive = !!attachment && open && !!attachment.risk?.reasons.some((reason) => reason.code === "archive");
 	useEffect(() => {
 		if (!archive || !attachment) return;
 		const controller = new AbortController();
@@ -144,7 +145,7 @@ export function MessageAttachmentViewer({ attachment, messageId, onOpenChange, o
 	const [acknowledged, setAcknowledged] = useState<string | null>(null);
 	if (!attachment) return null;
 	const key = `${messageId}:${attachment.id}`;
-	const flagged = isFlagged(risk);
+	const flagged = !!risk && risk.level !== "ok";
 	const agreed = acknowledged === key && !checking;
 	const downloadUrl = !flagged ? getAttachmentFileUrl(messageId, attachment.id, "download")
 		: agreed ? getAttachmentFileUrl(messageId, attachment.id, "acknowledged-download") : null;
