@@ -10,7 +10,6 @@ import { API_KEY_SCOPES } from "@/lib/api/scopes";
 import { newId } from "@/lib/ids";
 import { ADMIN_API_KEY_SCOPES } from "@/lib/api/scopes";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { confirmCurrentUser, secondFactorFailureResponse } from "@/lib/auth/second-factor";
 import { identityConfirmationFields } from "@/lib/validators";
 
@@ -46,7 +45,6 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
 	const env = getEnv();
 	const user = await requireUser(env, request);
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const parsed = createKeySchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
@@ -79,7 +77,6 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
 	const env = getEnv();
 	const user = await requireUser(env, request);
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const id = new URL(request.url).searchParams.get("id");
 	if (!id) return NextResponse.json({ error: "Key required" }, { status: 400 });
 	const db = getDb(env);

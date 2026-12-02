@@ -1,5 +1,4 @@
 import { validLabelIds } from "@/lib/mail-sorting/labels";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
@@ -11,14 +10,17 @@ import { routingRuleSchema } from "@/lib/validators";
 import type { RoutingRuleRouteParams } from "./types";
 import { hasRuleSourceMessage } from "@/lib/email/mailbox-rule-validation";
 import { RuleForwardingError, validateRuleForwardingTarget } from "@/lib/email/rule-forwarding";
+import { authorizeSecurityChange } from "@/lib/auth/step-up";
+import { forwardRuleWidens } from "@/lib/routing/forward-proof-utils";
+import { isExternalForwardTarget } from "@/lib/routing/forward-proof";
 
 export async function PATCH(request: Request, { params }: RoutingRuleRouteParams) {
 	const { id } = await params;
 	const env = getEnv();
 	const {user,error} = await requireSessionUser(env,request);
  if(error)return error;
-	if(!hasValidSessionMutationOrigin(request)) return NextResponse.json({error:"Invalid origin"},{status:403});
-	const parsed = routingRuleSchema.safeParse(await request.json().catch(()=>null));
+	const body: unknown = await request.json().catch(()=>null);
+	const parsed = routingRuleSchema.safeParse(body);
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	}
@@ -59,6 +61,18 @@ export async function PATCH(request: Request, { params }: RoutingRuleRouteParams
 
 	const labelIds = [...new Set(parsed.data.labelIds)];
  if((await validLabelIds(db, parsed.data.mailboxId,labelIds)).length!==labelIds.length) return NextResponse.json({error:"Label not found"},{status:404});
+	// Pointing a forward at a new outside address, switching one back on or widening what it
+	// matches sends more mail out: confirm it. Switching it off or re-saving it needs nothing.
+	const forwardTo = parsed.data.forwardTo ?? null;
+	const next = {
+		action: forwardTo ? "forward" : systemAction ?? "store", forwardTo, enabled: parsed.data.enabled, mailboxId: rule.mailboxId,
+		matchField: parsed.data.matchField, matchOperator: parsed.data.matchOperator, matchValue: parsed.data.matchValue,
+		conditions: JSON.stringify(parsed.data.conditions), conditionMode: parsed.data.conditionMode,
+	};
+	if (forwardTo && forwardRuleWidens(rule, next) && await isExternalForwardTarget(db, user, forwardTo)) {
+		const refused = await authorizeSecurityChange(env, user, body);
+		if (refused) return refused;
+	}
 	await db
 		.update(routingRules)
 		.set({
@@ -81,7 +95,6 @@ export async function PATCH(request: Request, { params }: RoutingRuleRouteParams
 }
 
 export async function DELETE(request: Request, { params }: RoutingRuleRouteParams) {
- if(!hasValidSessionMutationOrigin(request)) return NextResponse.json({error:"Invalid origin"},{status:403});
 	const { id } = await params;
 	const env = getEnv();
 	const {user,error} = await requireSessionUser(env,request);

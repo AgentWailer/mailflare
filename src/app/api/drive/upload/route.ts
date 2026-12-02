@@ -12,7 +12,7 @@ import { canEditDrive, DRIVE_MAX_FILE_BYTES, DRIVE_PART_BYTES, DRIVE_UPLOAD_RESU
  * treats every multipart POST as a server action and rejects bodies over 1 MB.
  */
 export async function POST(request: Request) {
-	const auth = await authorizeDrive(request, true);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return auth.error;
 	const { env, db, user } = auth;
 	const body = await request.json().catch(() => ({})) as { name?: unknown; size?: unknown; contentType?: unknown; parentId?: unknown; fingerprint?: unknown };

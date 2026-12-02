@@ -19,7 +19,7 @@ const MAX_BULK = 200;
  * The message itself is never touched. Read-only mailbox access is not enough for any of these.
  */
 export async function POST(request: Request) {
-	const auth = await authorizeDrive(request, true);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return auth.error;
 	const { env, user } = auth;
 	const db = getDb(env);

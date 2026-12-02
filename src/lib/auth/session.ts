@@ -83,6 +83,14 @@ export async function getUserFromSession(
 	env: CloudflareEnv,
 	token: string | undefined,
 ): Promise<typeof users.$inferSelect | null> {
+	return (await getSessionUser(env, token))?.user ?? null;
+}
+
+/** The signed-in user and the id of the session the token names, in one round trip. */
+export async function getSessionUser(
+	env: CloudflareEnv,
+	token: string | undefined,
+): Promise<{ user: typeof users.$inferSelect; sessionId: string } | null> {
 	if (!token) return null;
 	const db = getDb(env);
 	const tokenHash = await hashSessionToken(token);
@@ -96,7 +104,7 @@ export async function getUserFromSession(
 		.limit(1);
 	if (!row) return null;
 	await renewDeviceSession(env, token, row.session);
-	return row.user;
+	return { user: row.user, sessionId: row.session.id };
 }
 
 export async function getSessionFromToken(

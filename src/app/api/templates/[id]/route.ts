@@ -3,7 +3,6 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getEnv } from "@/lib/cloudflare";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 
@@ -11,7 +10,6 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
 	const env = getEnv();
 	const auth = await requireSessionUser(env, request);
 	if (auth.error) return auth.error;
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const { id } = await params;
 	const db = getDb(env);
 	const [row] = await db

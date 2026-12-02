@@ -6,7 +6,6 @@ import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { getEnv } from "@/lib/cloudflare";
 import { requireSessionUser } from "@/lib/api/auth";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { getMessageLabels } from "@/lib/mail-sorting/labels";
 
@@ -64,8 +63,6 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-	if (!hasValidSessionMutationOrigin(request))
-		return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const env = getEnv();
 	const { user, error } = await requireSessionUser(env, request);
 	if (error) return error;

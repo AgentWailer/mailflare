@@ -11,7 +11,7 @@ import { newId } from "@/lib/ids";
 import { webhookSchema } from "@/lib/validators";
 import { readJsonBody } from "@/lib/http/request";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { authorizeSecurityChange } from "@/lib/auth/step-up";
 
 export async function GET(request: Request) {
 	const env = getEnv();
@@ -57,7 +57,6 @@ export async function POST(request: Request) {
 	if (auth.error) return auth.error;
 	const user = auth.user;
 	if (!isPrimaryAdmin(user)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	let body: unknown;
 	try {
 		body = await readJsonBody(request, 16 * 1024);
@@ -69,6 +68,10 @@ export async function POST(request: Request) {
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	}
+
+	// A webhook receives message content at a URL of the caller's choice: confirm it is really them.
+	const refused = await authorizeSecurityChange(env, user, body);
+	if (refused) return refused;
 
 	const secret = newId("whsec");
 	const db = getDb(env);

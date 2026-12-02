@@ -3,10 +3,10 @@ import { NextResponse } from "next/server";
 import { webhooks } from "@/db/schema";
 import { parseWebhookEvents } from "@/lib/email/webhooks";
 import { webhookUpdateSchema } from "@/lib/validators";
-import { loadOwnedWebhook } from "./utils";
 import type { WebhookRouteParams } from "./types";
 import { newId } from "@/lib/ids";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { authorizeSecurityChange } from "@/lib/auth/step-up";
+import { loadOwnedWebhook, webhookUpdateWidens } from "./utils";
 
 export async function GET(request: Request, { params }: WebhookRouteParams) {
 	const { id } = await params;
@@ -31,9 +31,9 @@ export async function PATCH(request: Request, { params }: WebhookRouteParams) {
 	const { id } = await params;
 	const loaded = await loadOwnedWebhook(request, id);
 	if (loaded.error) return loaded.error;
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 
-	const parsed = webhookUpdateSchema.safeParse(await request.json());
+	const body: unknown = await request.json().catch(() => null);
+	const parsed = webhookUpdateSchema.safeParse(body);
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	}
@@ -50,6 +50,12 @@ export async function PATCH(request: Request, { params }: WebhookRouteParams) {
 	if (Object.keys(updates).length === 0) {
 		return NextResponse.json({ error: "No changes provided" }, { status: 400 });
 	}
+	// A new URL, an added event or switching a webhook back on sends message content where it did
+	// not go before: confirm it. Narrowing, renaming, retries and secret rotation need nothing.
+	if (webhookUpdateWidens(loaded.hook, parsed.data)) {
+		const refused = await authorizeSecurityChange(loaded.env, loaded.user, body);
+		if (refused) return refused;
+	}
 
 	await loaded.db.update(webhooks).set(updates).where(eq(webhooks.id, id));
 	return NextResponse.json({ ok: true, ...(secret ? { secret } : {}) });
@@ -59,7 +65,6 @@ export async function DELETE(request: Request, { params }: WebhookRouteParams) {
 	const { id } = await params;
 	const loaded = await loadOwnedWebhook(request, id);
 	if (loaded.error) return loaded.error;
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 
 	// Deliveries cascade with the webhook row.
 	await loaded.db.delete(webhooks).where(eq(webhooks.id, id));

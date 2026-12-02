@@ -5,7 +5,6 @@ import { getDb } from "@/db";
 import { routingRules } from "@/db/schema";
 import { getEnv } from "@/lib/cloudflare";
 import { requireSessionUser } from "@/lib/api/auth";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { readJsonBody } from "@/lib/http/request";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { captureRuleApplication, hasHistoricalRuleActions } from "@/lib/messages/apply-rule";
@@ -15,7 +14,6 @@ const schema = z.object({ requestId: z.string().min(1).max(200), includeSpamTras
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
 	const env = getEnv(), { user, error } = await requireSessionUser(env, request);
 	if (error) return error;
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const input = schema.safeParse(await readJsonBody(request, 4096).catch(() => null));
 	if (!input.success) return NextResponse.json({ error: "Invalid rule application" }, { status: 400 });
 	const { id } = await params, db = getDb(env);

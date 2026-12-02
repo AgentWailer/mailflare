@@ -9,7 +9,7 @@ import type { DriveItemParams } from "./types";
 /** Rename, move to trash or restore. */
 export async function PATCH(request: Request, { params }: DriveItemParams) {
 	const { id } = await params;
-	const auth = await authorizeDrive(request, true);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return auth.error;
 	const { db, user } = auth;
 	const item = await getDriveItem(db, id);
@@ -35,7 +35,7 @@ export async function PATCH(request: Request, { params }: DriveItemParams) {
 /** Permanently deletes an item the owner has already moved to the trash. */
 export async function DELETE(request: Request, { params }: DriveItemParams) {
 	const { id } = await params;
-	const auth = await authorizeDrive(request, true);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return auth.error;
 	const { env, db, user } = auth;
 	const item = await getDriveItem(db, id);

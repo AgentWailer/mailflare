@@ -9,3 +9,11 @@ export function hasValidSessionMutationOrigin(request: Request): boolean {
 	const origin = request.headers.get("Origin");
 	return origin !== null ? origin === new URL(request.url).origin : fetchSite === "same-origin";
 }
+
+/** The request says it comes from another site (or a sibling subdomain), whatever it carries. */
+export function isCrossSiteRequest(request: Request): boolean {
+	const fetchSite = request.headers.get("Sec-Fetch-Site");
+	if (fetchSite === "cross-site" || fetchSite === "same-site") return true;
+	const origin = request.headers.get("Origin");
+	return origin !== null && origin !== new URL(request.url).origin;
+}

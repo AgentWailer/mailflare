@@ -1,6 +1,8 @@
 import type { TranslationKey } from "@/lib/i18n/types";
 import { defaultTranslator } from "@/lib/i18n/utils";
 import { authFetch } from "@/lib/auth/client";
+import { throwIfReauthRequired, withReauthProof } from "@/lib/auth/reauth-client";
+import type { ReauthProof } from "@/lib/auth/step-up-types";
 import { formatUserDate } from "@/lib/time/utils";
 import type {
 	CreateWebhookInput,
@@ -27,6 +29,7 @@ export const DELIVERY_STATUS_LABELS = {
 async function readJson<T>(res: Response): Promise<T> {
 	const json = (await res.json()) as T & { error?: unknown };
 	if (!res.ok) {
+		throwIfReauthRequired(json);
 		throw new Error(typeof json.error === "string" ? json.error : defaultTranslator("domains.requestFailed"));
 	}
 	return json;
@@ -44,22 +47,22 @@ export async function fetchDeliveries(webhookId: string): Promise<WebhookDeliver
 	return json.deliveries ?? [];
 }
 
-export async function createWebhook(input: CreateWebhookInput) {
+export async function createWebhook(input: CreateWebhookInput, proof?: ReauthProof) {
 	return readJson<{ id: string; secret: string }>(
 		await authFetch("/api/webhooks", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(input),
+			body: JSON.stringify(withReauthProof(input, proof)),
 		}),
 	);
 }
 
-export async function updateWebhook(id: string, input: UpdateWebhookInput) {
+export async function updateWebhook(id: string, input: UpdateWebhookInput, proof?: ReauthProof) {
 	return readJson<{ ok: boolean; secret?: string }>(
 		await authFetch(`/api/webhooks/${id}`, {
 			method: "PATCH",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(input),
+			body: JSON.stringify(withReauthProof(input, proof)),
 		}),
 	);
 }

@@ -44,20 +44,31 @@ Backups: the new columns are part of the `users`, `login_challenges` and `api_ke
 
 Checks: `node --test tests/auth-hardening.test.mjs` (challenge burn, per-account lock including parallel guesses, TOTP and recovery-code reuse across the web, the app and settings, SHA-256 keys and the bcrypt upgrade through JMAP/v1 and MCP, the CPU comparison, revocation on password change/reset/MFA off, re-authentication for new keys, IPv6 /64 keys, backups with and without the columns).
 
+### Adopted: session hardening (second round)
+
+A stolen session alone (cookie or app token) no longer takes the account over or sends its mail elsewhere.
+
+| Original commit(s) | Behaviour in this fork |
+|---|---|
+| `caa1798`, `53fddd7`, `75bb622`, `310e3a0`, `9ab817b` (intent) | Step-up without a migration: `authorizeSecurityChange` (`src/lib/auth/step-up.ts`) wants `reauth: { password, code? }` in the request, the code (TOTP or recovery code) when two-factor sign-in is on, the same proof MFA disable already asked for. Upstream's passkey grants (migration 0080) are not ported. Needed for a new recovery or forwarding address (profile, forwarding, admin account edit with the administrator's own password), forward rules to outside addresses (create, other target, re-enable, other copy mailbox, wider match; domain and mailbox scope) and webhooks (create, new URL, added event, re-enable). Removing an address, switching off and unchanged saves need nothing. Attempts are throttled per account through `LOGIN_RATE_LIMIT`. A changed recovery address is reported to the previous one by `sendSystemEmail`. An admin API key may still set the forwarding address of accounts it manages, not of its owner's own account. The web app asks in a lazily loaded dialog (en, de). |
+| `61b3a07`, `7652ac2` | The origin of cookie mutations is checked once in `resolveCurrentUser`; the 68 per-route checks are gone. A mutation that names another site is refused even without a cookie; one with the cookie needs `Sec-Fetch-Site: same-origin` or a matching `Origin`. `X-Mailflare-Session`, bearer tokens, API keys, MCP, signed inbound endpoints and pre-session routes are exempt; logout and the account switcher, which read the cookie themselves, keep their own check. |
+| `19b8b19` (Workers part) | Each realtime socket carries its session id; the hub drops and closes (1008) sockets whose session ended or whose account was disabled, before every delivery and on the heartbeat. Web Push and app push already joined on live sessions; tested now. The Node runtime's socket registry is not bound to sessions yet. |
+
 ### Not adopted yet, by priority
 
-1. **Account takeover with a stolen session** (GHSA-j9c2 §3, -p29w §3, -8xf8): recovery and forwarding address, forward rules to outside addresses and webhooks change without re-authentication; mutation origin is checked on 68 routes but not centrally in the session resolver (`7652ac2`, `61b3a07`). Needs the fork's own step-up flow; upstream builds it on passkeys (migration 0080).
-2. **Aliases** (GHSA-8q9w, `5b7f5d0`): any mailbox owner can create an alias on another domain of the domain owner and take over an address a colleague receives through "Use all domains". Relevant once there is more than one account.
-3. **JMAP** (GHSA-5whm, `a86cb4f`, `ccc8b46`; GHSA-2pwc, `26c461c`): folder ids of another mailbox in `Mailbox/set` and `Email/set`; `send_on_behalf` can move/delete; upload blob ids are not validated (R2 treats keys literally, so only B2/S3 would be affected).
-4. **Shared-mailbox privacy** (GHSA-j9c2 §4, `f6594ca` and follow-ups, migration `private_draft`): delegates can read colleagues' drafts; contacts listing shows the owner's whole book.
-5. **Realtime/push after logout** (GHSA-cjvr, `19b8b19`; a revoked session's open WebSocket and push subscription still outlive it), **dangerous attachment warning** (`9e156ee`), **orphaned raw MIME sweep** (`55d0f2f`), **SNS signature verification** (`12a2afb`, only if SES receiving is used), **public-URL checks for webhooks and SSRF IPv6 forms** (Node/Docker only; Workers egress refuses private addresses).
-6. **Performance**: daily `PRAGMA optimize` for planner statistics (`12f7e9d`, measure against the fork's `indexed by` hints first); D1 read replicas through `withSession` (`c78922f`); JMAP polling row cuts (`f26f53d`, `93c26ae`).
+1. **Aliases** (GHSA-8q9w, `5b7f5d0`): any mailbox owner can create an alias on another domain of the domain owner and take over an address a colleague receives through "Use all domains". Relevant once there is more than one account.
+2. **JMAP** (GHSA-5whm, `a86cb4f`, `ccc8b46`; GHSA-2pwc, `26c461c`): folder ids of another mailbox in `Mailbox/set` and `Email/set`; `send_on_behalf` can move/delete; upload blob ids are not validated (R2 treats keys literally, so only B2/S3 would be affected).
+3. **Shared-mailbox privacy** (GHSA-j9c2 §4, `f6594ca` and follow-ups, migration `private_draft`): delegates can read colleagues' drafts; contacts listing shows the owner's whole book.
+4. **Realtime on the Node runtime** (GHSA-cjvr, `19b8b19`, self-hosted only), **dangerous attachment warning** (`9e156ee`), **orphaned raw MIME sweep** (`55d0f2f`), **SNS signature verification** (`12a2afb`, only if SES receiving is used), **public-URL checks for webhooks and SSRF IPv6 forms** (Node/Docker only; Workers egress refuses private addresses).
+5. **Performance**: daily `PRAGMA optimize` for planner statistics (`12f7e9d`, measure against the fork's `indexed by` hints first); D1 read replicas through `withSession` (`c78922f`); JMAP polling row cuts (`f26f53d`, `93c26ae`).
 
 Not applicable: Node host-header reset links (GHSA-f3p5; on Workers the request host is the routed hostname, not a free client value; set `APP_URL` before any Node deployment), ICS ORGANIZER backtracking (the fork has no invite parser), self-hosted SMTP and relay items, the updater pinning (the fork blocks the updater).
 
 ### Checks
 
 `node --test tests/mime-address-cpu.test.mjs tests/mime-bounds.test.mjs tests/reply-content-bounds.test.mjs tests/html-scan-bounds.test.mjs tests/thread-participant-exact.test.mjs tests/thread-participant-like.test.mjs tests/inbound-hardening.test.mjs tests/inbound-failed-forward.test.mjs tests/paymug-logging.test.mjs tests/upstream-inbound-security.test.mjs tests/email-html.test.mjs` (upstream's tests, adapted where the fork differs, plus `upstream-inbound-security` against the real migrations).
+
+Session hardening: `node --test tests/session-hardening.test.mjs` (real migrations and route handlers: refusal without proof, password and TOTP, admin and API-key forwarding, forward rules, webhooks, origin refusal and the exempt header/API-key sessions, realtime cut-off, push after logout). `tests/message-filters.test.mjs` now confirms its forward rules with the password, and `tests/domain-routing-permissions.test.mjs` stands in for the resolver's origin check.
 
 ## Review 2026-10-28
 

@@ -3,7 +3,6 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { isPrimaryAdmin } from "@/lib/auth/admin";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { requireTeamAdmin } from "../../utils";
 import type { AccountRouteParams } from "../types";
 import { selectAccountById } from "../utils";
@@ -14,9 +13,6 @@ export async function POST(request: Request, { params }: AccountRouteParams) {
 	const actor = access.user!;
 	if (!isPrimaryAdmin(actor)) {
 		return NextResponse.json({ error: "Only the primary admin can transfer the role" }, { status: 403 });
-	}
-	if (!hasValidSessionMutationOrigin(request)) {
-		return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	}
 	const { id } = await params;
 	const db = getDb(access.env);

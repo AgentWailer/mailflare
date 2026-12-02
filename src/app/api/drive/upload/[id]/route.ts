@@ -8,7 +8,7 @@ import type { DriveItemParams } from "../../items/[id]/types";
 
 async function loadPending(request: Request, params: DriveItemParams["params"]) {
 	const { id } = await params;
-	const auth = await authorizeDrive(request, true);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return { error: auth.error } as const;
 	const item = await getDriveItem(auth.db, id);
 	const role = item ? await getDriveRole(auth.db, auth.user.id, item) : null;
