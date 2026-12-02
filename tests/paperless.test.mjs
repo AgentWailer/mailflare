@@ -114,7 +114,7 @@ test('prefilled disabled connection accepts the first token and stopped destinat
 });
 test('JMAP label changes commit the PDF outbox with read/status flags',async t=>{
  const f=await fixture(t);await f.save();f.add('mail');const inbox=app.encodeMailboxRef({kind:'role',mailboxId:'box',role:'inbox'}),paper=app.encodeMailboxRef({kind:'folder',mailboxId:'box',folderId:'paper'});
- const ctx={env:f.env,db:app.getDb(f.env),auth:{user:f.user,mailboxIds:['box']},accountId:'owner',origin:'https://mailflare.test',createdIds:{}};
+ const ctx={env:f.env,db:app.getDb(f.env),auth:{userId:f.user.id,user:f.user,mailboxIds:['box']},accountId:'owner',origin:'https://mailflare.test',createdIds:{}};
  const response=await app.emailSet(ctx,{update:{mail:{mailboxIds:{[inbox]:true,[paper]:true},keywords:{$seen:true}}}});assert.equal(response.updated.mail,null);assert.equal(f.jobs().length,1);assert.equal(f.DB.db.prepare("SELECT read FROM messages WHERE id='mail'").get().read,1);
 });
 test('upload errors identify document permissions, token rejection and Cloudflare challenges without storing response bodies',async t=>{

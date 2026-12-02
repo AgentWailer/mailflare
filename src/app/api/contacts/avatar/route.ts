@@ -13,6 +13,7 @@ import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { avatarKeyFor } from "@/app/api/profile/avatar/utils";
 import { getPersonalIdentityForAddress, syncPersonalIdentity } from "@/lib/profile/sync";
 import { contactAvatarKeyFor } from "./utils";
+import { isAddressSeenInMailbox } from "../utils";
 
 export async function GET(request: Request) {
 	const env = getEnv();
@@ -25,6 +26,7 @@ export async function GET(request: Request) {
 	const db = getDb(env);
 	const access = await getMailboxAccessLevel(db, user, mailboxId);
 	if (!access?.canRead) return new Response("Not found", { status: 404 });
+	if (!access.isOwner && !(await isAddressSeenInMailbox(db, access.mailbox.id, email, user.id))) return new Response("Not found", { status: 404 });
 	const account = await getPersonalIdentityForAddress(db, access.mailbox.userId, email);
 	const [contact] = await db
 		.select({ avatarKey: contacts.avatarKey })
@@ -58,6 +60,9 @@ export async function POST(request: Request) {
 	const db = getDb(env);
 	const access = await getMailboxAccessLevel(db, user, mailboxId);
 	if (!access?.canManage) return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
+	if (!access.isOwner && !(await isAddressSeenInMailbox(db, access.mailbox.id, email, user.id))) {
+		return NextResponse.json({ error: "Only the account owner can change this contact" }, { status: 403 });
+	}
 	const account = await getPersonalIdentityForAddress(db, access.mailbox.userId, email);
 	if (account) {
 		if (account.userId !== user.id) {
@@ -102,6 +107,9 @@ export async function DELETE(request: Request) {
 	const db = getDb(env);
 	const access = await getMailboxAccessLevel(db, user, mailboxId);
 	if (!access?.canManage) return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
+	if (!access.isOwner && !(await isAddressSeenInMailbox(db, access.mailbox.id, email, user.id))) {
+		return NextResponse.json({ error: "Only the account owner can change this contact" }, { status: 403 });
+	}
 	const account = await getPersonalIdentityForAddress(db, access.mailbox.userId, email);
 	if (account) {
 		if (account.userId !== user.id) {

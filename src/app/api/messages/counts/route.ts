@@ -7,6 +7,7 @@ import { messages } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
 import { scheduledMessageCondition } from "@/lib/email/scheduled";
+import { draftsVisibleTo } from "@/lib/email/draft-access";
 import { buildMessageCounts } from "./utils";
 import { labelCountsQuery } from "./label-counts";
 import { getMailboxAccessLevel, listAccessibleMailboxIds } from "@/lib/mailboxes/access";
@@ -40,6 +41,8 @@ export async function GET(request: Request) {
 		}
 	}
 
+	// Another user's drafts and templates are not counted, even in a shared mailbox.
+	conditions.push(draftsVisibleTo(user.id));
 	timing.mark("access");
 	const rowsQuery = db
 		.select({

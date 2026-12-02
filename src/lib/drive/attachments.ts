@@ -16,7 +16,7 @@ function senderName(from: string): string {
 }
 
 /**
- * Files attached to mail the user can read, received or sent. Inline images, drafts, trash and spam are left out. With `trashed`, lists the attachments in the Drive trash instead.
+ * Files attached to mail the user can read, received or sent. Inline images, drafts, templates, trash and spam are left out. With `trashed`, lists the attachments in the Drive trash instead.
  * Deleting needs more than read-only access to the mailbox. The attachment's own id is the item id; it is opened through `/api/drive/attachments/<id>/content`.
  */
 export async function listDriveAttachments(db: Db, user: Parameters<typeof listAccessibleMailboxes>[1], categories: DriveCategory[], trashed = false): Promise<DriveItemDto[]> {
@@ -31,7 +31,7 @@ export async function listDriveAttachments(db: Db, user: Parameters<typeof listA
 		.select({ attachment: messageAttachments, messageId: messages.id, subject: messages.subject, from: messages.fromAddr, direction: messages.direction, mailboxId: messages.mailboxId, date: messages.createdAt })
 		.from(messageAttachments)
 		.innerJoin(messages, eq(messageAttachments.messageId, messages.id))
-		.where(and(scope, eq(messageAttachments.disposition, "attachment"), trashed ? isNotNull(messageAttachments.trashedAt) : isNull(messageAttachments.trashedAt), notInArray(messages.status, ["draft", "trash", "spam"]), ...typeFilter))
+		.where(and(scope, eq(messageAttachments.disposition, "attachment"), trashed ? isNotNull(messageAttachments.trashedAt) : isNull(messageAttachments.trashedAt), notInArray(messages.status, ["draft", "template", "trash", "spam"]), ...typeFilter))
 		.orderBy(desc(messages.createdAt))
 		.limit(MAX_ATTACHMENTS);
 	const rows: Awaited<ReturnType<typeof fetchScope>> = [];

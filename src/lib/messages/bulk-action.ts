@@ -17,6 +17,7 @@ import {
 
 import { bulkActionConditions } from "./bulk-action-conditions";
 import type { SessionUser } from "@/lib/auth/types";
+import { isOthersDraft } from "@/lib/email/draft-access";
 
 export async function executeBulkMessageAction(env: CloudflareEnv, user: SessionUser, payload: BulkMessagePayload): Promise<NextResponse> {
 	const messageIds = payload.messageIds?.filter(Boolean) ?? [];
@@ -75,12 +76,12 @@ export async function executeBulkMessageAction(env: CloudflareEnv, user: Session
 		return NextResponse.json({ error: "No changes requested" }, { status: 400 });
 	}
 
-	const selectedMessages = await db.select({ id: messages.id, mailboxId: messages.mailboxId, status: messages.status, read: messages.read, rawR2Key: messages.rawR2Key }).from(messages).where(inArray(messages.id, messageIds));
+	const selectedMessages = await db.select({ id: messages.id, mailboxId: messages.mailboxId, status: messages.status, read: messages.read, rawR2Key: messages.rawR2Key, userId: messages.userId }).from(messages).where(inArray(messages.id, messageIds));
 	const allowedMessageIds: string[] = [];
 
 	const accessByMailbox = new Map<string, Awaited<ReturnType<typeof getMailboxAccessLevel>>>();
 	for (const message of selectedMessages) {
-		if (!message.mailboxId || (targetMailboxId && message.mailboxId !== targetMailboxId)) continue;
+		if (!message.mailboxId || (targetMailboxId && message.mailboxId !== targetMailboxId) || isOthersDraft(message, user.id)) continue;
 		if (!accessByMailbox.has(message.mailboxId)) accessByMailbox.set(message.mailboxId, await getMailboxAccessLevel(db, user, message.mailboxId));
 		const access = accessByMailbox.get(message.mailboxId);
 		const canUpdate = payload.action === "read" || payload.action === "unread" ? access?.canRead : access?.canManage;

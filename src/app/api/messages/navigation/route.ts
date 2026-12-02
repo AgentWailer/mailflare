@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { and, desc, eq, gt, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { scheduledMessageCondition } from "@/lib/email/scheduled";
+import { draftsVisibleTo } from "@/lib/email/draft-access";
 import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth/cookies";
@@ -48,7 +49,7 @@ export async function GET(request: Request) {
 
 	const query = params.get("q")?.trim();
 	if (query) {
-		conditions.push(...messageListFilterConditions(db, new URLSearchParams({ q: query }), getRequestTimeZone(request, user.timeZone)));
+		conditions.push(...messageListFilterConditions(db, new URLSearchParams({ q: query }), getRequestTimeZone(request, user.timeZone), user.id));
 	} else {
 		if (folder === "inbox" || folder === "promotions" || folder === "social" || folder === "invoices" || folder === "orders") {
 			conditions.push(eq(messages.direction, "inbound"));
@@ -75,6 +76,7 @@ export async function GET(request: Request) {
 			conditions.push(eq(messages.status, folder));
 		}
 		if (folderId) conditions.push(labelCondition(folderId));
+		conditions.push(draftsVisibleTo(user.id));
 	}
 	if (params.get("read") === "unread") conditions.push(eq(messages.read, false));
 	if (params.get("read") === "read") conditions.push(eq(messages.read, true));

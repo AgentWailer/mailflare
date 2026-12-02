@@ -5,6 +5,7 @@ import { getMessageListColumns } from "@/app/api/messages/utils";
 import { getContactDisplayNameMap } from "@/lib/contacts/service";
 import { getFirstEmailAddressEntry, normalizeEmailAddress } from "@/lib/email/address";
 import { cleanSnippetText, needsSnippetRepair } from "@/lib/email/snippet";
+import { draftsVisibleTo } from "@/lib/email/draft-access";
 import { getMessageLabels } from "@/lib/mail-sorting/labels";
 import { hasMailboxPermission, listAccessibleMailboxes } from "@/lib/mailboxes/access";
 import { getListAttachmentCounts } from "@/lib/messages/list-attachments";
@@ -24,11 +25,11 @@ function inMailboxes(ids: string[]) {
 	return sql`${messages.mailboxId} in (select value from json_each(${JSON.stringify(ids)}))`;
 }
 
-async function loadRows(db: AppDatabase, ids: string[], mailboxIds: string[]): Promise<ListRow[]> {
+async function loadRows(db: AppDatabase, ids: string[], mailboxIds: string[], viewerId: string): Promise<ListRow[]> {
 	const rows: ListRow[] = [];
 	for (let offset = 0; offset < ids.length; offset += ID_CHUNK) {
 		rows.push(...(await selectListRows(db)
-			.where(and(inArray(messages.id, ids.slice(offset, offset + ID_CHUNK)), inMailboxes(mailboxIds)))));
+			.where(and(inArray(messages.id, ids.slice(offset, offset + ID_CHUNK)), inMailboxes(mailboxIds), draftsVisibleTo(viewerId)))));
 	}
 	return rows;
 }
@@ -115,6 +116,7 @@ export async function syncForDevice(env: CloudflareEnv, user: SessionUser, optio
 		const rows: ListRow[] = mailboxIds.length === 0 ? [] : await selectListRows(db)
 			.where(and(
 				inMailboxes(mailboxIds),
+				draftsVisibleTo(user.id),
 				gte(messages.createdAt, windowStart),
 				first ? undefined : or(lt(messages.createdAt, before), and(eq(messages.createdAt, before), lt(messages.id, position.id))),
 			))
@@ -142,7 +144,7 @@ export async function syncForDevice(env: CloudflareEnv, user: SessionUser, optio
 		}
 		seq = change.seq;
 	}
-	const rows: ListRow[] = ids.size && mailboxIds.length ? await loadRows(db, [...ids], mailboxIds) : [];
+	const rows: ListRow[] = ids.size && mailboxIds.length ? await loadRows(db, [...ids], mailboxIds, user.id) : [];
 	const found = new Set(rows.map((row) => row.id));
 	rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1));
 	return {
