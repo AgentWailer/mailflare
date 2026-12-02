@@ -34,6 +34,7 @@ test('app policy permits PDF WebAssembly without permitting JavaScript eval', ()
  assert(!script.includes("'unsafe-eval'"));
  assert(script.includes("'wasm-unsafe-eval'"));
  assert.equal(headers.get('X-Content-Type-Options'), 'nosniff');
+ assert.equal(headers.get('Cross-Origin-Opener-Policy'), 'same-origin');
 });
 
 test('development pages load assets over HTTP on remote preview addresses', t => {

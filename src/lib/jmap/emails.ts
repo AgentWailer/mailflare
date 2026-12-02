@@ -9,7 +9,7 @@ import { joinEmailAddressList } from "@/lib/email/address";
 import { resolveThreadId } from "@/lib/email/threading";
 import { storeMessageAttachments } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
-import { DRAFT_FILTER_PARAMS, draftsVisibleTo } from "@/lib/email/draft-access";
+import { DRAFT_FILTER_PARAMS, draftsVisibleTo, isOthersDraft } from "@/lib/email/draft-access";
 import { LIMITS, KEYWORD_FLAGGED, KEYWORD_SEEN } from "./constants";
 import { JmapError, invalidArguments } from "./errors";
 import { decodeBlobId, decodeMailboxRef, roleToStatus } from "./ids";
@@ -119,11 +119,24 @@ async function scopedIdBatches(ctx: JmapContext, ids: string[]) {
  return batches;
 }
 
+/**
+ * The rows for `ids` that the key may read. Rows are fetched by primary key alone and the scope is applied
+ * to what comes back: with the mailbox scope in the WHERE clause, SQLite without statistics walks the
+ * `mailbox_id` index, which in a one-mailbox installation is the whole archive, to return a handful.
+ */
 export async function loadMessages(ctx: JmapContext, ids: string[]): Promise<MessageRow[]> {
  if (!ids.length) return [];
+ const accessible = await listAccessibleMailboxIdSet(ctx);
+ // The same rule as `scope()`: a key limited to mailboxes it no longer reaches sees nothing.
+ // Another user's draft is missing to this key as well (draft-access.ts), as in `scopedIdBatches`.
+	const inScope = (row: MessageRow) => !isOthersDraft(row, ctx.auth.userId)
+		&& (accessible.size ? !!row.mailboxId && accessible.has(row.mailboxId) : !ctx.auth.mailboxIds && row.userId === ctx.auth.userId);
+ // Callers key rows by id, so dedupe first: an id split over two batches would otherwise return its row twice.
+ const unique = [...new Set(ids)];
  const rows: MessageRow[] = [];
- for (const batch of await scopedIdBatches(ctx, ids)) {
-  rows.push(...await ctx.db.select().from(messages).where(and(batch.condition, inArray(messages.id, batch.ids))));
+ for (let offset = 0; offset < unique.length; offset += 100) {
+  const found = await ctx.db.select().from(messages).where(inArray(messages.id, unique.slice(offset, offset + 100)));
+  for (const row of found) if (inScope(row)) rows.push(row);
  }
  return rows;
 }

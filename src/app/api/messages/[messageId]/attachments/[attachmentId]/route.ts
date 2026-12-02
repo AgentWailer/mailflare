@@ -2,7 +2,8 @@ import { getInlineContentType, getMimeEssence } from "@/lib/http/content-type";
 import { resolveAttachmentContentType } from "@/lib/email/attachment-preview";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
-import { getAttachmentForUser } from "@/lib/email/attachments";
+import { assessStoredAttachment, getAttachmentForUser } from "@/lib/email/attachments";
+import { getExplicitSessionToken } from "@/lib/auth/session-header";
 import { isWalletPass, WALLET_PASS_CONTENT_TYPE } from "@/lib/email/wallet-pass";
 import type { AttachmentRouteParams } from "./types";
 import {
@@ -31,6 +32,20 @@ export async function GET(request: Request, { params }: AttachmentRouteParams) {
 		!downloadRequested &&
 		(nativeOpenRequested || (safeType !== null && (attachment.disposition === "inline" ||
 			(previewRequested && isPreviewableAttachmentType(safeType)))));
+	// Programs, macro documents and disguised names are handed to a browser only after the reader has shown why
+	// and the user has agreed, so a link in a message cannot start the download in one click. The installed app
+	// authenticates with its own header, which a link cannot supply, and opens files in a viewer of its own.
+	const riskRequested = url.searchParams.get("risk") === "1";
+	// Opening a Wallet pass hands the file to the system like a download, so it is held the same way.
+	const gated = (!inline || nativeOpenRequested) && !getExplicitSessionToken(request) && url.searchParams.get("acknowledge") !== "1";
+	if (riskRequested || gated) {
+		const risk = await assessStoredAttachment(env, attachment);
+		if (riskRequested || risk.level !== "ok") {
+			await object.body.cancel().catch(() => undefined);
+			if (riskRequested) return Response.json(risk, { headers: { "Cache-Control": "private, no-store" } });
+			return Response.json({ error: "This file is flagged. Review the warning before downloading it.", risk }, { status: 409, headers: { "Cache-Control": "private, no-store" } });
+		}
+	}
 	const headers = new Headers();
 	object.writeHttpMetadata(headers);
 	headers.set("Content-Type", wallet ? WALLET_PASS_CONTENT_TYPE : (safeType ?? getMimeEssence(contentType) ?? "application/octet-stream"));

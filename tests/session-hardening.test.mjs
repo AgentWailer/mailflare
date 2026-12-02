@@ -180,7 +180,8 @@ test("forward rules to outside addresses need the proof on create, re-enable and
 
 test("webhooks need the proof to be created, pointed elsewhere, given more events or switched back on", async (t) => {
 	const f = await fixture(t);
-	const hook = { url: "https://hooks.else.test/in", events: ["message.inbound"] };
+	// A public https host: webhook targets are checked against reserved names since the performance round.
+	const hook = { url: "https://hooks.example.net/in", events: ["message.inbound"] };
 	assert.equal((await answer(await app.createWebhook(f.browser("POST", "/api/webhooks", hook)))).body.code, "reauth_required");
 	const created = await answer(await app.createWebhook(f.browser("POST", "/api/webhooks", { ...hook, reauth: { password: PASSWORD } })));
 	assert.equal(created.status, 200);
@@ -188,7 +189,7 @@ test("webhooks need the proof to be created, pointed elsewhere, given more event
 	assert.equal((await patch({ enabled: false })).status, 200);
 	assert.equal((await patch({ description: "CRM" })).status, 200);
 	assert.equal((await answer(await patch({ enabled: true }))).body.code, "reauth_required");
-	assert.equal((await answer(await patch({ url: "https://thief.test/" }))).body.code, "reauth_required");
+	assert.equal((await answer(await patch({ url: "https://thief.example.org/" }))).body.code, "reauth_required");
 	assert.equal((await answer(await patch({ events: ["message.inbound", "message.outbound"] }))).body.code, "reauth_required");
 	assert.equal((await patch({ enabled: true, reauth: { password: PASSWORD } })).status, 200);
 });

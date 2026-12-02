@@ -53,7 +53,7 @@ test('opening a Wallet pass cannot bypass expired sessions, another mailbox owne
 test('ordinary PDFs and unsupported active files retain their original preview/download behavior',async t=>{
  const f=await fixture(t);f.DB.db.prepare("UPDATE message_attachments SET filename='receipt.pdf',content_type='application/pdf'").run();
  let response=await f.get('?preview=1');assert.equal(response.headers.get('Content-Type'),'application/pdf');assert.match(response.headers.get('Content-Disposition'),/^inline;/);await response.body.cancel();
- f.DB.db.prepare("UPDATE message_attachments SET filename='image.svg',content_type='image/svg+xml'").run();response=await f.get('?open=1');assert.equal(response.headers.get('Content-Type'),'image/svg+xml');assert.match(response.headers.get('Content-Disposition'),/^attachment;/);await response.body.cancel();
+ f.DB.db.prepare("UPDATE message_attachments SET filename='image.svg',content_type='image/svg+xml'").run();response=await f.get('?open=1');assert.equal(response.status,409,'a flagged file waits for the warning');response=await f.get('?open=1&acknowledge=1');assert.equal(response.headers.get('Content-Type'),'image/svg+xml');assert.match(response.headers.get('Content-Disposition'),/^attachment;/);await response.body.cancel();
 });
 
 test('Wallet cards open a native link directly and the fallback viewer offers Wallet without an unsafe-file warning',async()=>{
@@ -101,7 +101,9 @@ test('filename fallback never enables HTML, SVG, executables or double extension
  ]) {
   assert.equal(app.getAttachmentPreviewKind({filename,type}),'unsupported');
   f.DB.db.prepare('UPDATE message_attachments SET filename=?,content_type=?').run(filename,type);
-  const response=await f.get('?preview=1');assert.match(response.headers.get('Content-Disposition'),/^attachment;/);assert.match(response.headers.get('Content-Security-Policy'),/sandbox/);assert.equal(response.headers.get('X-Content-Type-Options'),'nosniff');await response.body.cancel();
+  // Flagged names are held until agreed; what is then served stays an inert download.
+  const held=await f.get('?preview=1');if(held.status===409)await held.body.cancel();
+  const response=held.status===409?await f.get('?preview=1&acknowledge=1'):held;assert.equal(response.status,200);assert.match(response.headers.get('Content-Disposition'),/^attachment;/);assert.match(response.headers.get('Content-Security-Policy'),/sandbox/);assert.equal(response.headers.get('X-Content-Type-Options'),'nosniff');await response.body.cancel();
  }
 });
 

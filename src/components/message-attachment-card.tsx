@@ -16,7 +16,8 @@ export function MessageAttachmentCard({
 	const visual = getAttachmentVisual(attachment);
 	const Icon = visual.icon;
 	const previewUrl = getAttachmentFileUrl(messageId, attachment.id, "preview");
-	const wallet = getAttachmentPreviewKind(attachment) === "wallet";
+	// A flagged file declared as a pass goes through the viewer and its warning like any other.
+	const wallet = getAttachmentPreviewKind(attachment) === "wallet" && !attachment.risk;
 	const className = "group flex w-full items-center gap-3 rounded-lg border border-neutral-200 p-2.5 text-left transition-colors hover:border-blue-200 hover:bg-blue-50/40";
 
 	const content = <>
@@ -55,6 +56,7 @@ export function MessageAttachmentCard({
 				</span>
 				<span className="mt-0.5 block truncate text-xs text-neutral-500">
 					{t(visual.labelKey)} · {formatAttachmentSize(attachment.size)}
+					{attachment.risk && <> · <span data-attachment-risk={attachment.risk.level} className={attachment.risk.level === "blocked" ? "font-medium text-red-700" : "font-medium text-amber-800"}>{t("attachment.risk.flagged")}</span></>}
 				</span>
 			</span>
 			{wallet ? <ArrowUpRight className="h-4 w-4 shrink-0 text-neutral-400" /> : <ArrowDownToLine className="h-4 w-4 shrink-0 text-neutral-400 transition-colors group-hover:text-blue-600" />}

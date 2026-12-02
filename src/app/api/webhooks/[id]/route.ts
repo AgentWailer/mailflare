@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { webhooks } from "@/db/schema";
 import { parseWebhookEvents } from "@/lib/email/webhooks";
 import { webhookUpdateSchema } from "@/lib/validators";
+import { readJsonBody } from "@/lib/http/request";
+import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import type { WebhookRouteParams } from "./types";
 import { newId } from "@/lib/ids";
 import { authorizeSecurityChange } from "@/lib/auth/step-up";
@@ -32,7 +34,12 @@ export async function PATCH(request: Request, { params }: WebhookRouteParams) {
 	const loaded = await loadOwnedWebhook(request, id);
 	if (loaded.error) return loaded.error;
 
-	const body: unknown = await request.json().catch(() => null);
+	let body: unknown;
+	try {
+		body = await readJsonBody(request, 16 * 1024);
+	} catch (error) {
+		return NextResponse.json({ error: "Invalid webhook request" }, { status: error instanceof RequestBodyTooLargeError ? 413 : 400 });
+	}
 	const parsed = webhookUpdateSchema.safeParse(body);
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });

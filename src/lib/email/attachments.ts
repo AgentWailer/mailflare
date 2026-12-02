@@ -3,6 +3,8 @@ import { getDb } from "@/db";
 import { messageAttachments, messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { truncateUtf8 } from "@/lib/email/inbound-limits";
+import { assessAttachmentRisk, inspectZipDirectory, locateZipDirectory, MAX_ZIP_DIRECTORY_BYTES, mayBeZip, mergeRisks } from "@/lib/email/attachment-risk";
+import type { AttachmentRisk } from "@/lib/email/attachment-risk-types";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { isOthersDraft } from "@/lib/email/draft-access";
 import type { SessionUser } from "@/lib/auth/types";
@@ -248,15 +250,47 @@ export async function listMessageAttachments(
 		.from(messageAttachments)
 		.where(and(eq(messageAttachments.messageId, messageId), isNull(messageAttachments.trashedAt)));
 
-	return rows.map((attachment) => ({
-		id: attachment.id,
-		messageId: attachment.messageId,
-		filename: attachment.filename,
-		type: attachment.contentType,
-		size: attachment.size,
-		disposition: attachment.disposition as "attachment" | "inline",
-		contentId: attachment.contentId,
-	}));
+	return rows.map((attachment) => {
+		// Judged from the name and type only; a ZIP's contents are read when it is opened or downloaded.
+		const risk = assessAttachmentRisk({ filename: attachment.filename, type: attachment.contentType });
+		return {
+			id: attachment.id,
+			messageId: attachment.messageId,
+			filename: attachment.filename,
+			type: attachment.contentType,
+			size: attachment.size,
+			disposition: attachment.disposition as "attachment" | "inline",
+			contentId: attachment.contentId,
+			...(risk.level === "ok" ? {} : { risk }),
+		};
+	});
+}
+
+/** The longest end-of-central-directory record: 22 bytes plus a comment of up to 65,535. */
+const ZIP_TAIL_BYTES = 65_557;
+
+/**
+ * Name-based risk plus, for a ZIP, the names inside it, read with two bounded range requests and never
+ * extracted. Used before a download and when the reader opens an archive.
+ */
+export async function assessStoredAttachment(env: Pick<CloudflareEnv, "BUCKET">, attachment: { filename: string; contentType: string; size: number; r2Key: string }): Promise<AttachmentRisk> {
+	const byName = assessAttachmentRisk({ filename: attachment.filename, type: attachment.contentType });
+	if (!mayBeZip({ filename: attachment.filename, type: attachment.contentType }) || attachment.size < 22) return byName;
+	try {
+		const tailObject = await env.BUCKET.get(attachment.r2Key, { range: { suffix: Math.min(attachment.size, ZIP_TAIL_BYTES) } });
+		if (!tailObject) return byName;
+		const end = locateZipDirectory(new Uint8Array(await tailObject.arrayBuffer()));
+		// Not a ZIP after all: the name already says what there is to say.
+		if (!end) return byName;
+		let directory: Uint8Array | null = null;
+		if (end.size > 0 && end.size <= MAX_ZIP_DIRECTORY_BYTES && end.offset + end.size <= attachment.size) {
+			const object = await env.BUCKET.get(attachment.r2Key, { range: { offset: end.offset, length: end.size } });
+			if (object) directory = new Uint8Array(await object.arrayBuffer());
+		}
+		return mergeRisks(byName, inspectZipDirectory(end, directory));
+	} catch {
+		return mergeRisks(byName, { level: "warning", reasons: [{ code: "archive-unchecked" }] });
+	}
 }
 
 export async function getAttachmentForUser(

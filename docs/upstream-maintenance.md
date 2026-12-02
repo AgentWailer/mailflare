@@ -1,5 +1,33 @@
 # Reviewed upstream maintenance
 
+## Review 2026-12-02, second round — performance and remaining hardening
+
+Items 6 and 7 of the first round below, except the API-key changes (adopted in the authentication round below, migration 0088) and realtime/push after logout (still open). No migration, no new binding.
+
+### Adopted
+
+| Original commit(s) | Behaviour in this fork |
+|---|---|
+| `12f7e9d` | The 02:00 cron (and the Node scheduler) runs `PRAGMA optimize=0x10002`. The live D1 database had never been analysed (no `sqlite_stat1`, 73,759 messages, almost all in one mailbox), so every index starting with `mailbox_id` looked equally selective. Measured on a 73,700-message fixture shaped like the live data (105k labels, 18k attachments), over the 276 statements the real list, count, reader, sync and inbound paths send: none slower, 36–51 clearly faster, 1052 ms → 639 ms in total (711 ms with `sqlite_stat1` alone, in case D1 lacks STAT4). Examples: the inbound "Message-ID already names a thread" check, run per message, walked the mailbox (2.3 ms → 0.01 ms); archive conversation labels 104 ms → 0.08 ms; label view 147 ms → 0.05 ms; app sync page 4.4 ms → 0.02 ms. The only plan that gains a table scan is the unthreaded starred list, which before walked an index on `mailbox_id` alone, i.e. the same rows (6.3 → 4.4 ms). `tests/planner-statistics.test.mjs` pins that no hot plan gains a scan and every `indexed by` hint keeps its index. Rollback: remove the job; statistics stay until the next `ANALYZE` replaces them. |
+| `55d0f2f` | Orphaned raw MIME under `inbound/` is swept daily at 14:00 UTC (five-minute cron), never while a backup is queued or running (a rescue backup lists every live object and fails when one vanishes) and never younger than 15 days (longer than Cloudflare Queues keep any message, dead-letter queue included). Keys carry their arrival time, so a run continues after the last key it examined (cursor object `maintenance/raw-sweep-cursor`), lists at most 10 pages of 1000 and looks keys up in batches of 90 through `messages_raw_r2_key_idx`; after the backlog that is one list operation a day. A run that finds more than 50 unreferenced objects making up over 10 % of what it examined deletes nothing and warns. B2/S3 and the file bucket gained `list()`. |
+| `9e156ee` | Risky attachments (programs and scripts, macro Office files, disguised double extensions, hidden characters; HTML/SVG/disk images/OneNote and archives as warnings; a ZIP's central directory read with two bounded range requests) are flagged in the reader card, the viewer loads the warning lazily with localized reasons (en, de) and keeps Download disabled until agreed. The server answers 409 to a browser download without `acknowledge=1`, also for Wallet opens and for email attachments in Drive (which asks in a confirmation dialog). The installed app authenticates with its own header, which a link cannot supply, and is not held; it shows no warning yet. |
+| `28ba951`, `cc78f14`, `12a2afb`, `7b6530a` | Public inbound routes cap bodies while they stream: relay 25 MiB (unsigned requests refused before reading), Resend event 256 KiB before the Svix check and the downloaded raw message 25 MiB, SNS envelope 1 MiB. `/api/inbound/ses` verifies the SNS signature (Amazon certificate from `sns.*.amazonaws.com`, 24 h freshness, SHA-1/SHA-256, bounded certificate cache). Replays need no marker store: the S3 object is deleted once stored, so a repeated notification is answered "already processed". Resend mail gets a bounded header map from the message (200 entries, 2000 characters); authentication results, ARC and trace headers are dropped from it and from SES's header list, because in provider mail they are the sender's claim. The fork has no provider-event routes. |
+| `79517c0`, `0f40e2e`, `763a186` | Webhook URLs must be https, without credentials, a host name rather than an IP literal, and not a wildcard-DNS service (nip.io, sslip.io, localtest.me …) or private suffix; checked when saved and again before each delivery. The self-hosted runtime also resolves the host over DoH and requires every address to be public, judged by bytes (hex IPv6 forms such as `::ffff:7f00:1`). Known limit there: the check and the connection resolve separately (DNS rebinding); the target is set by the signed-in owner, and Workers' egress refuses private addresses regardless. The fork has no remote-image proxy, unsubscribe POST or RDAP/URLhaus lookup (`a45ea0a` not applicable). |
+| `b8ac37d` | `Cross-Origin-Opener-Policy: same-origin`. The production CSP already had no `unsafe-eval` (only `wasm-unsafe-eval` for the PDF decoder). |
+| `f26f53d`, `ba6414d`, `6bced1c` | JMAP Mailbox/get keeps its two grouped count scans in memory per isolate, keyed by the JMAP revision plus the `mail_changes` sequence (labels move only the latter), one hour at most; raw rows are cached and folded per request, so snoozes still end on time. Email/get reads by primary key and applies the scope afterwards; revision chunks run concurrently. D1 Insights show no JMAP statement among the 60 most expensive of the last 7 days, so this guards a future client. Not adopted: the database-backed cache (`93c26ae`, migration), cached Email/query pages (inbox filters depend on the clock), the auto-update part (no auto-update in this fork). |
+
+### Evaluated, not adopted: D1 read replicas (`c78922f`)
+
+Read replication is disabled on the live database (`wrangler d1 info`: `read_replication.mode = disabled`) and the primary runs in EEUR, close to its one user, so a replica would save little latency. Replicas also do not reduce rows read, which is what D1 bills and what dominates here. Correctness would need more than upstream's cookie: inbound mail is written by the queue consumer, so a realtime "new mail" refresh carrying the browser's bookmark can read a replica that does not have it yet; the iOS app sends no cookies and would need the bookmark in a header of its own; Access and the early-request bootstrap would work with the cookie. Revisit if the database moves away from the user or a second region matters.
+
+### Found while measuring
+
+D1 Insights (2026-12-02, SQL text and counts only): 302 M rows read in 24 h for 34.5 k read queries. One statement, the label counts of `/api/messages/counts` (`label-counts.ts`, `indexed by messages_counts_cover_idx` followed by `message_labels` and `folders`), reads about 526 k rows per call and accounts for 255 M of them (84 %); planner statistics do not change it because its join order is forced. Next step: answer it from `message_labels` grouped by folder, or keep it per isolate keyed by the `mail_changes` sequence like the JMAP counts; both need no migration.
+
+### Checks
+
+`node --test tests/planner-statistics.test.mjs tests/raw-sweeper.test.mjs tests/b2-bucket.test.mjs tests/attachment-risk.test.mjs tests/request-body-cap.test.mjs tests/sns-signature.test.mjs tests/ssrf-ipv6-forms.test.mjs tests/app-security-regressions.test.mjs tests/jmap-row-reads.test.mjs tests/jmap-batch-limit.test.mjs` (upstream's tests adapted to the fork, against the real migrations where a database is involved).
+
 ## Review 2026-12-02 — security and inbound hardening
 
 Original reviewed from `f9839770` through `4bfd81436d2c5ef647ab6160c5ce85db63239376` (2026-11-30): 268 non-merge commits, about 60 of them security fixes, and the published advisories GHSA-f3p5, -j9c2, -8q9w, -2pwc, -866v, -5whm and -p29w plus the not yet published GHSA-xmp2, -rg7w, -wq38, -xm6f, -cjvr, -8xf8, -5xx6, -fpmw and -p42f.
@@ -56,9 +84,9 @@ A stolen session alone (cookie or app token) no longer takes the account over or
 
 ### Not adopted yet, by priority
 
-1. **Shared-mailbox draft flag** (`private_draft`, migration): drafts moved to Trash/Archive by their author become visible to the mailbox's readers again (see "Access control" below). Single-user installations are not affected.
-2. **Realtime on the Node runtime** (GHSA-cjvr, `19b8b19`, self-hosted only), **dangerous attachment warning** (`9e156ee`), **orphaned raw MIME sweep** (`55d0f2f`), **SNS signature verification** (`12a2afb`, only if SES receiving is used), **public-URL checks for webhooks and SSRF IPv6 forms** (Node/Docker only; Workers egress refuses private addresses).
-3. **Performance**: daily `PRAGMA optimize` for planner statistics (`12f7e9d`, measure against the fork's `indexed by` hints first); D1 read replicas through `withSession` (`c78922f`); JMAP polling row cuts (`f26f53d`, `93c26ae`).
+1. **Shared-mailbox draft flag** (`private_draft`, migration): drafts moved to Trash/Archive by their author become visible to the mailbox's readers again (see "Access control"). Single-user installations are not affected.
+2. **Realtime on the Node runtime** (GHSA-cjvr, `19b8b19`, self-hosted only).
+3. **Label counts** in `/api/messages/counts` read most of the database's rows (see the performance round); a migration-free rewrite is the next step.
 
 Not applicable: Node host-header reset links (GHSA-f3p5; on Workers the request host is the routed hostname, not a free client value; set `APP_URL` before any Node deployment), ICS ORGANIZER backtracking (the fork has no invite parser), self-hosted SMTP and relay items, the updater pinning (the fork blocks the updater).
 

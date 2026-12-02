@@ -19,6 +19,7 @@ import type {
 	SystemRole,
 } from "./types";
 import { listFoldersByMailbox, listJmapMailboxes } from "./access";
+import { cachedForState } from "./state-cache";
 
 const ROLE_NAMES: Record<SystemRole, string> = {
 	inbox: "Inbox",
@@ -49,27 +50,9 @@ async function loadCounts(
 ): Promise<Map<string, Counts>> {
 	const result = new Map<string, Counts>();
 	if (mailboxIds.length === 0) return result;
-	const rows = await ctx.db
-		.select({
-			mailboxId: messages.mailboxId,
-			direction: messages.direction,
-			status: messages.status,
-			folderId: messages.folderId,
-			category: messages.category,
-			snoozedUntil: messages.snoozedUntil,
-			total: count(),
-			unread: sql<number>`sum(case when ${messages.read} = 0 and ${messages.direction} = 'inbound' then 1 else 0 end)`,
-		})
-		.from(messages)
-		.where(and(inArray(messages.mailboxId, mailboxIds), draftsVisibleTo(ctx.auth.userId)))
-		.groupBy(
-			messages.mailboxId,
-			messages.direction,
-			messages.status,
-			messages.folderId,
-			messages.category,
-			messages.snoozedUntil,
-		);
+	// Both scans read every message of the mailboxes, and clients ask on every poll. The rows are kept while
+	// nothing is written (state-cache.ts); folding them stays per request because snoozes end with time.
+	const { rows, labelCounts } = await cachedForState(ctx, `mailbox-counts\n${[...mailboxIds].sort().join(",")}`, () => scanCounts(ctx, mailboxIds));
 
 	const add = (key: string, row: { total: number; unread: number }) => {
 		const current = result.get(key) ?? { total: 0, unread: 0 };
@@ -105,7 +88,44 @@ async function loadCounts(
 				row,
 			);
 	}
-	const labelCounts = await ctx.db
+	for (const row of labelCounts)
+		if (row.mailboxId)
+			add(
+				encodeMailboxRef({
+					kind: "folder",
+					mailboxId: row.mailboxId,
+					folderId: row.folderId,
+				}),
+				row,
+			);
+	return result;
+}
+
+/** The two grouped scans behind the counts, as raw rows. */
+async function scanCounts(ctx: JmapContext, mailboxIds: string[]) {
+	const [rows, labelCounts] = await Promise.all([ctx.db
+		.select({
+			mailboxId: messages.mailboxId,
+			direction: messages.direction,
+			status: messages.status,
+			folderId: messages.folderId,
+			category: messages.category,
+			snoozedUntil: messages.snoozedUntil,
+			total: count(),
+			unread: sql<number>`sum(case when ${messages.read} = 0 and ${messages.direction} = 'inbound' then 1 else 0 end)`,
+		})
+		.from(messages)
+		// Other users' drafts stay out of the counts too (draft-access.ts); the cache key carries the user.
+		.where(and(inArray(messages.mailboxId, mailboxIds), draftsVisibleTo(ctx.auth.userId)))
+		.groupBy(
+			messages.mailboxId,
+			messages.direction,
+			messages.status,
+			messages.folderId,
+			messages.category,
+			messages.snoozedUntil,
+		),
+	ctx.db
 		.select({
 			mailboxId: messages.mailboxId,
 			folderId: messageLabels.folderId,
@@ -130,18 +150,9 @@ async function loadCounts(
 				]),
 			),
 		)
-		.groupBy(messages.mailboxId, messageLabels.folderId);
-	for (const row of labelCounts)
-		if (row.mailboxId)
-			add(
-				encodeMailboxRef({
-					kind: "folder",
-					mailboxId: row.mailboxId,
-					folderId: row.folderId,
-				}),
-				row,
-			);
-	return result;
+		.groupBy(messages.mailboxId, messageLabels.folderId),
+	]);
+	return { rows, labelCounts };
 }
 
 function statusRole(status: string): SystemRole | null {
