@@ -27,6 +27,8 @@ import type { ApiKey } from "./types";
 import { ADMIN_KEY_PERMISSIONS, parseApiKeyScopes } from "./utils";
 import { confirmDialog } from "@/components/confirm-dialog";
 import { questionParts } from "@/components/confirm-dialog-utils";
+import { IdentityConfirmFields } from "@/components/settings/identity-confirm-fields";
+import { EMPTY_IDENTITY_CONFIRMATION, isIdentityConfirmationComplete } from "@/components/settings/identity-confirm-fields-utils";
 
 export default function ApiKeysPage() {
 	const { t } = useLanguage();
@@ -38,6 +40,7 @@ export default function ApiKeysPage() {
 	const [newKey, setNewKey] = useState<string | null>(null);
 	const [copied, setCopied] = useState(false);
 	const [createOpen, setCreateOpen] = useState(false);
+	const [confirmation, setConfirmation] = useState(EMPTY_IDENTITY_CONFIRMATION);
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["admin-api-keys"],
@@ -53,7 +56,7 @@ export default function ApiKeysPage() {
 			const res = await authFetch("/api/admin/api-keys", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ name: name.trim(), scopes, mcpAllowed }),
+				body: JSON.stringify({ name: name.trim(), scopes, mcpAllowed, ...confirmation }),
 			});
 			const json = (await res.json()) as { key?: string; error?: string };
 			if (!res.ok || !json.key) throw new Error(typeof json.error === "string" ? json.error : t("apiKeys.createFailed"));
@@ -61,6 +64,7 @@ export default function ApiKeysPage() {
 			setCreatedMcpAllowed(mcpAllowed);
 			setCopied(false);
 			setName("");
+			setConfirmation(EMPTY_IDENTITY_CONFIRMATION);
 		},
 		onSuccess: () => {
 			setScopes(["domains"]);
@@ -79,7 +83,7 @@ export default function ApiKeysPage() {
 		<div className="space-y-6">
 			<div className="flex items-center justify-between gap-4">
 				<h1 className="text-2xl md:text-3xl font-medium">{t("admin.section.apiKeysTitle")}</h1>
-				<Dialog open={createOpen} onOpenChange={(open) => { if (create.isPending) return; setCreateOpen(open); if (!open) { setNewKey(null); setCopied(false); } }}>
+				<Dialog open={createOpen} onOpenChange={(open) => { if (create.isPending) return; setCreateOpen(open); if (!open) { setNewKey(null); setCopied(false); setConfirmation(EMPTY_IDENTITY_CONFIRMATION); } }}>
 					<DialogTrigger asChild>
 						<Button className={mobilePrimaryActionClass}>
 							<Plus className="h-4 w-4" />
@@ -118,12 +122,13 @@ export default function ApiKeysPage() {
 								))}
 							</div>
 						</fieldset>
+						<IdentityConfirmFields idPrefix="admin-key-confirm" value={confirmation} onChange={setConfirmation} />
 						{create.isError && (
 							<p className="text-sm text-red-600">{(create.error as Error).message}</p>
 						)}
 						<Button
 							onClick={() => create.mutate()}
-							disabled={!name.trim() || scopes.length === 0 || create.isPending}
+							disabled={!name.trim() || scopes.length === 0 || !isIdentityConfirmationComplete(confirmation) || create.isPending}
 						>
 							{create.isPending ? t("accounts.creating") : t("adminKeys.createKey")}
 						</Button>

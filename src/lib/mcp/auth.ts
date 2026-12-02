@@ -1,7 +1,8 @@
 import { and, eq, lt, or, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
 import { apiKeys, mcpKeyMailboxes, mcpOauthGrants, users } from "@/db/schema";
-import { parseScopes, verifyApiKey } from "@/lib/api-keys";
+import { parseScopes } from "@/lib/api-keys";
+import { findApiKeyForSecret } from "@/lib/api/find-api-key";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { ADMIN_API_KEY_SCOPES } from "@/lib/api/scopes";
 import type { McpPrincipal } from "./types";
@@ -34,8 +35,8 @@ export async function getMcpAuthentication(env:CloudflareEnv,request:Request):Pr
  const db=getDb(env);
  if(token.startsWith("ep_")){
   if(token.length>256)return {principal:null};
-  const candidates=await db.select().from(apiKeys).where(and(eq(apiKeys.prefix,token.slice(0,12)),eq(apiKeys.kind,"mcp")));
-  for(const candidate of candidates)if(verifyApiKey(token,candidate.keyHash))return {principal:await principalForKey(env,candidate)};
+  const candidate=await findApiKeyForSecret(db,token,{kind:"mcp"});
+  if(candidate)return {principal:await principalForKey(env,candidate)};
   // A wrong/revoked key never falls back to a more permissive OAuth identity.
   return {principal:null};
  }

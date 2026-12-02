@@ -3,7 +3,8 @@ import { getDb } from "@/db";
 import { passwordResetTokens, users } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { hashPassword } from "@/lib/auth/password";
-import { deleteUserSessions, hashSessionToken } from "@/lib/auth/session";
+import { hashSessionToken } from "@/lib/auth/session";
+import { revokeUserCredentials } from "@/lib/auth/credentials";
 import { getBranding } from "@/lib/branding/service";
 import { sendSystemEmail } from "@/lib/email/system-mail";
 import { createAuditLog } from "@/lib/mailboxes/audit";
@@ -47,7 +48,7 @@ export async function requestPasswordReset(env: CloudflareEnv, email: string, or
 	if (!sent) console.warn("Password reset requested but no domain can send mail; link not delivered");
 }
 
-/** Redeem a link: sets the password, burns the token, and signs the user out everywhere. */
+/** Redeem a link: sets the password, burns the token, signs the user out everywhere and revokes their API keys. */
 export async function completePasswordReset(
 	env: CloudflareEnv,
 	token: string,
@@ -70,7 +71,7 @@ export async function completePasswordReset(
 
 	await db.update(users).set({ passwordHash: hashPassword(newPassword) }).where(eq(users.id, row.userId));
 	await db.update(passwordResetTokens).set({ usedAt: new Date() }).where(eq(passwordResetTokens.id, row.id));
-	await deleteUserSessions(env, row.userId);
+	await revokeUserCredentials(env, row.userId);
 	await createAuditLog(env, {
 		actorUserId: row.userId,
 		targetUserId: row.userId,

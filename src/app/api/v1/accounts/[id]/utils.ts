@@ -8,7 +8,7 @@ import { isPrimaryAdmin } from "@/lib/auth/admin";
 import { updateManagedAccountSchema } from "@/lib/validators";
 import { getLicenseEntitlements } from "@/lib/licenses/service";
 import { selectAccountById, updateAccountCredentials } from "@/app/api/accounts/[id]/utils";
-import { deleteUserSessions } from "@/lib/auth/session";
+import { revokeUserCredentials } from "@/lib/auth/credentials";
 import type { AdminAccountRouteParams } from "./types";
 
 export async function GET(request: Request, { params }: AdminAccountRouteParams) {
@@ -43,7 +43,8 @@ export async function PATCH(request: Request, { params }: AdminAccountRouteParam
 	const canForwardEmail = (await getLicenseEntitlements(env)).canForwardEmail;
 	if (!canForwardEmail && parsed.data.forwardingEmail && parsed.data.forwardingEmail !== account.forwardingEmail) return NextResponse.json({ error: "A Pro or Team license is required for email forwarding" }, { status: 403 });
 	await updateAccountCredentials(db, id, { name: parsed.data.name, password: parsed.data.password ?? null });
-	if (parsed.data.password) await deleteUserSessions(env, id);
+	// A password set by an admin is a reset: sessions and API keys made with the old one end.
+	if (parsed.data.password) await revokeUserCredentials(env, id);
 	await db.update(users).set({
 		role: account.isPrimaryAdmin ? "admin" : parsed.data.role,
 		disabled: account.isPrimaryAdmin ? false : parsed.data.disabled,
