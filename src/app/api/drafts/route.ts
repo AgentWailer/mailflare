@@ -9,6 +9,7 @@ import { buildSnippet } from "@/lib/email/parse";
 import { readJsonBody } from "@/lib/http/request";
 import { copyMessageAttachments } from "@/lib/email/attachments";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { isOthersDraft } from "@/lib/email/draft-access";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import type { DraftPayload } from "./types";
 import { getDraftSender } from "./utils";
@@ -55,11 +56,12 @@ export async function POST(request: Request) {
 	let forwardSourceId: string | null = null;
 	if (input.forwardOfMessageId) {
 		const [source] = await db
-			.select({ id: messages.id, mailboxId: messages.mailboxId })
+			.select({ id: messages.id, mailboxId: messages.mailboxId, status: messages.status, userId: messages.userId })
 			.from(messages)
 			.where(eq(messages.id, input.forwardOfMessageId))
 			.limit(1);
-		const sourceAccess = source?.mailboxId ? await getMailboxAccessLevel(db, user, source.mailboxId) : null;
+		// Another user's draft is missing, so its files cannot be copied onto a forward.
+		const sourceAccess = source?.mailboxId && !isOthersDraft(source, user.id) ? await getMailboxAccessLevel(db, user, source.mailboxId) : null;
 		if (!source || !sourceAccess?.canRead) {
 			return NextResponse.json({ error: "Message not found" }, { status: 404 });
 		}

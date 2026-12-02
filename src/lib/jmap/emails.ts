@@ -9,6 +9,7 @@ import { joinEmailAddressList } from "@/lib/email/address";
 import { resolveThreadId } from "@/lib/email/threading";
 import { storeMessageAttachments } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
+import { DRAFT_FILTER_PARAMS, draftsVisibleTo } from "@/lib/email/draft-access";
 import { LIMITS, KEYWORD_FLAGGED, KEYWORD_SEEN } from "./constants";
 import { JmapError, invalidArguments } from "./errors";
 import { decodeBlobId, decodeMailboxRef, roleToStatus } from "./ids";
@@ -93,25 +94,28 @@ async function insertDraft(ctx: JmapContext, row: DraftRow): Promise<string> {
 
 async function scope(ctx: JmapContext) {
 	const ids = Array.from(await listAccessibleMailboxIdSet(ctx));
-	return {
-		ids,
-		condition: ids.length
-			? inArray(messages.mailboxId, ids)
-			: ctx.auth.mailboxIds
-				? sql`1 = 0`
-				: eq(messages.userId, ctx.auth.userId),
-	};
+	const mailboxScope = ids.length
+		? inArray(messages.mailboxId, ids)
+		: ctx.auth.mailboxIds
+			? sql`1 = 0`
+			: eq(messages.userId, ctx.auth.userId);
+	// Other users' drafts and templates in a shared mailbox are private, as over REST.
+	return { ids, condition: and(mailboxScope, draftsVisibleTo(ctx.auth.userId))! };
 }
 
-/** Split scope and requested ids independently so even 100+ mailbox grants stay within D1's 100 parameters. */
+/**
+ * Split scope and requested ids independently so even 100+ mailbox grants stay within D1's 100 parameters:
+ * 50 mailbox ids, the draft filter and 49 message ids.
+ */
 async function scopedIdBatches(ctx: JmapContext, ids: string[]) {
  const accessible = [...await listAccessibleMailboxIdSet(ctx)];
  const scopes: SQL[] = [];
  for (let i = 0; i < accessible.length; i += 50) scopes.push(inArray(messages.mailboxId, accessible.slice(i, i + 50)));
  if (!scopes.length) scopes.push(ctx.auth.mailboxIds ? sql`1 = 0` : eq(messages.userId, ctx.auth.userId));
+ const idBatch = 50 - DRAFT_FILTER_PARAMS;
  const unique = [...new Set(ids)];
  const batches: { condition: SQL; ids: string[] }[] = [];
- for (const condition of scopes) for (let i = 0; i < unique.length; i += 50) batches.push({ condition, ids: unique.slice(i, i + 50) });
+ for (const condition of scopes) for (let i = 0; i < unique.length; i += idBatch) batches.push({ condition: and(condition, draftsVisibleTo(ctx.auth.userId))!, ids: unique.slice(i, i + idBatch) });
  return batches;
 }
 
@@ -305,9 +309,11 @@ function targetFromMailboxIds(
 	const archivedTransaction = destinations.length === 2 && destinations.some(ref => ref?.kind === "role" && ref.role === "archive") && destinations.some(ref => ref?.kind === "category" && (ref.category === "invoices" || ref.category === "orders"));
 	const categorizedInbox = destinations.length === 2 && destinations.some(ref => ref?.kind === "role" && ref.role === "inbox") && destinations.some(ref => ref?.kind === "category" && ["invoices", "orders", "social"].includes(ref.category));
 	if (destinations.length > 1 && !archivedTransaction && !categorizedInbox) return invalid;
-	const labels = refs.flatMap((ref) =>
+	const labels = [...new Set(refs.flatMap((ref) =>
 		ref?.kind === "folder" ? [ref.folderId] : [],
-	);
+	))];
+	// Each label is checked against this message's mailbox in one statement; stay inside D1's 100 parameters.
+	if (labels.length > 50) return invalid;
 	const destination = archivedTransaction || categorizedInbox ? destinations.find(ref => ref?.kind === "category") : destinations[0];
 	if (destination?.kind === "category")
 		return {
@@ -472,9 +478,17 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 	if (args.ifInState && args.ifInState !== oldState)
 		return { type: "stateMismatch" };
 	const accessible = await listAccessibleMailboxIdSet(ctx);
+	const mailboxRows = await listJmapMailboxes(ctx);
 	const writable = new Set(
-		(await listJmapMailboxes(ctx))
+		mailboxRows
 			.filter((row) => row.permission !== "read_only")
+			.map((row) => row.id),
+	);
+	// Moving or deleting mail needs full_access, as in the REST routes (canManage);
+	// send_on_behalf keeps flags and its own drafts.
+	const manageable = new Set(
+		mailboxRows
+			.filter((row) => row.permission === "full_access")
 			.map((row) => row.id),
 	);
 	const created: Record<string, unknown> = {};
@@ -521,16 +535,23 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 			notUpdated[id] = { type: "forbidden" };
 			continue;
 		}
-		const move = targetFromMailboxIds(
-			row,
-			patch,
-			accessible,
-			updateLabels
-				.filter((label) => label.messageId === row.id)
-				.map((label) => label.id),
-		);
+		const currentLabelIds = updateLabels
+			.filter((label) => label.messageId === row.id)
+			.map((label) => label.id);
+		const move = targetFromMailboxIds(row, patch, accessible, currentLabelIds);
 		if (move && "error" in move) {
 			notUpdated[id] = move.error;
+			continue;
+		}
+		// A patch that restates where the message already is only changes flags.
+		const moves = !!move && (
+			(move.status !== undefined && move.status !== row.status) ||
+			(move.folderId !== undefined && move.folderId !== row.folderId) ||
+			(move.category !== undefined && move.category !== row.category) ||
+			(move.labelIds !== undefined && (move.labelIds.length !== currentLabelIds.length || move.labelIds.some((labelId) => !currentLabelIds.includes(labelId))))
+		);
+		if (moves && !manageable.has(row.mailboxId)) {
+			notUpdated[id] = { type: "forbidden", description: "Moving mail needs full access to the mailbox" };
 			continue;
 		}
 		const flags = keywordsFromPatch(patch);
@@ -590,7 +611,9 @@ export const emailSet: JmapMethodHandler = async (ctx, args) => {
 			notDestroyed[id] = { type: "notFound" };
 			continue;
 		}
-		if (!writable.has(row.mailboxId)) {
+		// A delegate may delete their own draft; anything else needs full_access.
+		const ownDraft = row.status === "draft" && row.userId === ctx.auth.userId;
+		if (!writable.has(row.mailboxId) || !(manageable.has(row.mailboxId) || ownDraft)) {
 			notDestroyed[id] = { type: "forbidden" };
 			continue;
 		}

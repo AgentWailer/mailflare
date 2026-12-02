@@ -34,6 +34,7 @@ import {
 	notifyUsersOfNewMessage,
 } from "@/lib/realtime/utils";
 import { scheduleAutoDraft } from "@/lib/agent/jobs/utils";
+import { isOthersDraft } from "@/lib/email/draft-access";
 
 export type InboundQueueMessage = {
 	from: string;
@@ -351,7 +352,7 @@ export async function getMessageWithBodyForUser(env: CloudflareEnv, user: Sessio
 	const db = getDb(env);
 	const [message] = await db.select().from(messages).where(eq(messages.id, messageId)).limit(1);
 	mark?.("lookup");
-	if (!message?.mailboxId) return null;
+	if (!message?.mailboxId || isOthersDraft(message, user.id)) return null;
 	const access = await getMailboxAccessLevel(db, user, message.mailboxId);
 	mark?.("access");
 	if (!access?.canRead) return null;
@@ -378,11 +379,11 @@ function messageDetailPayload(message: typeof messages.$inferSelect, contactName
 export async function getMessageMetadataForUser(env: CloudflareEnv, user: SessionUser, messageId: string) {
 	const db = getDb(env);
 	const [message] = await db
-		.select({ mailboxId: messages.mailboxId, rawR2Key: messages.rawR2Key, headerMetadata: messages.headerMetadata })
+		.select({ mailboxId: messages.mailboxId, rawR2Key: messages.rawR2Key, headerMetadata: messages.headerMetadata, status: messages.status, userId: messages.userId })
 		.from(messages)
 		.where(eq(messages.id, messageId))
 		.limit(1);
-	if (!message?.mailboxId) return null;
+	if (!message?.mailboxId || isOthersDraft(message, user.id)) return null;
 	const access = await getMailboxAccessLevel(db, user, message.mailboxId);
 	if (!access?.canRead) return null;
 	const [attachments, headerMetadata] = await Promise.all([

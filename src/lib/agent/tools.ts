@@ -20,6 +20,7 @@ import { requestAgentSend } from "./approvals/utils";
 import type { AgentDraftEditInput } from "./types";
 import { loadRecipientDirectory } from "@/lib/contacts/recipient-directory";
 import { suggestRecipients } from "@/lib/contacts/recipient-match";
+import { isOthersDraft } from "@/lib/email/draft-access";
 
 const id = z.string().min(1).max(160);
 const body = z.string().trim().min(1).max(40_000).describe("The recipient-facing email body as ordinary prose. Do not use Markdown or HTML formatting.");
@@ -96,7 +97,7 @@ async function requireAccess(context: AgentToolContext, write = false, manage = 
 async function ownMessage(context: AgentToolContext, messageId: string) {
 	await requireAccess(context);
 	const [row] = await getDb(context.env).select().from(messages).where(and(eq(messages.id, messageId), eq(messages.mailboxId, context.mailboxId))).limit(1);
-	if (!row || (row.status === "draft" && row.userId !== context.user.id)) throw new Error("Message not found");
+	if (!row || isOthersDraft(row, context.user.id)) throw new Error("Message not found");
 	return row;
 }
 
@@ -162,7 +163,7 @@ export async function runEmailTool(context: AgentToolContext, name: EmailToolNam
 		const rows = anchor.threadId
 			? await db.select().from(messages).where(and(eq(messages.mailboxId, context.mailboxId), eq(messages.threadId, anchor.threadId))).orderBy(desc(messages.createdAt)).limit(21)
 			: [anchor];
-		return { emails: rows.slice(0, 20).reverse().filter((row) => row.status === "draft" ? row.userId === context.user.id : row.status !== "spam" && row.status !== "trash" || row.id === anchor.id).map((row) => ({ ...publicMessage(row), text: (row.textBody || htmlToReadableText(row.htmlBody)).slice(0, 5_000) })), truncated: rows.length > 20 };
+		return { emails: rows.slice(0, 20).reverse().filter((row) => !isOthersDraft(row, context.user.id) && (row.status === "draft" || row.status !== "spam" && row.status !== "trash" || row.id === anchor.id)).map((row) => ({ ...publicMessage(row), text: (row.textBody || htmlToReadableText(row.htmlBody)).slice(0, 5_000) })), truncated: rows.length > 20 };
 	}
 	if (name === "find_contacts") {
 		await requireAccess(context);

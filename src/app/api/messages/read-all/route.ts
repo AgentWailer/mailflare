@@ -51,7 +51,7 @@ export async function POST(request: Request) {
 	const snapshot = input.snapshot ?? boundary?.value ?? 0;
 	const scope = and(
 		mailboxIds.length ? inArray(messages.mailboxId, mailboxIds) : sql`0`,
-		...messageListFilterConditions(db, params, getRequestTimeZone(new Request(`${request.url}?${params}`), user.timeZone)),
+		...messageListFilterConditions(db, params, getRequestTimeZone(new Request(`${request.url}?${params}`), user.timeZone), user.id),
 		eq(messages.read, false),
 		sql`rowid <= ${snapshot}`,
 		sql`rowid > ${input.after ?? 0}`,

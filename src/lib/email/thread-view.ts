@@ -4,6 +4,7 @@ import { messageAttachments, messages } from "@/db/schema";
 import { getContactAvatarMap, getContactDisplayNameMap } from "@/lib/contacts/service";
 import { getFirstEmailAddressEntry, normalizeEmailAddress } from "@/lib/email/address";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { draftsVisibleTo, isOthersDraft } from "@/lib/email/draft-access";
 import type { SessionUser } from "@/lib/auth/types";
 
 /**
@@ -19,11 +20,11 @@ const LEGACY_THREAD_BODY_BYTES = 4 * 1024 * 1024;
 export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionUser, messageId: string, includeBodies = false) {
 	const db = getDb(env);
 	const [message] = await db
-		.select({ mailboxId: messages.mailboxId, userId: messages.userId, threadId: messages.threadId })
+		.select({ mailboxId: messages.mailboxId, userId: messages.userId, threadId: messages.threadId, status: messages.status })
 		.from(messages)
 		.where(eq(messages.id, messageId))
 		.limit(1);
-	if (!message?.mailboxId) return null;
+	if (!message?.mailboxId || isOthersDraft(message, user.id)) return null;
 	const access = await getMailboxAccessLevel(db, user, message.mailboxId);
 	if (!access?.canRead) return null;
 
@@ -38,6 +39,7 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 						eq(messages.mailboxId, message.mailboxId),
 						eq(messages.threadId, message.threadId),
 						notInArray(messages.status, ["draft", "trash"]),
+						draftsVisibleTo(user.id),
 					),
 				)
 				.orderBy(asc(messages.createdAt))

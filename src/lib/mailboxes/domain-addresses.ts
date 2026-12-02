@@ -18,6 +18,24 @@ export async function getMailboxAliasAddresses(
 	return aliases.map((alias) => `${alias.localPart}@${alias.hostname}`.toLowerCase());
 }
 
+/**
+ * Local parts, compared as inbound routing compares them (dots and +tags ignored), that mailboxes receive
+ * on every active domain of `ownerUserId` through "Use all domains". A new mailbox address or alias with
+ * one of them would take that address over, because routing prefers exact mailboxes and aliases.
+ */
+export async function getAllDomainsLocalParts(
+	db: AppDatabase,
+	ownerUserId: string,
+	exceptMailboxId?: string,
+): Promise<Set<string>> {
+	const rows = await db
+		.select({ id: mailboxes.id, localPart: mailboxes.localPart })
+		.from(mailboxes)
+		.innerJoin(domains, eq(mailboxes.domainId, domains.id))
+		.where(and(eq(mailboxes.useAllDomains, true), eq(domains.userId, ownerUserId)));
+	return new Set(rows.filter((row) => row.id !== exceptMailboxId).map((row) => normalizeRecipientLocalPart(row.localPart)));
+}
+
 export async function getMailboxDomainAddresses(
 	db: AppDatabase,
 	mailbox: MailboxDomainAddressInput,
