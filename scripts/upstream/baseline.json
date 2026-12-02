@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/hieunc229/mailflare.git",
-  "reviewedCommit": "f9839770f468b0137c781460372a10d949c4f971",
-  "reviewedAt": "2026-10-28",
-  "note": "Review cursor, not a merged version. See docs/upstream-maintenance.md for selectively ported fixes and deferred changes."
+  "reviewedCommit": "4bfd81436d2c5ef647ab6160c5ce85db63239376",
+  "reviewedAt": "2026-12-02",
+  "note": "Review cursor, not a merged version. See docs/upstream-maintenance.md for selectively ported fixes and the deferred list."
 }

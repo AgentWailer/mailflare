@@ -44,6 +44,8 @@ export type SendEmailInput = {
 	 */
 	undoSeconds?: number;
 	publicOrigin?: string;
+	/** An automatic reply: its recipient is whoever wrote in, so it earns no "previously emailed" trust. */
+	automatic?: boolean;
 };
 
 const MAX_RECIPIENTS = 50;
@@ -101,7 +103,8 @@ export async function sendEmail(
 	if (to.length + cc.length + bcc.length > MAX_RECIPIENTS) {
 		throw new Error(`A message can have at most ${MAX_RECIPIENTS} recipients`);
 	}
-	for (const address of [...to, ...cc, ...bcc]) {
+	// An automatic reply goes to whoever wrote in, so it earns its recipient no "previously emailed" trust.
+	if (!input.automatic) for (const address of [...to, ...cc, ...bcc]) {
 		await upsertContactFromAddress(env, { userId: input.userId, address, source: "outbound" });
 	}
 

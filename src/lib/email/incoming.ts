@@ -13,10 +13,11 @@ export async function resolveIncomingMail(
 	env: CloudflareEnv,
 	from: string,
 	to: string,
+	options: { alreadyForwarded?: boolean } = {},
 ): Promise<RoutingDecision | null> {
 	try {
 		const db = getDb(env);
-		const decision = await resolveInboundAddress(db, to, from);
+		const decision = await resolveInboundAddress(db, to, from, options);
 		if (decision?.ruleId) {
 			await recordRuleMatch(db, decision.ruleId).catch(() => undefined);
 		}
@@ -36,10 +37,11 @@ export async function resolveIncomingMail(
 export async function forwardMessage(
 	message: ForwardableEmailMessage,
 	destination: string,
+	marker: string,
 ): Promise<boolean> {
 	try {
 		const headers = new Headers();
-		headers.set(MAILFLARE_FORWARDED_HEADER, "1");
+		headers.set(MAILFLARE_FORWARDED_HEADER, marker);
 		await message.forward(destination, headers);
 		return true;
 	} catch (error) {

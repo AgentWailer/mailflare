@@ -21,8 +21,9 @@ import { getSessionTokenFromRequest } from "./src/lib/realtime/utils";
 import { inboundAttachmentLimitReasonFromRaw } from "./src/lib/email/inbound-attachments";
 import { hasValidSessionMutationOrigin } from "./src/lib/auth/origin";
 import {
+	forwardedMarker,
 	getAccountForwardingDestination,
-	MAILFLARE_FORWARDED_HEADER,
+	isForwardedMarkerValid,
 } from "./src/lib/email/account-forwarding";
 import { runScheduledDatabaseBackup } from "./src/lib/backups/runner";
 import { processAgentDraftJob } from "./src/lib/agent/jobs/utils";
@@ -71,7 +72,10 @@ export default {
 			}
 			// Domain routing rules are resolved here rather than in the queue because reject and
 			// forward can only be actioned on the live ForwardableEmailMessage.
-			const decision = await resolveIncomingMail(env, message.from, message.to);
+			const headers = Object.fromEntries(message.headers);
+			// Only a marker this installation signed counts; a sender cannot switch forwarding off with its own header.
+			const alreadyForwarded = await isForwardedMarkerValid(env, headers);
+			const decision = await resolveIncomingMail(env, message.from, message.to, { alreadyForwarded });
 
 			if (decision?.action === "reject") {
 				message.setReject(decision.rejectReason ?? "Message rejected by routing rule");
@@ -84,21 +88,21 @@ export default {
 				return;
 			}
 
+			const marker = await forwardedMarker(env, headers);
 			if (decision?.action === "forward" && decision.forwardTo) {
-				const forwarded = await forwardMessage(message, decision.forwardTo);
+				const forwarded = await forwardMessage(message, decision.forwardTo, marker);
 				// A forward rule drops the message unless it was explicitly asked to keep a copy.
 				// If the forward itself failed we still store it, so mail is never silently lost.
 				if (forwarded && !decision.keepCopy) return;
 			}
 
-			if (message.headers.get(MAILFLARE_FORWARDED_HEADER) !== "1") {
+			if (!alreadyForwarded) {
 				const forwardedByRules = decision?.mailbox ? await forwardMatchingMailboxRules(env, {
-					mailboxId: decision.mailbox.mailboxId, from: message.from, to: message.to, raw,
-					headers: Object.fromEntries(message.headers),
-				}, destination => forwardMessage(message, destination)) : [];
+					mailboxId: decision.mailbox.mailboxId, from: message.from, to: message.to, raw, headers,
+				}, destination => forwardMessage(message, destination, marker)) : [];
 				if (!forwardedByRules.length) {
 					const forwardingDestination = await getAccountForwardingDestination(env, message.to);
-					if (forwardingDestination) await forwardMessage(message, forwardingDestination);
+					if (forwardingDestination) await forwardMessage(message, forwardingDestination, marker);
 				}
 			}
 			const rawR2Key = await storeRawToR2(env, message.from, message.to, raw);
@@ -106,7 +110,7 @@ export default {
 				from: message.from,
 				to: message.to,
 				rawR2Key,
-				headers: Object.fromEntries(message.headers),
+				headers,
 			};
 			await env.INBOUND_QUEUE.send(payload);
 		} catch (err) {

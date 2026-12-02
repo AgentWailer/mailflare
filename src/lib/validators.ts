@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isBacktrackingRisk } from "@/lib/email/rule-regex-utils";
 import { getEmailAddress, splitEmailAddressList } from "@/lib/email/address";
 import { DEFAULT_FOLDER_COLOR, FOLDER_COLOR_VALUES } from "@/lib/folders/colors";
 
@@ -321,6 +322,13 @@ export const domainRoutingRuleSchema = z
 		if (value.matchOperator === "regex") {
 			try {
 				new RegExp(value.matchValue);
+				if (isBacktrackingRisk(value.matchValue)) {
+					ctx.addIssue({
+						code: "custom",
+						path: ["matchValue"],
+						message: "This pattern repeats a repetition and can stall mail delivery. Simplify it",
+					});
+				}
 			} catch {
 				ctx.addIssue({
 					code: "custom",

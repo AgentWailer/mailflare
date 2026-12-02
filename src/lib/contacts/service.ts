@@ -20,7 +20,7 @@ export async function upsertContactFromAddress(env: CloudflareEnv, input: Contac
 	const now = new Date();
 
 	if (existing) {
-		const nextDisplayName = getNextDisplayName(existing.displayName, existing.source, displayName);
+		const nextDisplayName = getNextDisplayName(existing.displayName, existing.source, displayName, input.source);
 		const nextSource = existing.source === "manual" || (existing.source === "outbound" && input.source === "inbound")
 			? existing.source
 			: input.source;
@@ -44,8 +44,9 @@ export async function upsertContactFromAddress(env: CloudflareEnv, input: Contac
 		displayName,
 		source: input.source,
 		lastSeenAt: now,
-	});
-	const avatarKey = await importGravatarAvatar(env, input.userId, email);
+	}).onConflictDoNothing(); // Two messages from a new sender can be processed at once.
+	// The lookup tells a third party that this address mailed us; spam and trash senders are skipped.
+	const avatarKey = input.lookupAvatar === false ? null : await importGravatarAvatar(env, input.userId, email);
 	if (avatarKey) {
 		await db.update(contacts).set({ avatarKey }).where(eq(contacts.id, id));
 	}
@@ -171,8 +172,10 @@ export async function blockContact(env: CloudflareEnv, input: BlockContactInput)
 	return { email, blocked: true };
 }
 
-function getNextDisplayName(existingName: string | null, source: string, nextName: string | null): string | null {
+function getNextDisplayName(existingName: string | null, source: string, nextName: string | null, incomingSource: string): string | null {
 	if (source === "manual") return existingName;
+	// A sender chooses its own From name, so inbound mail may name a contact but never rename one.
+	if (incomingSource === "inbound" && existingName) return existingName;
 	if (nextName) return nextName;
 	return existingName;
 }

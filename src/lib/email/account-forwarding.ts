@@ -7,6 +7,48 @@ import { getLicenseEntitlements } from "@/lib/licenses/service";
 
 export const MAILFLARE_FORWARDED_HEADER = "X-Mailflare-Forwarded";
 
+/** Server-only secrets the loop-guard marker can be keyed with, in order of preference. */
+function markerSecret(env: CloudflareEnv): string | null {
+	return env.CF_TOKEN || env.CF_API_KEY || env.INBOUND_WEBHOOK_SECRET || null;
+}
+
+async function markerMac(secret: string, message: string): Promise<string> {
+	const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(`mailflare-forwarded\n${secret}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+	const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+	return Array.from(new Uint8Array(mac), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** The parts of a message a forward leaves untouched: its Message-ID and the From address. */
+function markerSubject(headers: Record<string, string>): string {
+	const header = (name: string) => Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1] ?? "";
+	return `${header("message-id").trim()}\n${getEmailAddress(header("from")).toLowerCase()}`;
+}
+
+/**
+ * The loop-guard marker added to mail we forward: an HMAC, keyed with a server secret, over the message's
+ * Message-ID and From address. A sender cannot put the marker on mail of their own to switch forwarding off,
+ * and whoever receives a forward cannot copy it onto other mail. It is not bound to a recipient, so a forward
+ * that comes back through another mailbox or an outside server is still recognised. Without any server secret
+ * it falls back to the unsigned "1".
+ */
+export async function forwardedMarker(env: CloudflareEnv, headers: Record<string, string>): Promise<string> {
+	const secret = markerSecret(env);
+	return secret ? `v2.${await markerMac(secret, markerSubject(headers))}` : "1";
+}
+
+/** True when the message carries the marker this installation would have put on it when forwarding it. */
+export async function isForwardedMarkerValid(env: CloudflareEnv, headers: Record<string, string>): Promise<boolean> {
+	const value = Object.entries(headers).find(([key]) => key.toLowerCase() === MAILFLARE_FORWARDED_HEADER.toLowerCase())?.[1]?.trim();
+	if (!value) return false;
+	const secret = markerSecret(env);
+	if (!secret) return value === "1";
+	const expected = await forwardedMarker(env, headers);
+	if (value.length !== expected.length) return false;
+	let diff = 0;
+	for (let index = 0; index < expected.length; index += 1) diff |= expected.charCodeAt(index) ^ value.charCodeAt(index);
+	return diff === 0;
+}
+
 export async function getAccountForwardingDestination(
 	env: CloudflareEnv,
 	recipient: string,
@@ -16,11 +58,13 @@ export async function getAccountForwardingDestination(
 	const decision = await resolveInboundAddress(db, recipient);
 	if (!decision?.mailbox) return null;
 	const [account] = await db
-		.select({ forwardingEmail: users.forwardingEmail })
+		.select({ forwardingEmail: users.forwardingEmail, disabled: users.disabled })
 		.from(users)
 		.where(eq(users.id, decision.mailbox.userId))
 		.limit(1);
-	const destination = account?.forwardingEmail?.trim() ?? "";
+	// A disabled account keeps receiving, but nothing leaves for an outside address.
+	if (!account || account.disabled) return null;
+	const destination = account.forwardingEmail?.trim() ?? "";
 	if (!destination || getEmailAddress(destination).toLowerCase() === getEmailAddress(recipient).toLowerCase()) {
 		return null;
 	}

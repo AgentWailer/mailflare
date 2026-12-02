@@ -14,6 +14,7 @@ import {
 } from "@/lib/mail-sorting/categories";
 import { getEmailAddress, getEmailAddressList } from "@/lib/email/address";
 import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { isBacktrackingRisk, MAX_REGEX_INPUT } from "@/lib/email/rule-regex-utils";
 import {
 	normalizeRecipientLocalPart,
 	parseRecipientAddress,
@@ -73,6 +74,10 @@ export async function resolveInboundAddress(
 	db: AppDatabase,
 	toAddress: string,
 	fromAddress?: string | null,
+	options: {
+		/** The message carries this installation's forward marker: no domain rule forwards it again. */
+		alreadyForwarded?: boolean;
+	} = {},
 ): Promise<RoutingDecision | null> {
 	const parsed = parseRecipientAddress(toAddress);
 	if (!parsed) return null;
@@ -141,6 +146,12 @@ export async function resolveInboundAddress(
 			const catchAll = rule.mailboxId
 				? await getRuleMailbox(db, rule.mailboxId, domain.id)
 				: null;
+			// Mail that was already forwarded is not sent on again, so two forwards cannot loop;
+			// it stays in the rule's copy mailbox when there is one.
+			if (options.alreadyForwarded) {
+				if (catchAll) return { action: "store", mailbox: catchAll, ruleId: rule.id };
+				continue;
+			}
 			return {
 				action: "forward",
 				forwardTo,
@@ -438,8 +449,14 @@ function compareRuleValue(
  * an invalid pattern must not throw and take down inbound processing.
  */
 function matchesRegex(value: string, pattern: string): boolean {
+	// The value is the sender's text: a pattern that can backtrack catastrophically would let one
+	// message stall delivery, so such a pattern is skipped and the input is bounded.
+	if (isBacktrackingRisk(pattern)) {
+		console.warn("Routing rule skipped: its pattern can backtrack catastrophically");
+		return false;
+	}
 	try {
-		return new RegExp(pattern, "i").test(value);
+		return new RegExp(pattern, "i").test(value.slice(0, MAX_REGEX_INPUT));
 	} catch {
 		return false;
 	}

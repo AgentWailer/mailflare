@@ -143,7 +143,8 @@ test('archive contacts download new avatars and preserve manual names, blocking,
  const originalFetch=globalThis.fetch;let fetches=0;globalThis.fetch=async()=>{fetches++;return new Response(new Uint8Array([1,2,3,4]),{headers:{'Content-Type':'image/png'}});};t.after(()=>globalThis.fetch=originalFetch);
  const job=await app.createMboxJob(f.env,f.user,'box','mbox-imports/archive.mbox');const done=await drain(f,job.id);assert.equal(done.imported,3);assert.equal(fetches,2);
  const manual=f.DB.db.prepare("SELECT * FROM contacts WHERE id='manual'").get();assert.equal(manual.display_name,'My chosen name');assert.equal(manual.source,'manual');assert.equal(manual.blocked,1);assert.equal(manual.avatar_key,'avatars/existing');assert(manual.last_seen_at>1);
- const outbound=f.DB.db.prepare("SELECT * FROM contacts WHERE id='outbound'").get();assert.equal(outbound.source,'outbound');assert.equal(outbound.display_name,'Sender');
+ const outbound=f.DB.db.prepare("SELECT * FROM contacts WHERE id='outbound'").get();// A sender chooses its own From name, so received mail names a new contact but never renames one.
+ assert.equal(outbound.source,'outbound');assert.equal(outbound.display_name,'Old name');
  const fresh=f.DB.db.prepare("SELECT * FROM contacts WHERE email='new@example.test'").get();assert.equal(fresh.display_name,'Sender');assert.equal(fresh.source,'inbound');assert(fresh.avatar_key);assert(f.objects.has(fresh.avatar_key));
 });
 test('pausing during a larger batch finishes only the current message and retains its checkpoint',async t=>{

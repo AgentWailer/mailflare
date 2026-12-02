@@ -217,3 +217,19 @@ test("in the reader, rules that squeeze a table column to one character are read
 	// A style that says neither is left exactly as it was.
 	assert.match(prepareEmailHtml('<p style="margin:0 0 8px;color:#333">x</p>', { reader: true }).html, /style="margin:0 0 8px;color:#333"/);
 });
+
+test("popover and invoker attributes cannot drive elements without script", () => {
+	const result = prepareEmailHtml('<div id="p" popover>hidden</div><span popovertarget="p" popovertargetaction="show" commandfor="p" command="show-popover" interestfor="p">x</span>', { reader: true });
+	assert.doesNotMatch(result.html, /popover|commandfor|command=|interestfor/i);
+});
+
+test("image map areas get the link policy of anchors", () => {
+	const result = prepareEmailHtml('<map name="m"><area shape="rect" coords="0,0,1,1" href="javascript:alert(1)" referrerpolicy="unsafe-url"><area shape="rect" coords="1,1,2,2" href="https://site.example/x" referrerpolicy="unsafe-url"></map>', { reader: true });
+	assert.doesNotMatch(result.html, /javascript:|unsafe-url/);
+	assert.match(result.html, /<area[^>]*href="https:\/\/site\.example\/x"[^>]*>/);
+	assert.match(result.html, /<area[^>]*rel="noopener noreferrer"/);
+});
+
+test("a frameset document without a body does not throw", () => {
+	assert.doesNotThrow(() => prepareEmailHtml('<frameset cols="50%,50%"><frame src="https://a.example/"><frame src="https://b.example/"></frameset>', { reader: true }));
+});
