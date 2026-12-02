@@ -21,7 +21,7 @@ async function fixture(t){
  DB.db.exec(`INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES('owner','owner@example.test','hash','Owner','user',1),('other','other@example.test','hash','Other','user',1);
  INSERT INTO domains(id,user_id,hostname,zone_id,status,created_at) VALUES('domain','owner','example.test','manual','active',1);
  INSERT INTO mailboxes(id,user_id,domain_id,local_part,type,created_at) VALUES('box','owner','domain','owner','personal',1),('private','owner','domain','private','personal',1),('foreign','other','domain','other','personal',1);`);
- const key=app.generateApiKey(),other=app.generateApiKey();
+ const key=await app.generateApiKey(),other=await app.generateApiKey();
  const insert=DB.db.prepare("INSERT INTO api_keys(id,user_id,name,prefix,key_hash,scopes,kind,created_at) VALUES(?,?,?,?,?,?,'mcp',1)");
  insert.run('key','owner','ChatGPT',key.prefix,key.hash,'["mcp:read","mcp:draft","mcp:request-send","mcp:calendar-read"]');insert.run('other-key','other','Other',other.prefix,other.hash,'["mcp:read"]');
  DB.db.exec("INSERT INTO mcp_key_mailboxes(key_id,mailbox_id) VALUES('key','box'),('other-key','foreign')");

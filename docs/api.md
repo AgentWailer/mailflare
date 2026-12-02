@@ -204,9 +204,13 @@ The account id is the user id. Each Mailflare mailbox appears as a top-level JMA
 
 ## Password reset and two-factor authentication
 
-`POST /api/auth/password-reset/request` with `{ email }` always answers `200 { ok: true }`; when the account exists and has a recovery email, a single-use link valid for 30 minutes is mailed there. `POST /api/auth/password-reset/confirm` with `{ token, password }` sets the password and signs the account out everywhere.
+`POST /api/auth/password-reset/request` with `{ email }` always answers `200 { ok: true }`; when the account exists and has a recovery email, a single-use link valid for 30 minutes is mailed there. `POST /api/auth/password-reset/confirm` with `{ token, password }` sets the password, signs the account out everywhere and revokes all of its API keys.
 
-When two-factor authentication is on, `POST /api/auth/login` returns `{ ok: true, mfaRequired: true, challengeToken }` instead of a session. `POST /api/auth/mfa/verify` with `{ challengeToken, code }` completes the sign-in; `code` is a 6-digit TOTP or one of the recovery codes. Challenges expire after 5 minutes. Enrolment, recovery codes and turning it off are under `/api/settings/mfa/*` (session auth) and always re-check the password.
+When two-factor authentication is on, `POST /api/auth/login` returns `{ ok: true, mfaRequired: true, challengeToken }` instead of a session. `POST /api/auth/mfa/verify` with `{ challengeToken, code }` completes the sign-in (`POST /api/app/login/mfa` does the same for the iPhone app); `code` is a 6-digit TOTP or one of the recovery codes. Challenges expire after 5 minutes and are burnt after five codes, after which the password is asked again. An account accepts at most five wrong codes per 15 minutes across all challenges, addresses and both routes; beyond that the answer is `429` with `Retry-After`, even for the right code. A correct code does not count. Each TOTP code is accepted once: a code whose 30-second step was already used (to sign in, turn MFA on or off, or confirm a change) is refused with "That code was already used". Enrolment, recovery codes and turning it off are under `/api/settings/mfa/*` (session auth) and always re-check the password; new recovery codes and turning it off also need a current code.
+
+Changing the password (`PATCH /api/settings/password`), a reset, an administrator setting the password, and turning two-factor authentication off revoke every API key of the account (JMAP app passwords, `/api/v1` keys, MCP keys, and with an MCP key the ChatGPT OAuth grant that uses it) and end its other sessions, including the iPhone app's device sessions. Creating an API key (`POST /api/api-keys`, `/api/agent/mcp-keys`, `/api/admin/api-keys`) needs `password`, and `code` when two-factor authentication is on, in the request body.
+
+API keys are stored as SHA-256 and verified with a constant-time comparison. Keys issued before migration 0088 have only a bcrypt hash; their first successful use stores the SHA-256 on the row, so they keep working without being issued again.
 
 ## Searching
 

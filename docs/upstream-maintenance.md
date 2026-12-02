@@ -2,7 +2,7 @@
 
 ## Review 2026-12-02, second round — performance and remaining hardening
 
-Items 6 and 7 of the first round below, except the API-key changes (handled separately) and realtime/push after logout (still open). No migration, no new binding.
+Items 6 and 7 of the first round below, except the API-key changes (adopted in the authentication round below, migration 0088) and realtime/push after logout (still open). No migration, no new binding.
 
 ### Adopted
 
@@ -58,15 +58,27 @@ The live installation runs on Workers with R2 behind Cloudflare Access, so the e
 
 No migration. No new binding. postal-mime is the only dependency change.
 
+### Adopted in the authentication round (migration 0088)
+
+| Original commit(s) | Behaviour in this fork |
+|---|---|
+| `420142f` (GHSA-866v) | Wrong TOTP or recovery codes count per account across all challenges, addresses, the web (`/api/auth/mfa/verify`) and the app (`/api/app/login/mfa`): five per 15 minutes, then `429` with `Retry-After` until the window ends. The attempt is counted before the code is checked, in one conditional update on `users.mfa_failed_attempts`/`mfa_failure_window_started_at` instead of upstream's audit-log rows, so parallel guesses count too; a right code gives its attempt back. Beyond upstream, a login challenge is burnt after five codes (`login_challenges.failed_attempts`), and only one request can consume it. Re-authentication in settings (MFA off, new recovery codes, new API key) goes through the same limit. |
+| `a761449` | A TOTP code is accepted once: `users.totp_last_step` is claimed with `UPDATE … WHERE totp_last_step IS NULL OR totp_last_step < step` on every path (web and app sign-in, MFA off, new recovery codes, new API keys); the enrolment code is recorded as used; enrolment and turning MFA off reset it. Recovery codes are consumed by one conditional update as well. New recovery codes now need a current code. |
+| `d8ff1a7` | API keys are verified by SHA-256 (`api_keys.key_sha256`, unique index) with a constant-time comparison, for JMAP, `/api/v1` and MCP alike. Unlike upstream, no key has to be issued again: a key with only a bcrypt hash is checked once with bcrypt and its SHA-256 is then stored on the row. New keys still get a bcrypt `key_hash` once at creation, and upgraded keys keep theirs, so a rollback to the previous release accepts every key. Measured in `tests/auth-hardening.test.mjs`: about 56 ms CPU per request with bcrypt cost 10 against about 0.35 ms with SHA-256, database work included. No in-isolate verification cache. |
+| `587f362` (GHSA-rg7w) | A password change, a password reset, an administrator setting the password, and turning MFA off revoke every API key of the account (JMAP app passwords, `/api/v1` keys, MCP keys; the ChatGPT OAuth grant in `mcp_oauth_grants` goes with its MCP key) and end the other sessions, including the iPhone app's `dev_` device sessions. Creating an API key needs the current password and, with MFA on, a code (upstream uses a passkey step-up grant, which the fork does not have). |
+| `a45ce50` (its `ipBucket`) | The login limiter counts IPv6 clients per /64 (IPv4-mapped addresses as IPv4), so a client cannot take a fresh address from its prefix for every attempt. Upstream applies it to its app-password limiter; here it is the key of `LOGIN_RATE_LIMIT`, which every sign-in, code and re-authentication step uses. |
+
+Backups: the new columns are part of the `users`, `login_challenges` and `api_keys` rows, which backups already copy column by column; backups made before 0088 restore with the defaults (`null`, `0`). No table was added or removed.
+
+Checks: `node --test tests/auth-hardening.test.mjs` (challenge burn, per-account lock including parallel guesses, TOTP and recovery-code reuse across the web, the app and settings, SHA-256 keys and the bcrypt upgrade through JMAP/v1 and MCP, the CPU comparison, revocation on password change/reset/MFA off, re-authentication for new keys, IPv6 /64 keys, backups with and without the columns).
+
 ### Not adopted yet, by priority
 
 1. **Account takeover with a stolen session** (GHSA-j9c2 §3, -p29w §3, -8xf8): recovery and forwarding address, forward rules to outside addresses and webhooks change without re-authentication; mutation origin is checked on 68 routes but not centrally in the session resolver (`7652ac2`, `61b3a07`). Needs the fork's own step-up flow; upstream builds it on passkeys (migration 0080).
-2. **Second factor** (GHSA-866v, `420142f`, `a761449`): wrong TOTP codes do not burn the login challenge or count per account; a code can be replayed within its 90 s window. Needs `users.totp_last_step` and a failure counter (migration).
-3. **Aliases** (GHSA-8q9w, `5b7f5d0`): any mailbox owner can create an alias on another domain of the domain owner and take over an address a colleague receives through "Use all domains". Relevant once there is more than one account.
-4. **JMAP** (GHSA-5whm, `a86cb4f`, `ccc8b46`; GHSA-2pwc, `26c461c`): folder ids of another mailbox in `Mailbox/set` and `Email/set`; `send_on_behalf` can move/delete; upload blob ids are not validated (R2 treats keys literally, so only B2/S3 would be affected).
-5. **Shared-mailbox privacy** (GHSA-j9c2 §4, `f6594ca` and follow-ups, migration `private_draft`): delegates can read colleagues' drafts; contacts listing shows the owner's whole book.
-6. **Realtime/push after logout** (GHSA-cjvr, `19b8b19`), **API keys revoked on security changes** (`587f362`). The attachment warning, raw MIME sweep, SNS signatures and public-URL checks were adopted in the second round above.
-7. **Performance**: API keys are verified with bcrypt cost 10 on every JMAP/MCP/v1 request (`d8ff1a7` moves them to SHA-256, migration plus reissue). Planner statistics and the JMAP row cuts were adopted in the second round above; read replicas were evaluated there and not adopted.
+2. **Aliases** (GHSA-8q9w, `5b7f5d0`): any mailbox owner can create an alias on another domain of the domain owner and take over an address a colleague receives through "Use all domains". Relevant once there is more than one account.
+3. **JMAP** (GHSA-5whm, `a86cb4f`, `ccc8b46`; GHSA-2pwc, `26c461c`): folder ids of another mailbox in `Mailbox/set` and `Email/set`; `send_on_behalf` can move/delete; upload blob ids are not validated (R2 treats keys literally, so only B2/S3 would be affected).
+4. **Shared-mailbox privacy** (GHSA-j9c2 §4, `f6594ca` and follow-ups, migration `private_draft`): delegates can read colleagues' drafts; contacts listing shows the owner's whole book.
+5. **Realtime/push after logout** (GHSA-cjvr, `19b8b19`; a revoked session's open WebSocket and push subscription still outlive it). The attachment warning, raw MIME sweep, SNS signatures, public-URL checks, planner statistics and JMAP row cuts were adopted in the second round above; read replicas were evaluated there and not adopted.
 
 Not applicable: Node host-header reset links (GHSA-f3p5; on Workers the request host is the routed hostname, not a free client value; set `APP_URL` before any Node deployment), ICS ORGANIZER backtracking (the fork has no invite parser), self-hosted SMTP and relay items, the updater pinning (the fork blocks the updater).
 

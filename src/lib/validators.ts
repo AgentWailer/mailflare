@@ -119,6 +119,17 @@ export const mfaDisableSchema = z.object({
 	code: z.string().trim().min(6).max(32),
 });
 
+/** The current password, plus a code when two-factor sign-in is on, before a sensitive change. */
+export const identityConfirmationFields = {
+	password: z.string().max(1024).optional(),
+	code: z.string().trim().max(32).optional(),
+};
+
+export const mfaRecoveryCodesSchema = z.object({
+	password: z.string().min(1),
+	code: z.string().trim().min(6).max(32),
+});
+
 export const domainSchema = z.object({
 	hostname: z.string().min(3),
 });

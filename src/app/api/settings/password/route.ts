@@ -4,7 +4,8 @@ import { ZodError } from "zod";
 import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { requireUser } from "@/lib/auth/cookies";
-import { deleteUserSessions, getSessionTokenFromRequestHeaders } from "@/lib/auth/session";
+import { getSessionTokenFromRequestHeaders } from "@/lib/auth/session";
+import { revokeUserCredentials } from "@/lib/auth/credentials";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { getEnv } from "@/lib/cloudflare";
 import type { ChangePasswordInput } from "./types";
@@ -37,8 +38,8 @@ export async function PATCH(request: Request) {
 		.update(users)
 		.set({ passwordHash: hashPassword(parsed.newPassword) })
 		.where(eq(users.id, user.id));
-	// Anyone else holding a session for this account is signed out; this one stays.
-	await deleteUserSessions(env, user.id, getSessionTokenFromRequestHeaders(request));
+	// Anyone else holding a session or an API key for this account loses it; this session stays.
+	await revokeUserCredentials(env, user.id, getSessionTokenFromRequestHeaders(request));
 
 	return NextResponse.json({ ok: true });
 }
