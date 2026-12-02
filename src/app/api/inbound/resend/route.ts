@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { getEnv } from "@/lib/cloudflare";
 import { getEmailAddress, getEmailAddressList } from "@/lib/email/address";
 import { getResendApiKey } from "@/lib/email/outbound-provider";
-import { intakeProviderMail } from "@/lib/email/provider-intake";
+import { intakeProviderMail, MAX_PROVIDER_MESSAGE_BYTES } from "@/lib/email/provider-intake";
+import { readArrayBufferBody, readTextBody } from "@/lib/http/request";
+import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { getReceivedEmail } from "@/lib/email/resend-api";
 import { verifySvixSignature } from "@/lib/email/svix";
 import { getResendWebhookSecret } from "@/lib/domains/resend-receiving";
@@ -10,6 +12,9 @@ import { getResendWebhookSecret } from "@/lib/domains/resend-receiving";
 export const dynamic = "force-dynamic";
 
 type ReceivedEvent = { type?: string; data?: { email_id?: string; id?: string } };
+
+/** An `email.received` event names the message and carries its metadata; it is never the message itself. */
+const MAX_EVENT_BYTES = 256 * 1024;
 
 /**
  * Resend's `email.received` webhook. The event only names the message, so fetch
@@ -20,7 +25,12 @@ export async function POST(request: Request) {
 	const env = getEnv();
 	const secret = await getResendWebhookSecret(env);
 	if (!secret) return NextResponse.json({ error: "Resend receiving is not set up" }, { status: 503 });
-	const body = await request.text();
+	let body: string;
+	try { body = await readTextBody(request, MAX_EVENT_BYTES); }
+	catch (error) {
+		if (error instanceof RequestBodyTooLargeError) return NextResponse.json({ error: "Event too large" }, { status: 413 });
+		throw error;
+	}
 	const valid = await verifySvixSignature(secret, {
 		id: request.headers.get("svix-id"),
 		timestamp: request.headers.get("svix-timestamp"),
@@ -41,7 +51,14 @@ export async function POST(request: Request) {
 	const rawResponse = await fetch(download);
 	if (!rawResponse.ok) return NextResponse.json({ error: "Could not download the raw message" }, { status: 502 });
 
+	let raw: ArrayBuffer;
+	try { raw = await readArrayBufferBody(rawResponse, MAX_PROVIDER_MESSAGE_BYTES); }
+	catch (error) {
+		// Resend cannot be refused after accepting: drop it, as the intake would, instead of asking for a retry.
+		if (error instanceof RequestBodyTooLargeError) return NextResponse.json({ delivered: 0, dropped: "Message exceeds the 25 MiB receiving limit" });
+		throw error;
+	}
 	const recipients = [...(email.to ?? []), ...(email.cc ?? []), ...(email.bcc ?? [])].flatMap((value) => getEmailAddressList(value));
-	const result = await intakeProviderMail(env, { from: getEmailAddress(email.from), recipients, raw: await rawResponse.arrayBuffer() });
+	const result = await intakeProviderMail(env, { from: getEmailAddress(email.from), recipients, raw });
 	return NextResponse.json(result);
 }

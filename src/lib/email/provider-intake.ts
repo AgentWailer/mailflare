@@ -4,6 +4,7 @@ import { domains } from "@/db/schema";
 import { normalizeEmailAddress } from "@/lib/email/address";
 import { inboundAttachmentLimitReasonFromRaw } from "@/lib/email/inbound-attachments";
 import { intakeIncomingMail } from "@/lib/email/intake";
+import { readProviderHeaderMap, withoutUntrustedHeaders } from "@/lib/email/provider-headers";
 
 export const MAX_PROVIDER_MESSAGE_BYTES = 25 * 1024 * 1024;
 
@@ -22,6 +23,9 @@ export async function intakeProviderMail(
 	const limit = await inboundAttachmentLimitReasonFromRaw(input.raw);
 	if (limit) return { delivered: 0, dropped: limit };
 
+	// A provider that hands over no header map (Resend) still gets the plain headers read from the message.
+	// Authentication results in either are what the sender wrote: only Cloudflare's own count (mx.cloudflare.net).
+	const headers = input.headers ? withoutUntrustedHeaders(input.headers) : readProviderHeaderMap(input.raw);
 	const db = getDb(env);
 	let delivered = 0;
 	for (const recipient of [...new Set(input.recipients.map(normalizeEmailAddress).filter(Boolean))]) {
@@ -30,7 +34,7 @@ export async function intakeProviderMail(
 		if (!domain) continue;
 		const result = await intakeIncomingMail(
 			env,
-			{ from: normalizeEmailAddress(input.from), to: recipient, raw: input.raw, headers: input.headers ?? {} },
+			{ from: normalizeEmailAddress(input.from), to: recipient, raw: input.raw, headers },
 			{ forward: async () => false },
 		);
 		if (result.action === "store") delivered += 1;

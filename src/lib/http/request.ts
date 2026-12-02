@@ -7,7 +7,12 @@ export async function readJsonBody<T>(request: Request, maxBytes: number): Promi
 	});
 }
 
-export function assertRequestSize(request: Request, maxBytes: number): void {
+/** Text of a request or a fetched response, refused once it passes `maxBytes`, before it is buffered whole. */
+export async function readTextBody(source: Request | Response, maxBytes: number): Promise<string> {
+	return consumeBody(source, maxBytes, response => response.text());
+}
+
+export function assertRequestSize(request: Request | Response, maxBytes: number): void {
 	const contentLength = Number(request.headers.get("content-length") ?? 0);
 	if (contentLength > maxBytes) {
 		void request.body?.cancel().catch(() => {});
@@ -19,7 +24,7 @@ export async function readFormDataBody(request: Request, maxBytes: number): Prom
 	return consumeBody(request, maxBytes, response => response.formData());
 }
 
-export async function readArrayBufferBody(request: Request, maxBytes: number): Promise<ArrayBuffer> {
+export async function readArrayBufferBody(request: Request | Response, maxBytes: number): Promise<ArrayBuffer> {
 	return consumeBody(request, maxBytes, response => response.arrayBuffer());
 }
 
@@ -27,7 +32,7 @@ export async function readArrayBufferBody(request: Request, maxBytes: number): P
  * Multipart parsing consumes the stream directly instead of retaining a second
  * full request ArrayBuffer alongside the parsed files.
  */
-async function consumeBody<T>(request: Request, maxBytes: number, consume: (response: Response) => Promise<T>): Promise<T> {
+async function consumeBody<T>(request: Request | Response, maxBytes: number, consume: (response: Response) => Promise<T>): Promise<T> {
 	assertRequestSize(request, maxBytes);
 	const reader = request.body?.getReader();
 	let bytes = 0, exceeded = false;

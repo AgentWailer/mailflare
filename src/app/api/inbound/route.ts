@@ -19,16 +19,21 @@ export async function POST(request: Request) {
 	const secret = env.INBOUND_WEBHOOK_SECRET?.trim();
 	if (!secret) return NextResponse.json({ error: "INBOUND_WEBHOOK_SECRET is not configured" }, { status: 503 });
 
+	const from = request.headers.get("x-mailflare-from") ?? "";
+	const to = request.headers.get("x-mailflare-to") ?? "";
+	const signature = request.headers.get("x-mailflare-signature") ?? "";
+	// An unsigned request is refused before its body is read at all.
+	if (!from || !to || !signature) {
+		void request.body?.cancel().catch(() => {});
+		return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
+	}
 	let raw: ArrayBuffer;
 	try { raw = await readArrayBufferBody(request, 25 * 1024 * 1024); }
 	catch (error) {
 		if (error instanceof RequestBodyTooLargeError) return NextResponse.json({ error: "Message exceeds the 25 MiB receiving limit" }, { status: 413 });
 		throw error;
 	}
-	const from = request.headers.get("x-mailflare-from") ?? "";
-	const to = request.headers.get("x-mailflare-to") ?? "";
-	const signature = request.headers.get("x-mailflare-signature") ?? "";
-	if (!from || !to || !(await verifyInboundSignature(secret, signature, raw, from, to))) {
+	if (!(await verifyInboundSignature(secret, signature, raw, from, to))) {
 		return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
 	}
 	const attachmentLimitReason = await inboundAttachmentLimitReasonFromRaw(raw);
