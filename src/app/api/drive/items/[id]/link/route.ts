@@ -9,7 +9,7 @@ import type { DriveItemParams } from "../types";
 /** Turns the "anyone with the link can view" URL on or off. Turning it off invalidates the old token. */
 export async function POST(request: Request, { params }: DriveItemParams) {
 	const { id } = await params;
-	const auth = await authorizeDrive(request, true);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return auth.error;
 	const item = await getDriveItem(auth.db, id);
 	if (!item || item.ownerId !== auth.user.id || item.trashedAt) return NextResponse.json({ error: "Not found" }, { status: 404 });

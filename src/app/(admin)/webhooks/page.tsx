@@ -31,6 +31,7 @@ import {
 import { WebhookDeliveries } from "./deliveries";
 import { confirmDialog } from "@/components/confirm-dialog";
 import { questionParts } from "@/components/confirm-dialog-utils";
+import { isReauthCancelled, useReauth } from "@/components/reauth/use-reauth";
 
 export default function WebhooksPage() {
 	const { t } = useLanguage();
@@ -44,12 +45,14 @@ export default function WebhooksPage() {
 	const [error, setError] = useState<string | null>(null);
 	const [expanded, setExpanded] = useState<string | null>(null);
 	const [testResult, setTestResult] = useState<Record<string, string>>({});
+	const reauth = useReauth();
 
 	const webhooks = useQuery({ queryKey: ["webhooks"], queryFn: fetchWebhooks });
 	const invalidate = () => qc.invalidateQueries({ queryKey: ["webhooks"] });
 
 	const create = useMutation({
-		mutationFn: () => createWebhook({ url, description: description || undefined, events, maxAttempts }),
+		// A new webhook sends message content to a URL: it asks for the password (and code) first.
+		mutationFn: () => reauth.run((proof) => createWebhook({ url, description: description || undefined, events, maxAttempts }, proof)),
 		onSuccess: (result) => {
 			setSecret(result.secret);
 			setUrl("");
@@ -58,11 +61,12 @@ export default function WebhooksPage() {
 			setDialogOpen(false);
 			invalidate();
 		},
-		onError: (e: Error) => setError(e.message),
+		onError: (e: Error) => setError(isReauthCancelled(e) ? null : e.message),
 	});
 
 	const toggle = useMutation({
-		mutationFn: (hook: Webhook) => updateWebhook(hook.id, { enabled: !hook.enabled }),
+		// Switching a webhook back on asks for the password (and code) first.
+		mutationFn: (hook: Webhook) => reauth.run((proof) => updateWebhook(hook.id, { enabled: !hook.enabled }, proof)),
 		onSuccess: invalidate,
 	});
 	const rotate = useMutation({
@@ -325,8 +329,10 @@ export default function WebhooksPage() {
 							</Button>
 						</div>
 					</form>
+					{dialogOpen && reauth.dialog}
 				</DialogContent>
 			</Dialog>
+			{!dialogOpen && reauth.dialog}
 		</div>
 	);
 }

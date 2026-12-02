@@ -1,5 +1,4 @@
 import { validLabelIds } from "@/lib/mail-sorting/labels";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
@@ -11,6 +10,9 @@ import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { routingRuleSchema } from "@/lib/validators";
 import { hasRuleSourceMessage } from "@/lib/email/mailbox-rule-validation";
 import { RuleForwardingError, validateRuleForwardingTarget } from "@/lib/email/rule-forwarding";
+import { authorizeSecurityChange } from "@/lib/auth/step-up";
+import { forwardRuleWidens } from "@/lib/routing/forward-proof-utils";
+import { isExternalForwardTarget } from "@/lib/routing/forward-proof";
 
 export async function GET(request: Request) {
 	const env = getEnv();
@@ -39,8 +41,8 @@ export async function POST(request: Request) {
 	const env = getEnv();
 	const {user,error} = await requireSessionUser(env,request);
  if(error)return error;
-	if(!hasValidSessionMutationOrigin(request)) return NextResponse.json({error:"Invalid origin"},{status:403});
-	const parsed = routingRuleSchema.safeParse(await request.json().catch(()=>null));
+	const body: unknown = await request.json().catch(()=>null);
+	const parsed = routingRuleSchema.safeParse(body);
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	}
@@ -80,6 +82,12 @@ export async function POST(request: Request) {
 
 	const labelIds = [...new Set(parsed.data.labelIds)];
  if((await validLabelIds(db, parsed.data.mailboxId,labelIds)).length!==labelIds.length) return NextResponse.json({error:"Label not found"},{status:404});
+	// A forward to an address outside the user's own mail copies matching mail there: confirm it.
+	const forwardTo = parsed.data.forwardTo ?? null;
+	if (forwardTo && forwardRuleWidens(null, { action: "forward", forwardTo, enabled: parsed.data.enabled, mailboxId: mailbox.id }) && await isExternalForwardTarget(db, user, forwardTo)) {
+		const refused = await authorizeSecurityChange(env, user, body);
+		if (refused) return refused;
+	}
 	const id = newId("rule");
 	await db.insert(routingRules).values({
 		id,

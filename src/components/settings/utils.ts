@@ -2,6 +2,8 @@ import { fetchSessionSnapshot } from "@/lib/auth/session-client";
 import type { MailboxOption } from "@/components/mailbox-provider";
 import { clearMailboxesCache } from "@/components/mailbox-provider-utils";
 import { authFetch } from "@/lib/auth/client";
+import { throwIfReauthRequired, withReauthProof } from "@/lib/auth/reauth-client";
+import type { ReauthProof } from "@/lib/auth/step-up-types";
 import type {
 	CurrentMailboxFormResponse,
 	ForwardingEmailResponse,
@@ -56,14 +58,15 @@ export async function loadAccountSettings(): Promise<Required<AccountSettingsRes
 	return data.user;
 }
 
-export async function updateForwardingEmail(forwardingEmail: string): Promise<string> {
+export async function updateForwardingEmail(forwardingEmail: string, proof?: ReauthProof): Promise<string> {
 	const res = await authFetch("/api/settings/forwarding", {
 		method: "PATCH",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ forwardingEmail }),
+		body: JSON.stringify(withReauthProof({ forwardingEmail }, proof)),
 	});
 	const data = (await res.json()) as ForwardingEmailResponse;
 	if (!res.ok) {
+		throwIfReauthRequired(data);
 		throw new Error(typeof data.error === "string" ? data.error : "Failed to update forwarding email");
 	}
 	return data.forwardingEmail ?? "";

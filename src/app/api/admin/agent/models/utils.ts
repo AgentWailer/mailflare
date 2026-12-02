@@ -3,7 +3,6 @@ import { getEnv } from "@/lib/cloudflare";
 import { requireSessionUser } from "@/lib/api/auth";
 import { isPrimaryAdmin } from "@/lib/auth/admin";
 import { listCloudflareAgentModels, listCompatibleAgentModels } from "@/lib/agent/provider-models";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 
 const requestSchema = z.object({
 	provider: z.enum(["cloudflare", "compatible"]),
@@ -17,7 +16,6 @@ export async function POST(request: Request) {
 	const session = await requireSessionUser(env, request);
 	if (session.error) return session.error;
 	if (!isPrimaryAdmin(session.user)) return Response.json({ error: "Forbidden" }, { status: 403 });
-	if (!hasValidSessionMutationOrigin(request)) return Response.json({ error: "Invalid origin" }, { status: 403 });
 	const parsed = requestSchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) return Response.json({ error: "Invalid provider details" }, { status: 400 });
 	try {

@@ -1,5 +1,7 @@
 import { defaultTranslator, type Translator } from "@/lib/i18n/utils";
 import { authFetch, getClientSessionToken } from "@/lib/auth/client";
+import { throwIfReauthRequired, withReauthProof } from "@/lib/auth/reauth-client";
+import type { ReauthProof } from "@/lib/auth/step-up-types";
 import { observeRuleTask, type ReadAllTask } from "@/components/messages/read-all-task";
 import type { InboxRule, InboxRuleInput, InboxRulesResponse, RuleFoldersResponse, RuleFolder } from "./inbox-rules-types";
 
@@ -24,25 +26,31 @@ export async function fetchRuleFolders(mailboxId: string): Promise<RuleFoldersRe
 	return (await response.json()) as RuleFoldersResponse;
 }
 
-export async function createInboxRule(input: InboxRuleInput, t: Translator = defaultTranslator) {
+export async function createInboxRule(input: InboxRuleInput, t: Translator = defaultTranslator, proof?: ReauthProof) {
 	const response = await authFetch("/api/routing-rules", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(input),
+		body: JSON.stringify(withReauthProof(input, proof)),
 	});
 	const data = (await response.json()) as { id?: string; error?: string };
-	if (!response.ok) throw new Error(ruleError(data.error, t));
+	if (!response.ok) {
+		throwIfReauthRequired(data);
+		throw new Error(ruleError(data.error, t));
+	}
 	return data;
 }
 
-export async function updateInboxRule(ruleId: string, input: InboxRuleInput, t: Translator = defaultTranslator) {
+export async function updateInboxRule(ruleId: string, input: InboxRuleInput, t: Translator = defaultTranslator, proof?: ReauthProof) {
 	const response = await authFetch(`/api/routing-rules/${ruleId}`, {
 		method: "PATCH",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(input),
+		body: JSON.stringify(withReauthProof(input, proof)),
 	});
 	const data = (await response.json()) as { id?: string; error?: string };
-	if (!response.ok) throw new Error(ruleError(data.error, t));
+	if (!response.ok) {
+		throwIfReauthRequired(data);
+		throw new Error(ruleError(data.error, t));
+	}
 	return data;
 }
 

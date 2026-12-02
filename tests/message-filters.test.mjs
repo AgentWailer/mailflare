@@ -18,6 +18,7 @@ await build({
 		export {getDb} from './src/db/index.ts';
 		export {POST as createLabel} from './src/app/api/folders/route.ts';
 		export {POST as createRule,GET as listRules} from './src/app/api/routing-rules/route.ts';
+		export {hashPassword} from './src/lib/auth/password.ts';
 		export {PATCH as updateRule,DELETE as deleteRule} from './src/app/api/routing-rules/[id]/route.ts';
 		export {matchesRule,resolveInboxRuleDestination} from './src/lib/email/routing.ts';
 		export {ruleMessageContent} from './src/lib/email/rule-content.ts';
@@ -30,6 +31,7 @@ await build({
 	alias:{"next/headers":join(dir,"headers.mjs"),"next/server":"next/server.js","cloudflare:workers":join(dir,"workers.mjs"),"vinext/server/fetch-handler":join(dir,"vinext.mjs")},logLevel:"silent",
 });
 const app = await import(pathToFileURL(join(dir,"app.mjs")));
+const ownerPasswordHash = app.hashPassword("owner password");
 const verifiedTarget="forward@example.net";
 const input = (overrides={}) => ({mailboxId:"box",sourceMessageId:"original",matchField:"sender",matchOperator:"exact",matchValue:"sender@example.org",conditions:[{field:"sender",operator:"exact",value:"sender@example.org",negate:false}],conditionMode:"all",labelIds:["work"],destination:"keep",enabled:true,priority:10,...overrides});
 async function fixture(t){
@@ -60,7 +62,10 @@ async function fixture(t){
 		throw new Error("Unexpected request: "+path);
 	};
 	const tokens={};for(const id of ["owner","reader","foreign"])tokens[id]=await app.createSession(env,id);
-	const request=(method,body,user="owner",path="/api/routing-rules")=>new Request("https://mailflare.test"+path,{method,headers:{Authorization:"Bearer "+tokens[user],"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});
+	// A forward to an outside address needs the password since the session hardening; these
+	// requests confirm with it (tests/session-hardening.test.mjs covers the refusal without it).
+	DB.db.prepare("UPDATE users SET password_hash=? WHERE id='owner'").run(ownerPasswordHash);
+	const request=(method,body,user="owner",path="/api/routing-rules")=>new Request("https://mailflare.test"+path,{method,headers:{Authorization:"Bearer "+tokens[user],"Content-Type":"application/json"},...(body?{body:JSON.stringify({...body,reauth:{password:"owner password"}})}:{})});
 	return {DB,env,objects,queued,events,request,cfRequests,db:app.getDb(env)};
 }
 const mime=(recipient="owner@example.test",sender="sender@example.org")=>new TextEncoder().encode(`From: Sender <${sender}>\r\nTo: ${recipient}\r\nSubject: Information\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="test"\r\n\r\n--test\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nA sample message.\r\n--test\r\nContent-Type: text/plain; name="note.txt"\r\nContent-Disposition: attachment; filename="note.txt"\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--test--\r\n`).buffer;

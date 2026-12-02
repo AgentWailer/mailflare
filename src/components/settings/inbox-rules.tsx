@@ -26,6 +26,7 @@ import {
 	fetchRuleFolders,
 	applyInboxRule,
 } from "./inbox-rules-utils";
+import { isReauthCancelled, useReauth } from "@/components/reauth/use-reauth";
 import type {
 	InboxRule,
 	InboxRuleInput,
@@ -103,6 +104,7 @@ export function InboxRules({ sourceMessage, onClose }: {sourceMessage?: InboxRul
 		enabled: !!mailboxId,
 		queryFn: () => fetchInboxRules(mailboxId),
 	});
+	const reauth = useReauth();
 	const save = useMutation({
 		mutationFn: async () => {
 			const first = conditions[0];
@@ -123,7 +125,8 @@ export function InboxRules({ sourceMessage, onClose }: {sourceMessage?: InboxRul
 				destination,
 			};
    const id = editing?.id ?? savedRuleId.current;
-   const result = id ? await updateInboxRule(id, input, t) : await createInboxRule(input, t);
+   // A forward to an outside address asks for the password (and code) first.
+   const result = await reauth.run((proof) => id ? updateInboxRule(id, input, t, proof) : createInboxRule(input, t, proof));
    savedRuleId.current = id ?? result.id ?? null;
    void client.invalidateQueries({ queryKey: ["routing-rules", mailboxId] });
    if (applyExisting && hasLocalActions) {
@@ -524,7 +527,7 @@ export function InboxRules({ sourceMessage, onClose }: {sourceMessage?: InboxRul
       </label>
       <p className="text-xs leading-5 text-neutral-500">{forward ? t("rules.historicalForwardHelp") : t("rules.applyHelp")}</p>
 						</>}
-						{save.isError && (
+						{save.isError && !isReauthCancelled(save.error) && (
 							<p role="alert" className="text-sm text-red-600">
 								{save.error.message}
 							</p>
@@ -553,6 +556,7 @@ export function InboxRules({ sourceMessage, onClose }: {sourceMessage?: InboxRul
 							</Button>
 						</div>
 					</form>
+					{reauth.dialog}
 				</DialogContent>
 			</Dialog>
 		</section>

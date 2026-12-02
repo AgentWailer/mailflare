@@ -96,7 +96,7 @@ Admin API keys cannot read or send mail. Enable **Allow MCP access** when creati
 | `accounts` | `GET /api/v1/accounts` | List managed accounts |
 | `accounts` | `POST /api/v1/accounts` | Create an account and its mailbox (`{ username, domainId, password, role?, useAllDomains?, aliases? }`) |
 | `accounts` | `GET /api/v1/accounts/[id]` | Get a managed account |
-| `accounts` | `PATCH /api/v1/accounts/[id]` | Update an account (`{ name, role, disabled, canManageMailboxes, forwardingEmail?, password? }`) |
+| `accounts` | `PATCH /api/v1/accounts/[id]` | Update an account (`{ name, role, disabled, canManageMailboxes, forwardingEmail?, password? }`). A key cannot point its owner's own account at a new `forwardingEmail` (`403`, `code: "reauth_required"`); that change is made in the web app, which asks for the password |
 | `mailboxes` | `GET /api/v1/mailboxes` | List managed mailboxes |
 | `mailboxes` | `POST /api/v1/mailboxes` | Create a mailbox (`{ domainId, localPart, displayName?, type?, ownerUserId? }`) |
 | `mailboxes` | `GET /api/v1/mailboxes/[id]` | Get a managed mailbox |
@@ -206,6 +206,21 @@ The account id is the user id. Each Mailflare mailbox appears as a top-level JMA
 
 `POST /api/auth/password-reset/request` with `{ email }` always answers `200 { ok: true }`; when the account exists and has a recovery email, a single-use link valid for 30 minutes is mailed there. `POST /api/auth/password-reset/confirm` with `{ token, password }` sets the password and signs the account out everywhere.
 
+### Confirming security changes
+
+Changes that would let whoever holds a session keep the account or read its mail elsewhere need the current password in the same request, and a code from the authenticator app (or a recovery code) when two-factor authentication is on. The body carries `reauth: { password, code? }` next to the route's own fields:
+
+- `PATCH /api/settings/profile` when `resetEmail` or `forwardingEmail` is set to a new address, and `PATCH /api/settings/forwarding` for a new `forwardingEmail`. Removing an address needs no proof. When the recovery address changes, the previous one is told by mail (best effort).
+- `PATCH /api/accounts/[id]` (administrators) for a new `forwardingEmail`; the administrator confirms with their own password.
+- `POST /api/routing-rules` and `POST /api/routing-rules/domain`, and `PATCH` on either rule, when a `forward` rule points at an address outside the user's mailboxes, aliases and catch-alls, and the change is new, a different target, a disabled rule switched back on, a different copy mailbox or different match criteria. Switching a rule off or saving it unchanged needs nothing.
+- `POST /api/webhooks`, and `PATCH /api/webhooks/[id]` for a new `url`, an added event or `enabled: true` on a disabled webhook.
+
+Without the proof the route answers `403 { code: "reauth_required", totpRequired, error }`; a wrong password or code gives `code: "reauth_failed"`, too many attempts `429 { code: "reauth_rate_limited" }` (per account, through `LOGIN_RATE_LIMIT`). A missing code is asked for before the password is checked. The web app shows a dialog for it and repeats the request. The installed app's header session needs the same proof.
+
+### Session mutations and origin
+
+Every route that authenticates by the session cookie refuses a `POST`, `PUT`, `PATCH` or `DELETE` that does not come from the app's own pages: the request needs `Sec-Fetch-Site: same-origin` or an `Origin` equal to the request's origin, and one that names another site (or a sibling subdomain) is refused even without a cookie (`403 { error: "Invalid origin" }`, or `401` on routes that report every missing session that way). The check is made once, in the session resolver (`resolveCurrentUser`). Requests that carry their own credentials are not affected: `X-Mailflare-Session` (the installed app), `Authorization: Bearer` (sessions and API keys), MCP, signed inbound endpoints and the sign-in, MFA, password reset and setup routes, which run before there is a session.
+
 When two-factor authentication is on, `POST /api/auth/login` returns `{ ok: true, mfaRequired: true, challengeToken }` instead of a session. `POST /api/auth/mfa/verify` with `{ challengeToken, code }` completes the sign-in; `code` is a 6-digit TOTP or one of the recovery codes. Challenges expire after 5 minutes. Enrolment, recovery codes and turning it off are under `/api/settings/mfa/*` (session auth) and always re-check the password.
 
 ## Searching
@@ -227,6 +242,8 @@ Terms combine with AND. Admins can check or rebuild the index with `GET` / `POST
 ## Real-time updates
 
 Mailflare uses a Durable Object WebSocket hub to notify connected users after an inbound message is stored. Mailbox owners, the domain administrator, and delegated users receive events for mailboxes they can access.
+
+Each socket belongs to the session that opened it. The hub checks the user's live sessions before every delivery and on the heartbeat, and closes a socket whose session was signed out, revoked or expired, or whose account was disabled (close code `1008`). Web Push and app notifications go only to subscriptions whose session still holds. The self-hosted Node runtime does not bind sockets to sessions yet.
 
 The `REALTIME` binding and its migration are declared in `wrangler.jsonc`. When a WebSocket is temporarily unavailable, the app retries the connection and uses a slower refresh until it recovers.
 

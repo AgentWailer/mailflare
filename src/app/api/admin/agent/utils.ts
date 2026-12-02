@@ -8,7 +8,6 @@ import { isPrimaryAdmin } from "@/lib/auth/admin";
 import { getAgentEnabled, getAgentProviderConfig, getAgentProviderPublicConfig, resolveAgentBaseUrl } from "@/lib/agent/provider";
 import { AGENT_SETTINGS_ID } from "@/lib/agent/provider-constants";
 import { parseAgentModelIds } from "@/lib/agent/model-ids";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 
 const providerSchema = z.object({
 	provider: z.enum(["cloudflare", "compatible"]),
@@ -37,7 +36,6 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
 	const access = await authorize(request);
 	if (access.error) return access.error;
-	if (!hasValidSessionMutationOrigin(request)) return Response.json({ error: "Invalid origin" }, { status: 403 });
 	const body = await request.json().catch(() => null);
 	const enabled = enabledSchema.safeParse(body);
 	if (enabled.success && body !== null && typeof body === "object" && Object.keys(body).length === 1) {
