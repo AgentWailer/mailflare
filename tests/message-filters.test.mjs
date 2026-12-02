@@ -229,3 +229,12 @@ test("content filters compare one readable body in live, forwarding and historic
  assert.equal(app.matchesRule(rule,{toAddress:"owner@example.test",content:app.ruleMessageContent(null,'<head><style>unrelated</style></head><p>Your receipt &amp; <b>payment</b></p>')}),true);
  assert.equal(app.matchesRule({...rule,pattern:"unrelated",matchOperator:"contains"},{toAddress:"owner@example.test",content:app.ruleMessageContent(null,'<style>unrelated</style><p>Other text</p>')}),false);
 });
+
+test("a disabled account's own forwarding rules send nothing out, and the mail is still stored",async(t)=>{
+	const f=await fixture(t);
+	assert.equal((await app.createRule(f.request("POST",input({forwardTo:verifiedTarget})))).status,200);
+	f.DB.db.exec("UPDATE users SET disabled=1, forwarding_email='account-forward@example.net' WHERE id='owner'");
+	const targets=[];
+	const result=await app.intakeIncomingMail(f.env,{from:"sender@example.org",to:"owner@example.test",raw:mime(),headers:{}},{forward:async(target)=>{targets.push(target);return true;}});
+	assert.deepEqual(targets,[]);assert.equal(result.action,"store");assert.equal(f.queued.length,1);
+});

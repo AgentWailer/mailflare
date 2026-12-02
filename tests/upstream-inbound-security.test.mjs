@@ -94,3 +94,8 @@ test("rule patterns that backtrack catastrophically are refused and never run", 
 	const result = app.domainRoutingRuleSchema.safeParse({ pattern: "x", matchField: "subject", matchOperator: "regex", matchValue: "(a+)+$", action: "store", mailboxId: "box" });
 	assert.equal(result.success, false);
 });
+
+test("large bounded repeats and chains of repeated wildcards count as backtracking risks", () => {
+	for (const pattern of ["(a{1,1000}){1,1000}", "^.*a.*b.*c.*d$", "(x{1,100})+"]) assert.equal(app.isBacktrackingRisk(pattern), true, pattern);
+	for (const pattern of [".*invoice.*", "^\\d{1,8}$", "a{2,5}b"]) assert.equal(app.isBacktrackingRisk(pattern), false, pattern);
+});

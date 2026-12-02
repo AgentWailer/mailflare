@@ -2,7 +2,7 @@ import { ruleMessageContent } from "@/lib/email/rule-content";
 import { safeErrorCategory } from "@/lib/security/logging";
 import { and, desc, asc, eq } from "drizzle-orm";
 import { getDb, type AppDatabase } from "@/db";
-import { domains, routingRules } from "@/db/schema";
+import { domains, mailboxes, routingRules, users } from "@/db/schema";
 import { cfRequest } from "@/lib/cloudflare-api";
 import { getEmailAddress } from "./address";
 import { forwardedMarker, isForwardedMarkerValid, MAILFLARE_FORWARDED_HEADER } from "./account-forwarding";
@@ -44,6 +44,10 @@ export async function forwardMatchingMailboxRules(
 ): Promise<string[]> {
 	// Mail this installation already forwarded is never forwarded again (loop guard).
 	if (await isForwardedMarkerValid(env, input.headers)) return [];
+	// A disabled account keeps receiving, but its own rules send nothing to an outside address.
+	const [owner] = await getDb(env).select({ disabled: users.disabled }).from(mailboxes)
+		.innerJoin(users, eq(mailboxes.userId, users.id)).where(eq(mailboxes.id, input.mailboxId)).limit(1);
+	if (!owner || owner.disabled) return [];
 	const marker = await forwardedMarker(env, input.headers);
 	try {
 		const db = getDb(env);
