@@ -6,9 +6,9 @@ import { isWalletPass } from "@/lib/email/wallet-pass";
 export function getAttachmentFileUrl(
 	messageId: string,
 	attachmentId: string,
-	mode: "download" | "preview" | "open" = "download",
+	mode: "download" | "preview" | "open" | "risk" | "acknowledged-download" = "download",
 ): string {
-	const suffix = mode === "open" ? "?open=1" : mode === "preview" ? "?preview=1" : "?download=1";
+	const suffix = { open: "?open=1", preview: "?preview=1", risk: "?risk=1", download: "?download=1", "acknowledged-download": "?download=1&acknowledge=1" }[mode];
 	return `/api/messages/${messageId}/attachments/${attachmentId}${suffix}`;
 }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { lazy, Suspense, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { ArrowDownToLine, FileWarning, WalletCards } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,15 +14,24 @@ import {
 import { useLanguage } from "@/components/language-provider";
 import { authFetch } from "@/lib/auth/client";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { AttachmentRisk } from "@/lib/email/attachment-risk-types";
 import type { MessageAttachmentViewerProps } from "./message-attachment-viewer-types";
+import { isFlagged, needsArchiveCheck } from "./attachment-risk-utils";
 import {
 	getAttachmentFileUrl,
 	getAttachmentPreviewKind,
 } from "./message-attachment-viewer-utils";
 
 const PdfAttachmentPreview = lazy(() => import("./pdf-attachment-preview"));
+const AttachmentRiskNotice = lazy(() => import("./attachment-risk-notice"));
 
-function AttachmentPreviewBody({ attachment, messageId, onClose }: { attachment: NonNullable<MessageAttachmentViewerProps["attachment"]>; messageId: string; onClose: () => void }) {
+/** A download link, or a disabled button while a flagged file waits for the user's agreement. */
+function DownloadLink({ href, filename, children, className, label, variant }: { href: string | null; filename: string; children: ReactNode; className?: string; label?: string; variant?: "ghost" }) {
+	if (!href) return <Button disabled variant={variant} size={variant ? "sm" : undefined} className={className} aria-label={label} title={label}>{children}</Button>;
+	return <Button asChild variant={variant} size={variant ? "sm" : undefined} className={className}><a href={href} download={filename} aria-label={label} title={label}>{children}</a></Button>;
+}
+
+function AttachmentPreviewBody({ attachment, messageId, onClose, downloadUrl }: { attachment: NonNullable<MessageAttachmentViewerProps["attachment"]>; messageId: string; onClose: () => void; downloadUrl: string | null }) {
 	const { t } = useLanguage();
 	const [textContent, setTextContent] = useState("");
 	const [textError, setTextError] = useState("");
@@ -31,7 +41,6 @@ function AttachmentPreviewBody({ attachment, messageId, onClose }: { attachment:
 
 	const previewKind = getAttachmentPreviewKind(attachment);
 	const previewUrl = getAttachmentFileUrl(messageId, attachment.id, "preview");
-	const downloadUrl = getAttachmentFileUrl(messageId, attachment.id, "download");
 
 	useEffect(() => {
 		if (previewKind !== "text") return;
@@ -103,17 +112,41 @@ function AttachmentPreviewBody({ attachment, messageId, onClose }: { attachment:
 						{t(mediaError ? "attachment.loadFailed" : "attachment.unsupported")}
 					</p>
 					{mediaError && <Button variant="outline" onClick={() => { setMediaError(false); setAttempt(value => value + 1); }}>{t("message.retry")}</Button>}
-					<Button asChild><a href={downloadUrl} download={attachment.filename}>{t("attachment.download")}</a></Button>
+					<DownloadLink href={downloadUrl} filename={attachment.filename}>{t("attachment.download")}</DownloadLink>
 				</div>
 			)}
 		</div>
 	);
 }
 
+/** The server's verdict on a file: from its name with the message, and for an archive also from its contents. */
+function useAttachmentRisk(attachment: MessageAttachmentViewerProps["attachment"], messageId: string, open: boolean) {
+	const [checked, setChecked] = useState<{ key: string; risk: AttachmentRisk | null } | null>(null);
+	const key = attachment ? `${messageId}:${attachment.id}` : "";
+	const archive = !!attachment && open && needsArchiveCheck(attachment.risk);
+	useEffect(() => {
+		if (!archive || !attachment) return;
+		const controller = new AbortController();
+		void authFetch(getAttachmentFileUrl(messageId, attachment.id, "risk"), { signal: controller.signal })
+			.then(async (response) => (response.ok ? await response.json() as AttachmentRisk : null))
+			.catch(() => null)
+			// An archive that could not be checked keeps the warning it already has.
+			.then((risk) => { if (!controller.signal.aborted) setChecked({ key, risk }); });
+		return () => controller.abort();
+	}, [archive, attachment, key, messageId]);
+	const result = checked?.key === key ? checked : null;
+	return { risk: result?.risk ?? attachment?.risk ?? null, checking: archive && !result };
+}
+
 export function MessageAttachmentViewer({ attachment, messageId, onOpenChange, open }: MessageAttachmentViewerProps) {
 	const { t } = useLanguage();
+	const { risk, checking } = useAttachmentRisk(attachment, messageId, open);
+	const [acknowledged, setAcknowledged] = useState<string | null>(null);
 	if (!attachment) return null;
-	const downloadUrl = getAttachmentFileUrl(messageId, attachment.id, "download");
+	const key = `${messageId}:${attachment.id}`;
+	const flagged = isFlagged(risk);
+	const downloadUrl = !flagged ? getAttachmentFileUrl(messageId, attachment.id, "download")
+		: acknowledged === key && !checking ? getAttachmentFileUrl(messageId, attachment.id, "acknowledged-download") : null;
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
@@ -121,12 +154,13 @@ export function MessageAttachmentViewer({ attachment, messageId, onOpenChange, o
 				<DialogHeader className="mb-0 flex shrink-0 flex-row items-center gap-2 space-y-0 border-b border-neutral-200 pb-2 pl-3 pr-14 pt-[max(8px,env(safe-area-inset-top))]">
 					<DialogTitle className="min-w-0 flex-1 truncate text-sm">{attachment.filename}</DialogTitle>
 					<DialogDescription className="sr-only">{attachment.type}</DialogDescription>
-					<Button asChild variant="ghost" size="sm" className="h-11 w-11 shrink-0 p-0">
-						<a href={downloadUrl} download={attachment.filename} aria-label={t("attachment.download")} title={t("attachment.download")}><ArrowDownToLine className="h-5 w-5" /></a>
-					</Button>
+					<DownloadLink href={downloadUrl} filename={attachment.filename} variant="ghost" className="h-11 w-11 shrink-0 p-0" label={t("attachment.download")}><ArrowDownToLine className="h-5 w-5" /></DownloadLink>
 				</DialogHeader>
 
-				<AttachmentPreviewBody key={`${messageId}:${attachment.id}`} attachment={attachment} messageId={messageId} onClose={() => onOpenChange(false)} />
+				{flagged && <Suspense fallback={null}>
+					<AttachmentRiskNotice risk={risk} checking={checking} acknowledged={acknowledged === key} onAcknowledgedChange={(value) => setAcknowledged(value ? key : null)} />
+				</Suspense>}
+				<AttachmentPreviewBody key={key} attachment={attachment} messageId={messageId} onClose={() => onOpenChange(false)} downloadUrl={downloadUrl} />
 			</DialogContent>
 		</Dialog>
 	);

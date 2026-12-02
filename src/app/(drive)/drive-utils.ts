@@ -1,5 +1,7 @@
 import { File as FileIcon, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Folder, Presentation } from "lucide-react";
 import type { DriveItemDto } from "@/lib/drive/types";
+import { assessAttachmentRisk } from "@/lib/email/attachment-risk";
+import type { AttachmentRisk } from "@/lib/email/attachment-risk-types";
 
 const extensionOf = (name: string) => name.slice(name.lastIndexOf(".") + 1).toLowerCase();
 const SPREADSHEET = /spreadsheet|ms-excel|csv/;
@@ -38,6 +40,13 @@ export function sortDriveItems<T extends Pick<DriveItemDto, "kind" | "name" | "u
 		else compared = 0;
 		return (compared || text(a.name, b.name)) * direction;
 	});
+}
+
+/** An email attachment's risk from its name and type; Drive's own files are the user's and are not judged. */
+export function driveDownloadRisk(item: Pick<DriveItemDto, "source" | "name" | "contentType">): AttachmentRisk | null {
+	if (!item.source) return null;
+	const risk = assessAttachmentRisk({ filename: item.name, type: item.contentType });
+	return risk.level === "ok" ? null : risk;
 }
 
 /** URL of a file's bytes: a Drive file, or an email attachment when the item comes from mail. */

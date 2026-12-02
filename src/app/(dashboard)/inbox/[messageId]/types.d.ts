@@ -1,3 +1,4 @@
+import type { AttachmentRisk } from "@/lib/email/attachment-risk-types";
 import type { Message } from "@/hooks/types";
 import type { ReplyContentParts } from "@/lib/email/reply-content-types";
 
@@ -24,6 +25,8 @@ export type MessageAttachment = {
 	messageId: string;
 	size: number;
 	type: string;
+	/** Set by the server when the file's name or type is risky. */
+	risk?: AttachmentRisk;
 };
 
 export type MessageBodyDisplay = ReplyContentParts & {

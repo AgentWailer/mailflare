@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DragEvent } from "react";
+import type { DragEvent, MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { HeaderSearch } from "@/components/header-search";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -19,7 +19,8 @@ import type { DriveItemDto } from "@/lib/drive/types";
 import { DRIVE_FOLDERS_EVENT, DRIVE_NEW_FOLDER_EVENT, DRIVE_REFRESH_EVENT, DRIVE_STORAGE_EVENT, DRIVE_UPLOAD_EVENT } from "../drive-events";
 import { DrivePreviewBody } from "../drive-preview";
 import { DriveShareDialog } from "../drive-share-dialog";
-import { driveFileUrl, driveIconFor, emailUrl, sortDriveItems } from "../drive-utils";
+import { driveDownloadRisk, driveFileUrl, driveIconFor, emailUrl, sortDriveItems } from "../drive-utils";
+import { describeRiskReason } from "@/components/attachment-risk-utils";
 import type { DriveSortKey } from "../drive-utils";
 import { DriveBulkActions } from "../drive-bulk-actions";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -43,6 +44,25 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { year: "numeric", month: 
 
 export default function DrivePage() {
 	const { t } = useLanguage();
+	/** A risky email attachment is downloaded only after the user has seen why it is flagged. */
+	const guardDownload = (item: DriveItemDto) => (event: MouseEvent<HTMLAnchorElement>) => {
+		const risk = driveDownloadRisk(item);
+		if (!risk) return;
+		event.preventDefault();
+		const href = event.currentTarget.href;
+		void confirmDialog({
+			title: t("attachment.risk.confirm"),
+			description: risk.reasons.map((reason) => describeRiskReason(t, reason)).join(" "),
+			confirmLabel: t("drive.download"),
+			destructive: true,
+		}).then((confirmed) => {
+			if (!confirmed) return;
+			// The file is a download (Content-Disposition: attachment), so following the link keeps the page.
+			const link = document.createElement("a");
+			link.href = `${href}&acknowledge=1`;
+			link.click();
+		});
+	};
 	const router = useRouter();
 	const params = useSearchParams();
 	const view = params.get("view") ?? "my";
@@ -352,7 +372,7 @@ export default function DrivePage() {
 										<DropdownMenu.Portal>
 											<DropdownMenu.Content align="end" sideOffset={4} className="z-[200] min-w-52 rounded-xl border border-neutral-200 bg-white p-1.5 shadow-xl">
 												{!item.trashedAt && <DropdownMenu.Item className={menuItemClass} onSelect={() => open(item)}>{t("drive.open")}</DropdownMenu.Item>}
-												{item.kind === "file" && !(item.source && item.trashedAt) && <DropdownMenu.Item asChild className={menuItemClass}><a href={driveFileUrl(item, true)}><Download size={16} />{t("drive.download")}</a></DropdownMenu.Item>}
+												{item.kind === "file" && !(item.source && item.trashedAt) && <DropdownMenu.Item asChild className={menuItemClass}><a href={driveFileUrl(item, true)} onClick={guardDownload(item)}><Download size={16} />{t("drive.download")}</a></DropdownMenu.Item>}
 												{item.source && !item.trashedAt && <DropdownMenu.Item asChild className={menuItemClass}><a href={emailUrl(item.source)} target="_blank" rel="noopener noreferrer"><Mail size={16} />{t("drive.openEmail")}</a></DropdownMenu.Item>}
 												{item.role === "owner" && !item.trashedAt && <DropdownMenu.Item className={menuItemClass} onSelect={() => setSharing(item)}><Share2 size={16} />{t("drive.share")}</DropdownMenu.Item>}
 												{canEditDrive(item.role) && !item.trashedAt && <DropdownMenu.Item className={menuItemClass} onSelect={() => setNaming({ mode: "rename", item, value: item.name })}><Pencil size={16} />{t("drive.rename")}</DropdownMenu.Item>}
@@ -391,10 +411,10 @@ export default function DrivePage() {
 								<span className="truncate text-base font-medium">{preview.name}</span>
 								<span className="flex shrink-0 items-center gap-1">
 									{preview.source && <a href={emailUrl(preview.source)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 rounded-full px-3 py-2 text-sm hover:bg-[rgb(255_255_255/0.15)]"><Mail size={16} />{t("drive.openEmail")}<ExternalLink size={12} /></a>}
-									<a href={driveFileUrl(preview, true)} aria-label={t("drive.download")} className="rounded-full p-2 hover:bg-[rgb(255_255_255/0.15)]"><Download size={18} /></a>
+									<a href={driveFileUrl(preview, true)} onClick={guardDownload(preview)} aria-label={t("drive.download")} className="rounded-full p-2 hover:bg-[rgb(255_255_255/0.15)]"><Download size={18} /></a>
 								</span>
 							</DialogTitle>
-							<div className="min-h-0 flex-1 p-3 pt-0"><DrivePreviewBody src={driveFileUrl(preview)} downloadHref={driveFileUrl(preview, true)} contentType={preview.contentType} name={preview.name} /></div>
+							<div className="min-h-0 flex-1 p-3 pt-0"><DrivePreviewBody src={driveFileUrl(preview)} downloadHref={driveFileUrl(preview, true)} onDownload={guardDownload(preview)} contentType={preview.contentType} name={preview.name} /></div>
 						</div>
 					)}
 				</DialogContent>
