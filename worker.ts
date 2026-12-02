@@ -1,5 +1,6 @@
 import { pruneMailChanges } from "./src/lib/app-sync/prune";
 import { refreshPlannerStatistics } from "./src/lib/maintenance/planner-statistics";
+import { isRawSweepSlot, sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper";
 import { recordFinalQueueFailure } from "./src/lib/queues/failures";
 import { processDatabaseBackup, recoverDatabaseBackups } from "./src/lib/backups/runner";
 import { safeErrorCategory } from "./src/lib/security/logging";
@@ -178,5 +179,7 @@ export default {
 		if (controller.cron === "0 2 * * *") ctx.waitUntil(runDriveTrashRetention(env, new Date(controller.scheduledTime)));
 		if (controller.cron === "0 2 * * *") ctx.waitUntil(pruneMailChanges(env, new Date(controller.scheduledTime)));
 		if (controller.cron === "0 2 * * *") ctx.waitUntil(refreshPlannerStatistics(env));
+		const scheduledAt = new Date(controller.scheduledTime);
+		if (controller.cron === "*/5 * * * *" && isRawSweepSlot(scheduledAt)) ctx.waitUntil(sweepOrphanedRawMail(env, scheduledAt).catch((error) => console.error("Raw mail sweep failed", { error: safeErrorCategory(error) })));
 	},
 } satisfies ExportedHandler<CloudflareEnv>;

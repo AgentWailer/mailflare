@@ -60,6 +60,12 @@ test("B2Bucket speaks S3: put, get, range, head, delete, multipart", async () =>
 			return send(200, "<CompleteMultipartUploadResult></CompleteMultipartUploadResult>");
 		}
 		if (req.method === "DELETE" && url.searchParams.has("uploadId")) { uploads.delete("u1"); return send(204); }
+		if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
+			const prefix = url.searchParams.get("prefix") ?? "", startAfter = url.searchParams.get("start-after") ?? "";
+			const max = Number(url.searchParams.get("max-keys")), keys = [...objects.keys()].filter((name) => name.startsWith(prefix) && name > startAfter).sort();
+			const page = keys.slice(0, max), truncated = keys.length > max;
+			return send(200, `<ListBucketResult><IsTruncated>${truncated}</IsTruncated>${page.map((name) => `<Contents><Key>${name}</Key><LastModified>2026-11-01T00:00:00.000Z</LastModified><Size>${objects.get(name).body.length}</Size></Contents>`).join("")}${truncated ? "<NextContinuationToken>next</NextContinuationToken>" : ""}</ListBucketResult>`);
+		}
 		if (req.method === "PUT") { objects.set(key, { body, type: req.headers["content-type"], meta: req.headers["x-amz-meta-note"] }); return send(200, "", { ETag: '"abc"' }); }
 		if (req.method === "DELETE") { objects.delete(key); return send(204); }
 		const object = objects.get(key);
@@ -97,6 +103,13 @@ test("B2Bucket speaks S3: put, get, range, head, delete, multipart", async () =>
 		assert.equal(await bucket.get("missing"), null);
 		assert.equal((await bucket.head("raw/a b.eml")).size, 11);
 		assert.equal(await bucket.head("missing"), null);
+
+		await bucket.put("inbound/1.eml", "one");
+		await bucket.put("inbound/2.eml", "two");
+		const listed = await bucket.list({ prefix: "inbound/", startAfter: "inbound/1.eml", limit: 1 });
+		assert.deepEqual(listed.objects.map((object) => [object.key, object.size, object.uploaded.toISOString()]), [["inbound/2.eml", 3, "2026-11-01T00:00:00.000Z"]]);
+		assert.equal(listed.truncated, false);
+		assert.equal((await bucket.list({ prefix: "inbound/", limit: 1 })).cursor, "next");
 
 		await bucket.delete(["raw/a b.eml", "never-existed"]);
 		assert.equal(await bucket.get("raw/a b.eml"), null);
