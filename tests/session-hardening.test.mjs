@@ -146,8 +146,8 @@ test("an administrator confirms a managed account's new forwarding address; an A
 	assert.equal((await app.patchAccount(f.browser("PATCH", "/api/accounts/anna", { ...edit, reauth: { password: PASSWORD } }), params("anna"))).status, 200);
 	assert.equal(f.DB.db.prepare("SELECT forwarding_email AS v FROM users WHERE id='anna'").get().v, "thief@else.test");
 
-	const key = app.generateApiKey();
-	await app.getDb(f.env).insert(app.apiKeys).values({ id: "key", userId: "owner", name: "automation", prefix: key.prefix, keyHash: key.hash, scopes: JSON.stringify(["accounts"]) });
+	const key = await app.generateApiKey();
+	await app.getDb(f.env).insert(app.apiKeys).values({ id: "key", userId: "owner", name: "automation", prefix: key.prefix, keyHash: key.hash, keySha256: key.sha256, scopes: JSON.stringify(["accounts"]) });
 	const viaKey = (id, body) => app.patchApiAccount(new Request(ORIGIN + "/api/v1/accounts/" + id, { method: "PATCH", headers: { Authorization: "Bearer " + key.fullKey, "Content-Type": "application/json" }, body: JSON.stringify(body) }), params(id));
 	assert.equal((await viaKey("anna", { ...edit, forwardingEmail: "other@else.test" })).status, 200, "a key keeps managing the accounts it manages, without a browser origin");
 	const own = await answer(await viaKey("owner", { name: "Owner", role: "admin", disabled: false, canManageMailboxes: true, forwardingEmail: "thief@else.test" }));

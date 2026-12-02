@@ -4,6 +4,7 @@ import { clearMailboxesCache } from "@/components/mailbox-provider-utils";
 import { authFetch } from "@/lib/auth/client";
 import { throwIfReauthRequired, withReauthProof } from "@/lib/auth/reauth-client";
 import type { ReauthProof } from "@/lib/auth/step-up-types";
+import type { IdentityConfirmation } from "./identity-confirm-fields-types";
 import type {
 	CurrentMailboxFormResponse,
 	ForwardingEmailResponse,
@@ -125,11 +126,11 @@ export async function updatePassword(currentPassword: string, newPassword: strin
 }
 
 /** An API key limited to the JMAP scope, for external mail apps. */
-export async function createJmapApiKey(name: string, mailboxIds: string[]): Promise<string> {
+export async function createJmapApiKey(name: string, mailboxIds: string[], confirmation: IdentityConfirmation): Promise<string> {
 	const res = await authFetch("/api/api-keys", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ name, scopes: ["jmap"], mailboxIds }),
+		body: JSON.stringify({ name, scopes: ["jmap"], mailboxIds, ...confirmation }),
 	});
 	const data = (await res.json().catch(() => ({}))) as { key?: string; error?: unknown };
 	if (!res.ok || !data.key) throw new Error(typeof data.error === "string" ? data.error : "Could not create a key");
@@ -180,11 +181,11 @@ export async function disableMfa(password: string, code: string): Promise<void> 
 	if (!res.ok) throw new Error(errorMessage(data, "Could not turn off two-factor authentication"));
 }
 
-export async function regenerateRecoveryCodes(password: string): Promise<string[]> {
+export async function regenerateRecoveryCodes(password: string, code: string): Promise<string[]> {
 	const res = await authFetch("/api/settings/mfa/recovery-codes", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ password }),
+		body: JSON.stringify({ password, code }),
 	});
 	const data = (await res.json()) as MfaRecoveryCodesResponse;
 	if (!res.ok || !data.recoveryCodes) throw new Error(errorMessage(data, "Could not generate new codes"));

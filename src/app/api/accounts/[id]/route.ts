@@ -12,6 +12,7 @@ import { selectAccountById, updateAccountCredentials } from "./utils";
 import { deleteUserSessions } from "@/lib/auth/session";
 import { authorizeSecurityChange } from "@/lib/auth/step-up";
 import { pointsToNewAddress } from "@/lib/auth/step-up-utils";
+import { revokeUserCredentials } from "@/lib/auth/credentials";
 import { deleteManagedAccount } from "./delete";
 
 export async function GET(request: Request, { params }: AccountRouteParams) {
@@ -85,8 +86,9 @@ export async function PATCH(request: Request, { params }: AccountRouteParams) {
 		if (seatError) return NextResponse.json({ error: seatError }, { status: 403 });
 	}
 	await updateAccountCredentials(db, id, { name: parsed.data.name, password: parsed.data.password ?? null });
-	// A password set by an admin is a reset: whoever held the old one is signed out.
-	if (parsed.data.password || (parsed.data.disabled && !account.isPrimaryAdmin)) await deleteUserSessions(access.env, id);
+	// A password set by an admin is a reset: sessions and API keys made with the old one end.
+	if (parsed.data.password) await revokeUserCredentials(access.env, id);
+	else if (parsed.data.disabled && !account.isPrimaryAdmin) await deleteUserSessions(access.env, id);
 	// The primary admin always stays an enabled admin; only a transfer can move the role.
 	const role = account.isPrimaryAdmin ? "admin" : actorIsPrimary ? parsed.data.role : account.role;
 	const disabled = account.isPrimaryAdmin ? false : parsed.data.disabled;

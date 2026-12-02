@@ -9,12 +9,15 @@ import { isPrimaryAdmin } from "@/lib/auth/admin";
 import { generateApiKey, parseScopes, scopesToJson } from "@/lib/api-keys";
 import { ADMIN_API_KEY_SCOPES } from "@/lib/api/scopes";
 import { newId } from "@/lib/ids";
+import { confirmCurrentUser, secondFactorFailureResponse } from "@/lib/auth/second-factor";
+import { identityConfirmationFields } from "@/lib/validators";
 
 const adminScopes = new Set<string>(ADMIN_API_KEY_SCOPES);
 const createKeySchema = z.object({
 	name: z.string().trim().min(1).max(100),
 	scopes: z.array(z.enum([...ADMIN_API_KEY_SCOPES])).min(1),
 	mcpAllowed: z.boolean().default(false),
+	...identityConfirmationFields,
 });
 
 async function authorize(request: Request) {
@@ -45,8 +48,10 @@ export async function POST(request: Request) {
 	if (access.error) return access.error;
 	const parsed = createKeySchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+	const confirmed = await confirmCurrentUser(access.env, request, access.user!, parsed.data);
+	if (!confirmed.ok) return secondFactorFailureResponse(confirmed);
 	const db = getDb(access.env);
-	const { fullKey, prefix, hash } = generateApiKey();
+	const { fullKey, prefix, hash, sha256 } = await generateApiKey();
 	const id = newId("key");
 	await db.insert(apiKeys).values({
 		id,
@@ -55,6 +60,7 @@ export async function POST(request: Request) {
 		name: parsed.data.name,
 		prefix,
 		keyHash: hash,
+		keySha256: sha256,
 		scopes: scopesToJson([...new Set(parsed.data.scopes)]),
 	});
 	return NextResponse.json({ key: fullKey });

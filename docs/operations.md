@@ -66,7 +66,12 @@ recovering data to replacement resources.
    that requires them: for example, 0083 adds `messages.reply_to`, and 0084 adds
    `messages.header_metadata`. The same holds for `0085_mail_changes`,
    `0086_device_sessions` and `0087_app_devices`, which the iOS app's routes read (`docs/ios-app.md`);
-   the web interface works without them. A code-only release with no pending migrations
+   the web interface works without them. `0088_auth_hardening` adds `users.totp_last_step`,
+   `users.mfa_failed_attempts`, `users.mfa_failure_window_started_at`,
+   `login_challenges.failed_attempts` and `api_keys.key_sha256` with its unique index;
+   every signed-in request reads the `users` columns, so apply it with
+   `npx wrangler d1 migrations apply DB --remote` **before** the code that contains it deploys.
+   The previous release keeps working on the migrated schema. A code-only release with no pending migrations
    needs no D1 change.
 
    ```sh
@@ -131,6 +136,12 @@ OAuth authorization server. Mailflare verifies the signed Access identity and a
 separately approved local account/key grant. An Access login alone does not grant
 mailbox access. Choose OAuth in the client's actual connection controls; pasting
 an MCP URL into a chat does not install a connection.
+
+A password change or reset, and turning two-factor sign-in off, revoke every API
+key of the account. The ChatGPT OAuth grant is bound to an MCP key, so it ends
+too: create a new MCP key and link it again under Settings → API keys. The iPhone
+app's device session ends as well and the app asks to sign in again. Creating a
+key asks for the current password, and a code when two-factor sign-in is on.
 
 Compatible local clients can use dedicated scoped Bearer keys. Keep keys out of
 prompts and URLs. Read/draft MCP tools do not require an AI model. Sending requires

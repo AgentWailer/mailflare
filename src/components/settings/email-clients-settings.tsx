@@ -10,6 +10,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createJmapApiKey } from "./utils";
+import { IdentityConfirmFields } from "./identity-confirm-fields";
+import { EMPTY_IDENTITY_CONFIRMATION, isIdentityConfirmationComplete } from "./identity-confirm-fields-utils";
 
 /** Upper bound `POST /api/api-keys` places on `mailboxIds`. */
 const MAX_KEY_MAILBOXES = 30;
@@ -33,6 +35,7 @@ export function EmailClientsSettings() {
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [copied, setCopied] = useState<string | null>(null);
+	const [confirmation, setConfirmation] = useState(EMPTY_IDENTITY_CONFIRMATION);
 	const server = typeof window !== "undefined" ? window.location.origin : "";
 
 	async function submit(event: React.FormEvent) {
@@ -40,8 +43,9 @@ export function EmailClientsSettings() {
 		setBusy(true);
 		setError(null);
 		try {
-			setKey(await createJmapApiKey(name.trim() || t("emailClients.defaultName"), mailboxIds));
+			setKey(await createJmapApiKey(name.trim() || t("emailClients.defaultName"), mailboxIds, confirmation));
 			setName("");
+			setConfirmation(EMPTY_IDENTITY_CONFIRMATION);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : t("emailClients.createFailed"));
 		} finally {
@@ -74,7 +78,7 @@ export function EmailClientsSettings() {
 							<Label htmlFor="jmap-key-name">{t("emailClients.deviceName")}</Label>
 							<Input id="jmap-key-name" value={name} onChange={(event) => setName(event.target.value)} placeholder={t("emailClients.devicePlaceholder")} />
 						</div>
-						<Button type="submit" disabled={busy || isLoading || !mailboxIds.length || mailboxIds.length > MAX_KEY_MAILBOXES}>
+						<Button type="submit" disabled={busy || isLoading || !mailboxIds.length || mailboxIds.length > MAX_KEY_MAILBOXES || !isIdentityConfirmationComplete(confirmation)}>
 							<KeyRound className="h-4 w-4" />
 							{busy ? t("emailClients.creating") : t("emailClients.create")}
 						</Button>
@@ -98,6 +102,7 @@ export function EmailClientsSettings() {
 						)}
 						<p className="text-xs text-neutral-500">{t("emailClients.aliasLimit", { max: MAX_KEY_MAILBOXES })}</p>
 					</fieldset>
+					<IdentityConfirmFields idPrefix="jmap-key-confirm" value={confirmation} onChange={setConfirmation} />
 					{error && <p className="w-full text-sm text-red-600">{error}</p>}
 				</form>
 			)}

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { verifySecondFactor } from "@/lib/auth/mfa";
+import { checkSecondFactor } from "@/lib/auth/mfa";
+import { releaseSecondFactorAttempt, reserveSecondFactorAttempt } from "@/lib/auth/second-factor-attempts";
 import { verifyPassword } from "@/lib/auth/password";
 import { readReauthProof, reauthErrorBody } from "./step-up-utils";
 import type { ReauthErrorCode, ReauthUser } from "./step-up-types";
@@ -36,6 +37,13 @@ export async function authorizeSecurityChange(env: CloudflareEnv, user: ReauthUs
 	if (!proof || (totpRequired && !proof.code)) return refuse("reauth_required", totpRequired);
 	if (!(await allowReauthAttempt(env, user.id))) return refuse("reauth_rate_limited", totpRequired);
 	if (!user.passwordHash || !verifyPassword(proof.password, user.passwordHash)) return refuse("reauth_failed", totpRequired);
-	if (totpRequired && !(await verifySecondFactor(env, user, proof.code ?? ""))) return refuse("reauth_failed", totpRequired);
+	if (!totpRequired) return null;
+	// The code goes through the same per-account limit and single use as a sign-in (second-factor.ts):
+	// five wrong codes per 15 minutes across every path, and a TOTP code is accepted only once.
+	const reservation = await reserveSecondFactorAttempt(env, user.id);
+	if (!reservation.ok) return refuse(reservation.reason === "locked" ? "reauth_rate_limited" : "reauth_failed", totpRequired);
+	const check = await checkSecondFactor(env, reservation.user, proof.code ?? "");
+	if (!check.ok) return refuse("reauth_failed", totpRequired);
+	await releaseSecondFactorAttempt(env, user.id);
 	return null;
 }
