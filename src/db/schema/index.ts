@@ -39,6 +39,11 @@ export const users = sqliteTable("users", {
 	totpSecret: text("totp_secret"),
 	totpEnabled: integer("totp_enabled", { mode: "boolean" }).notNull().default(false),
 	totpConfirmedAt: integer("totp_confirmed_at", { mode: "timestamp" }),
+	/** The last accepted TOTP time step; a code at or below it is refused, so each code works once. */
+	totpLastStep: integer("totp_last_step"),
+	/** Wrong second-factor codes in the window that started at `mfaFailureWindowStartedAt`, across every challenge and address. */
+	mfaFailedAttempts: integer("mfa_failed_attempts").notNull().default(0),
+	mfaFailureWindowStartedAt: integer("mfa_failure_window_started_at", { mode: "timestamp" }),
 	createdByUserId: text("created_by_user_id").references((): AnySQLiteColumn => users.id, { onDelete: "set null" }),
 	createdAt: integer("created_at", { mode: "timestamp" })
 		.notNull()
@@ -245,14 +250,20 @@ export const apiKeys = sqliteTable("api_keys", {
 		.references(() => users.id, { onDelete: "cascade" }),
 	name: text("name").notNull(),
 	prefix: text("prefix").notNull(),
+	/** bcrypt of the key. Kept on every key so an older release can still verify it. */
 	keyHash: text("key_hash").notNull(),
+	/**
+	 * SHA-256 hex of the key, which requests are verified with. A key issued before it
+	 * existed gets it on its first successful bcrypt check.
+	 */
+	keySha256: text("key_sha256"),
 	scopes: text("scopes").notNull(),
 	mailboxScopeEnabled: integer("mailbox_scope_enabled", { mode: "boolean" }).notNull().default(false),
 	createdAt: integer("created_at", { mode: "timestamp" })
 		.notNull()
 		.$defaultFn(() => new Date()),
 	lastUsedAt: integer("last_used_at", { mode: "timestamp" }),
-});
+}, (t) => [uniqueIndex("api_keys_key_sha256_idx").on(t.keySha256)]);
 
 export const messages = sqliteTable(
 	"messages",
@@ -724,6 +735,8 @@ export const loginChallenges = sqliteTable("login_challenges", {
 		.references(() => users.id, { onDelete: "cascade" }),
 	tokenHash: text("token_hash").notNull().unique(),
 	expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
+	/** Codes tried against this challenge; after five it is burnt. */
+	failedAttempts: integer("failed_attempts").notNull().default(0),
 	createdAt: integer("created_at", { mode: "timestamp" })
 		.notNull()
 		.$defaultFn(() => new Date()),

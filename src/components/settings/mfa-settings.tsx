@@ -281,6 +281,7 @@ function DisableDialog({ open, onOpenChange, onDone }: { open: boolean; onOpenCh
 function RecoveryCodesDialog({ open, onOpenChange, onDone }: { open: boolean; onOpenChange: (open: boolean) => void; onDone: () => Promise<void> }) {
 	const { t } = useLanguage();
 	const [password, setPassword] = useState("");
+	const [code, setCode] = useState("");
 	const [codes, setCodes] = useState<string[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -290,8 +291,9 @@ function RecoveryCodesDialog({ open, onOpenChange, onDone }: { open: boolean; on
 		setBusy(true);
 		setError(null);
 		try {
-			setCodes(await regenerateRecoveryCodes(password));
+			setCodes(await regenerateRecoveryCodes(password, code));
 			setPassword("");
+			setCode("");
 			await onDone();
 		} catch (err) {
 			setError(err instanceof Error ? err.message : t("mfa.generateFailed"));
@@ -327,6 +329,10 @@ function RecoveryCodesDialog({ open, onOpenChange, onDone }: { open: boolean; on
 						<div className="space-y-2">
 							<Label htmlFor="rc-password">{t("common.password")}</Label>
 							<Input id="rc-password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />
+						</div>
+						<div className="space-y-2">
+							<Label htmlFor="rc-code">{t("mfa.code")}</Label>
+							<Input id="rc-code" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} required />
 						</div>
 						{error && <p className="text-sm text-red-600">{error}</p>}
 						<Button type="submit" disabled={busy}>{busy ? t("common.pleaseWait") : t("mfa.generate")}</Button>
