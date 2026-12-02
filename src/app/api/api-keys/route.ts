@@ -10,12 +10,14 @@ import { API_KEY_SCOPES } from "@/lib/api/scopes";
 import { newId } from "@/lib/ids";
 import { ADMIN_API_KEY_SCOPES } from "@/lib/api/scopes";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { confirmCurrentUser, secondFactorFailureResponse } from "@/lib/auth/second-factor";
+import { identityConfirmationFields } from "@/lib/validators";
 
 const createKeySchema = z.object({
 	name: z.string().trim().min(1).max(100),
 	scopes: z.array(z.enum([...API_KEY_SCOPES])).min(1),
 	mailboxIds: z.array(z.string().min(1)).max(30),
+	...identityConfirmationFields,
 });
 
 export async function GET(request: Request) {
@@ -43,17 +45,19 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
 	const env = getEnv();
 	const user = await requireUser(env, request);
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const parsed = createKeySchema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	}
 
-	const { fullKey, prefix, hash } = generateApiKey();
 	const db = getDb(env);
 	const mailboxIds = [...new Set(parsed.data.mailboxIds)];
 	if (!mailboxIds.length && parsed.data.scopes.some((scope) => !scope.startsWith("calendar:"))) return NextResponse.json({ error: "Choose a mailbox for mail permissions" }, { status: 400 });
 	for (const mailboxId of mailboxIds) if (!(await getMailboxAccessLevel(db, user, mailboxId))?.canRead) return NextResponse.json({ error: "Mailbox not found" }, { status: 403 });
+	// A key outlives the session, so a stolen session alone must not be able to mint one.
+	const confirmed = await confirmCurrentUser(env, request, user, parsed.data);
+	if (!confirmed.ok) return secondFactorFailureResponse(confirmed);
+	const { fullKey, prefix, hash, sha256 } = await generateApiKey();
 	const id = newId("key");
 	await db.insert(apiKeys).values({
 		id,
@@ -61,6 +65,7 @@ export async function POST(request: Request) {
 		name: parsed.data.name,
 		prefix,
 		keyHash: hash,
+		keySha256: sha256,
 		scopes: scopesToJson([...new Set(parsed.data.scopes)]),
 		mailboxScopeEnabled: true,
 	});
@@ -72,7 +77,6 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
 	const env = getEnv();
 	const user = await requireUser(env, request);
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const id = new URL(request.url).searchParams.get("id");
 	if (!id) return NextResponse.json({ error: "Key required" }, { status: 400 });
 	const db = getDb(env);

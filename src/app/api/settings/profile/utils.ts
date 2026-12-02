@@ -1,7 +1,6 @@
 import { updateProfileSchema } from "@/lib/validators";
 import type { UpdateProfileInput } from "./types";
 
-export async function parseUpdateProfileRequest(request: Request): Promise<UpdateProfileInput> {
-	const body = await request.json();
+export function parseUpdateProfileBody(body: unknown): UpdateProfileInput {
 	return updateProfileSchema.parse(body);
 }

@@ -4,7 +4,6 @@ import { z } from "zod";
 import { getEnv } from "@/lib/cloudflare";
 import { requireUser } from "@/lib/auth/cookies";
 import { canManageDomains } from "@/lib/auth/admin";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getAwsConfig } from "@/lib/aws/config";
 import { getSesReceivingView } from "@/lib/aws/ses-receiving";
 import { getDomainForUser } from "@/lib/domains/service";
@@ -44,7 +43,6 @@ export async function POST(request: Request, { params }: Params) {
 	const env = getEnv();
 	const user = await requireUser(env, request);
 	if (!canManageDomains(user)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const domain = await getDomainForUser(env, getDomainRegistryOwnerId(user), id);
 	if (!domain) return NextResponse.json({ error: "Not found" }, { status: 404 });
 	const provider = providerSchema.safeParse(rawProvider);

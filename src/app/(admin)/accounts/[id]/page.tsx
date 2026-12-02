@@ -11,6 +11,7 @@ import { ProgressiveAvatarImage } from "@/components/progressive-avatar-image";
 import { Label } from "@/components/ui/label";
 import { AccountStatus } from "@/components/accounts/account-status";
 import { DeleteAccountDialog } from "@/components/accounts/delete-account-dialog";
+import { isReauthCancelled, useReauth } from "@/components/reauth/use-reauth";
 import type { ManagedAccount } from "./types";
 import {
 	fetchManagedAccount,
@@ -26,6 +27,7 @@ export default function AccountDetailsPage() {
 	const [saving, setSaving] = useState(false);
 	const [message, setMessage] = useState<string | null>(null);
 	const [avatarVersion, setAvatarVersion] = useState(0);
+	const reauth = useReauth();
 
 	useEffect(() => {
 		void fetchManagedAccount(id)
@@ -38,9 +40,11 @@ export default function AccountDetailsPage() {
 		setSaving(true);
 		setMessage(null);
 		try {
-			await saveManagedAccount(account);
+			// A new forwarding address asks for the administrator's own password (and code) first.
+			await reauth.run((proof) => saveManagedAccount(account, proof));
 			setMessage(t("account.updated"));
 		} catch (error) {
+			if (isReauthCancelled(error)) return;
 			setMessage(error instanceof Error ? error.message : t("account.updateFailed"));
 		} finally {
 			setSaving(false);
@@ -137,6 +141,7 @@ export default function AccountDetailsPage() {
 			{message && <p className="text-sm text-neutral-500">{message}</p>}
 			{account.deletable && <DeleteAccountDialog accountId={account.id} email={account.email} />}
 			{account.isPrimaryAdmin && <p className="text-sm text-neutral-500">{t("account.delete.primaryProtected")}</p>}
+			{reauth.dialog}
 		</div>
 	);
 }

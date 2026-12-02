@@ -13,7 +13,9 @@ import {
 	listDomainRules,
 	toRuleColumns,
 } from "@/lib/domains/routing-rules";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { authorizeSecurityChange } from "@/lib/auth/step-up";
+import { forwardRuleWidens } from "@/lib/routing/forward-proof-utils";
+import { isExternalForwardTarget } from "@/lib/routing/forward-proof";
 
 export async function GET(request: Request) {
 	const env = getEnv();
@@ -48,8 +50,8 @@ export async function POST(request: Request) {
 	const auth = await requireSessionUser(env, request);
 	if (auth.error) return auth.error;
 	const user = auth.user;
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-	const parsed = domainRoutingRuleSchema.safeParse(await request.json());
+	const body: unknown = await request.json().catch(() => null);
+	const parsed = domainRoutingRuleSchema.safeParse(body);
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	}
@@ -67,12 +69,19 @@ export async function POST(request: Request) {
 		return NextResponse.json({ error: "Mailbox access is required for the destination" }, { status: 403 });
 	}
 
+	// A forward to an address outside the user's own mail copies matching mail there: confirm it.
+	const columns = toRuleColumns(parsed.data);
+	if (columns.forwardTo && forwardRuleWidens(null, columns) && await isExternalForwardTarget(db, user, columns.forwardTo)) {
+		const refused = await authorizeSecurityChange(env, user, body);
+		if (refused) return refused;
+	}
+
 	const id = newId("rule");
 	await db.insert(routingRules).values({
 		id,
 		userId: user.id,
 		domainId: parsed.data.domainId,
-		...toRuleColumns(parsed.data),
+		...columns,
 	});
 
 	return NextResponse.json({ id });

@@ -4,7 +4,6 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { requireSessionUser } from "@/lib/api/auth";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getEnv } from "@/lib/cloudflare";
 import { readJsonBody } from "@/lib/http/request";
 import { listAccessibleMailboxes } from "@/lib/mailboxes/access";
@@ -33,7 +32,6 @@ export async function POST(request: Request) {
 	const env = getEnv();
 	const { user, error } = await requireSessionUser(env, request);
 	if (error) return error;
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const payload = schema.safeParse(await readJsonBody(request, 16384).catch(() => null));
 	if (!payload.success) return NextResponse.json({ error: "Invalid read-all scope" }, { status: 400 });
 	const input = payload.data;

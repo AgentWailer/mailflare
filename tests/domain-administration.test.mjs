@@ -52,7 +52,7 @@ async function fixture(t) {
 	const sessions = {}, keys = {};
 	for (const id of ["delegate", "member", "foreign"]) {
 		sessions[id] = await app.createSession(globalThis.__mailflareNodeEnv, id);
-		const key = app.generateApiKey();
+		const key = await app.generateApiKey();
 		DB.db.prepare("INSERT INTO api_keys(id,user_id,name,prefix,key_hash,scopes,created_at) VALUES(?,?,?,?,?,?,1)").run("key-" + id, id, "Test", key.prefix, key.hash, '["domains"]');
 		keys[id] = key.fullKey;
 	}

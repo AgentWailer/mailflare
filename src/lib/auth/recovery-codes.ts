@@ -32,18 +32,16 @@ export async function issueRecoveryCodes(env: CloudflareEnv, userId: string): Pr
 	return codes;
 }
 
-/** Burn a code if it is one of the user's unused ones. */
+/** Burn a code if it is one of the user's unused ones. One conditional update, so a code works once even when sent twice at the same time. */
 export async function consumeRecoveryCode(env: CloudflareEnv, userId: string, code: string): Promise<boolean> {
 	const db = getDb(env);
 	const codeHash = await hashSessionToken(normalizeRecoveryCode(code));
-	const [row] = await db
-		.select({ id: mfaRecoveryCodes.id })
-		.from(mfaRecoveryCodes)
+	const used = await db
+		.update(mfaRecoveryCodes)
+		.set({ usedAt: new Date() })
 		.where(and(eq(mfaRecoveryCodes.userId, userId), eq(mfaRecoveryCodes.codeHash, codeHash), isNull(mfaRecoveryCodes.usedAt)))
-		.limit(1);
-	if (!row) return false;
-	await db.update(mfaRecoveryCodes).set({ usedAt: new Date() }).where(eq(mfaRecoveryCodes.id, row.id));
-	return true;
+		.returning({ id: mfaRecoveryCodes.id });
+	return used.length > 0;
 }
 
 export async function countUnusedRecoveryCodes(env: CloudflareEnv, userId: string): Promise<number> {

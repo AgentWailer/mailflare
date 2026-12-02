@@ -16,7 +16,7 @@ import { processOutboundQueue, recoverOutboundJobs, type OutboundQueueMessage } 
 import { isInboundQueueMessage, isWebhookRetryMessage } from "./worker-utils";
 import { processWebhookRetry, type WebhookRetryMessage } from "./src/lib/email/webhooks";
 import { resolveIncomingMail, forwardMessage } from "./src/lib/email/incoming";
-import { getUserFromSession } from "./src/lib/auth/session";
+import { getSessionUser } from "./src/lib/auth/session";
 import { getSessionTokenFromRequest } from "./src/lib/realtime/utils";
 import { inboundAttachmentLimitReasonFromRaw } from "./src/lib/email/inbound-attachments";
 import { hasValidSessionMutationOrigin } from "./src/lib/auth/origin";
@@ -49,14 +49,17 @@ export default {
 				return new Response("Invalid origin", { status: 403 });
 			}
 
-			const user = await getUserFromSession(env, getSessionTokenFromRequest(request));
-			if (!user || user.disabled) {
+			const signedIn = await getSessionUser(env, getSessionTokenFromRequest(request));
+			if (!signedIn || signedIn.user.disabled) {
 				return new Response("Unauthorized", { status: 401 });
 			}
+			const { user, sessionId } = signedIn;
 
 			const hub = env.REALTIME.getByName(user.id);
 			const hubRequest = new Request("https://mailflare-realtime/connect", request);
 			hubRequest.headers.set("X-Mailflare-Realtime-User", user.id);
+			// The socket belongs to this session: it stops receiving once the session ends.
+			hubRequest.headers.set("X-Mailflare-Realtime-Session", sessionId);
 			return hub.fetch(hubRequest);
 		}
 

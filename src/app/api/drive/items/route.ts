@@ -84,7 +84,7 @@ async function trimToSharedRoot(db: Parameters<typeof getDriveRole>[0], userId: 
 
 /** Creates a folder. */
 export async function POST(request: Request) {
-	const auth = await authorizeDrive(request, true);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return auth.error;
 	const { db, user } = auth;
 	const body = await request.json().catch(() => ({})) as { name?: unknown; parentId?: unknown };

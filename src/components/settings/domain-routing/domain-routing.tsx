@@ -37,6 +37,7 @@ import {
 	ruleToInput,
 	updateDomainRule,
 } from "./utils";
+import { isReauthCancelled, useReauth } from "@/components/reauth/use-reauth";
 
 const ACTION_ICONS = {
 	store: Inbox,
@@ -53,6 +54,7 @@ export function DomainRouting({ domain }: DomainRoutingProps = {}) {
 	const [editing, setEditing] = useState<DomainRule | null>(null);
 	const [form, setForm] = useState<DomainRuleInput>(emptyRuleInput(""));
 	const [error, setError] = useState<string | null>(null);
+	const reauth = useReauth();
 
 	const domainId = domain?.id ?? selectedMailbox?.domainId ?? "";
 	const mailboxId = selectedMailbox?.id ?? "";
@@ -72,9 +74,10 @@ export function DomainRouting({ domain }: DomainRoutingProps = {}) {
 	const save = useMutation({
 		mutationFn: () => {
 			const payload: DomainRuleInput = { ...form, domainId };
-			return editing
-				? updateDomainRule(editing.id, payload, mailboxAccessId)
-				: createDomainRule(payload, mailboxAccessId);
+			// A forward to an outside address asks for the password (and code) first.
+			return reauth.run((proof) => editing
+				? updateDomainRule(editing.id, payload, mailboxAccessId, proof)
+				: createDomainRule(payload, mailboxAccessId, proof));
 		},
 		onSuccess: () => {
 			setDialogOpen(false);
@@ -82,7 +85,7 @@ export function DomainRouting({ domain }: DomainRoutingProps = {}) {
 			setError(null);
 			qc.invalidateQueries({ queryKey: rulesQueryKey });
 		},
-		onError: (e: Error) => setError(e.message),
+		onError: (e: Error) => setError(isReauthCancelled(e) ? null : e.message),
 	});
 
 	const remove = useMutation({
@@ -91,8 +94,9 @@ export function DomainRouting({ domain }: DomainRoutingProps = {}) {
 	});
 
 	const toggle = useMutation({
-		mutationFn: (rule: DomainRule) =>
-			updateDomainRule(rule.id, { ...ruleToInput(rule), enabled: !rule.enabled }, mailboxAccessId),
+		// Switching a forward to an outside address back on asks for the password (and code) first.
+		mutationFn: (rule: DomainRule) => reauth.run((proof) =>
+			updateDomainRule(rule.id, { ...ruleToInput(rule), enabled: !rule.enabled }, mailboxAccessId, proof)),
 		onSuccess: () => qc.invalidateQueries({ queryKey: rulesQueryKey }),
 	});
 
@@ -366,8 +370,10 @@ export function DomainRouting({ domain }: DomainRoutingProps = {}) {
 							</Button>
 						</div>
 					</form>
+					{dialogOpen && reauth.dialog}
 				</DialogContent>
 			</Dialog>
+			{!dialogOpen && reauth.dialog}
 		</div>
 	);
 }
