@@ -8,6 +8,7 @@ import { recoverMboxSortingJobs } from "@/lib/import/mbox-sorting";
 import { recoverContentAudits } from "@/lib/mail-sorting/audit-jobs";
 import { runDriveTrashRetention } from "@/lib/drive/retention";
 import { pruneMailChanges } from "@/lib/app-sync/prune";
+import { refreshPlannerStatistics } from "@/lib/maintenance/planner-statistics";
 
 import { recoverGmailSentSync } from "@/lib/import/gmail-sent-sync";
 
@@ -31,6 +32,7 @@ export function startScheduler(env: CloudflareEnv) {
 		runScheduledDatabaseBackup(env, now).catch((error) => console.error("Scheduled backup failed", error));
 		runDriveTrashRetention(env, now).catch((error) => console.error("Drive trash retention failed", error));
 		pruneMailChanges(env, now).catch((error) => console.error("Sync log pruning failed", error));
+		void refreshPlannerStatistics(env);
 	}, 60_000);
 	return () => clearInterval(timer);
 }
