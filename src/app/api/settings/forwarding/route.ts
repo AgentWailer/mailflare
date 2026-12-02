@@ -3,18 +3,25 @@ import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { getDb } from "@/db";
 import { users } from "@/db/schema";
-import { requireUser } from "@/lib/auth/cookies";
+import { requireSessionUser } from "@/lib/api/auth";
+import { authorizeSecurityChange } from "@/lib/auth/step-up";
 import { getEnv } from "@/lib/cloudflare";
+import { readJsonBody } from "@/lib/http/request";
 import { getLicenseEntitlements } from "@/lib/licenses/service";
+import { pointsToNewAddress } from "@/lib/auth/step-up-utils";
 import type { UpdateForwardingEmailInput } from "./types";
-import { parseUpdateForwardingEmailRequest } from "./utils";
+import { parseUpdateForwardingEmailBody } from "./utils";
 
 export async function PATCH(request: Request) {
 	const env = getEnv();
-	const user = await requireUser(env, request);
+	const auth = await requireSessionUser(env, request);
+	if (auth.error) return auth.error;
+	const user = auth.user;
+	let body: unknown;
 	let input: UpdateForwardingEmailInput;
 	try {
-		input = await parseUpdateForwardingEmailRequest(request);
+		body = await readJsonBody(request, 16 * 1024);
+		input = parseUpdateForwardingEmailBody(body);
 	} catch (error) {
 		if (error instanceof ZodError) {
 			return NextResponse.json({ error: error.flatten() }, { status: 400 });
@@ -24,6 +31,11 @@ export async function PATCH(request: Request) {
 
 	if (!(await getLicenseEntitlements(env)).canForwardEmail) {
 		return NextResponse.json({ error: "A Pro or Team license is required for email forwarding" }, { status: 403 });
+	}
+	// A forwarding address receives a copy of all mail: a new one needs the password (and code) again.
+	if (pointsToNewAddress(user.forwardingEmail, input.forwardingEmail)) {
+		const refused = await authorizeSecurityChange(env, user, body);
+		if (refused) return refused;
 	}
 
 	await getDb(env)

@@ -41,7 +41,13 @@ export async function getDriveRole(db: Db, userId: string, item: DriveRow, allow
 export async function getPublicDriveItem(db: Db, token: string, itemId?: string | null): Promise<{ root: DriveRow; item: DriveRow } | null> {
 	const [root] = await db.select().from(driveItems).where(eq(driveItems.linkToken, token)).limit(1);
 	if (!root || root.trashedAt) return null;
-	if (!itemId || itemId === root.id) return { root, item: root };
+	// A disabled account's links stop working with it.
+	const [owner] = await db.select({ disabled: users.disabled }).from(users).where(eq(users.id, root.ownerId)).limit(1);
+	if (!owner || owner.disabled) return null;
+	if (!itemId || itemId === root.id) {
+		// Only the trashed folder itself is marked, so a link inside it checks the ancestors too.
+		return (await getDriveChain(db, root)).some((entry) => entry.trashedAt) ? null : { root, item: root };
+	}
 	const item = await getDriveItem(db, itemId);
 	if (!item) return null;
 	const chain = await getDriveChain(db, item);

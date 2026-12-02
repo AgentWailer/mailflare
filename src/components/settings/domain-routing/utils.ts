@@ -1,6 +1,8 @@
 import type { TranslationKey } from "@/lib/i18n/types";
 import { defaultTranslator, type Translator } from "@/lib/i18n/utils";
 import { authFetch } from "@/lib/auth/client";
+import { throwIfReauthRequired, withReauthProof } from "@/lib/auth/reauth-client";
+import type { ReauthProof } from "@/lib/auth/step-up-types";
 import { formatUserDate } from "@/lib/time/utils";
 import type {
 	DomainRule,
@@ -34,6 +36,7 @@ export const ACTION_LABELS = {
 async function readJson<T>(res: Response): Promise<T> {
 	const json = (await res.json()) as T & { error?: unknown };
 	if (!res.ok) {
+		throwIfReauthRequired(json);
 		throw new Error(typeof json.error === "string" ? json.error : defaultTranslator("routing.requestFailed"));
 	}
 	return json;
@@ -59,22 +62,22 @@ function domainRuleUrl(id: string | null, mailboxId?: string): string {
 	return `/api/routing-rules/domain${id ? `/${id}` : ""}${query}`;
 }
 
-export async function createDomainRule(input: DomainRuleInput, mailboxId?: string) {
+export async function createDomainRule(input: DomainRuleInput, mailboxId?: string, proof?: ReauthProof) {
 	return readJson(
 		await authFetch(domainRuleUrl(null, mailboxId), {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(input),
+			body: JSON.stringify(withReauthProof(input, proof)),
 		}),
 	);
 }
 
-export async function updateDomainRule(id: string, input: DomainRuleInput, mailboxId?: string) {
+export async function updateDomainRule(id: string, input: DomainRuleInput, mailboxId?: string, proof?: ReauthProof) {
 	return readJson(
 		await authFetch(domainRuleUrl(id, mailboxId), {
 			method: "PATCH",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(input),
+			body: JSON.stringify(withReauthProof(input, proof)),
 		}),
 	);
 }

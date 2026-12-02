@@ -35,3 +35,9 @@ export interface RealtimeNotificationRequest {
 	userIds: string[];
 	payload: NewMessageNotification | AgentDraftNotification;
 }
+
+/** What a hub keeps on each socket: whose it is and the session that opened it. */
+export interface RealtimeSocketAttachment {
+	userId: string;
+	sessionId: string;
+}

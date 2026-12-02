@@ -7,9 +7,13 @@ import { isMailCategory, INBOX_CATEGORIES } from "@/lib/mail-sorting/categories"
 import { buildSearchConditions } from "@/lib/search/conditions";
 import { parseSearchQuery } from "@/lib/search/query-utils";
 import { scheduledMessageCondition } from "@/lib/email/scheduled";
+import { draftsVisibleTo } from "@/lib/email/draft-access";
 
-/** Shared by lists and background actions. Nonempty searches span all folders. */
-export function messageListFilterConditions(db: ReturnType<typeof getDb>, params: URLSearchParams, timeZone: string): SQL[] {
+/**
+ * Shared by lists and background actions. Nonempty searches span all folders.
+ * Another user's drafts and templates never match, even in a shared mailbox.
+ */
+export function messageListFilterConditions(db: ReturnType<typeof getDb>, params: URLSearchParams, timeZone: string, viewerId: string): SQL[] {
 	const direction = params.get("direction");
 	const folderId = params.get("folderId");
 	const status = params.get("status");
@@ -21,7 +25,7 @@ export function messageListFilterConditions(db: ReturnType<typeof getDb>, params
 	const snoozed = params.get("snoozed");
 	const scheduled = params.get("scheduled");
 	const searching = !!(query || title);
-	const conditions: SQL[] = [];
+	const conditions: SQL[] = [draftsVisibleTo(viewerId)];
 	if (!searching && (direction === "inbound" || direction === "outbound")) {
 		conditions.push(eq(messages.direction, direction));
 	}

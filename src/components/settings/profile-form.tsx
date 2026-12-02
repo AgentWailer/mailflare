@@ -6,6 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { authFetch } from "@/lib/auth/client";
+import { throwIfReauthRequired, withReauthProof } from "@/lib/auth/reauth-client";
+import type { ReauthProof } from "@/lib/auth/step-up-types";
+import { isReauthCancelled, useReauth } from "@/components/reauth/use-reauth";
 import { dispatchProfileNameChanged } from "@/lib/profile/name-client";
 import { ProfileAvatarForm } from "./profile-avatar-form";
 import type { ProfileFormProps, ProfileFormResponse } from "./types";
@@ -24,17 +27,19 @@ export function ProfileForm({
   const [recoveryStatus, setRecoveryStatus] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingRecovery, setSavingRecovery] = useState(false);
+  const reauth = useReauth();
 
-  async function saveProfile(nextName: string, nextResetEmail: string) {
+  async function saveProfile(nextName: string, nextResetEmail: string, proof?: ReauthProof) {
     try {
       const res = await authFetch("/api/settings/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: nextName, resetEmail: nextResetEmail }),
+        body: JSON.stringify(withReauthProof({ name: nextName, resetEmail: nextResetEmail }, proof)),
       });
       const data = (await res.json()) as ProfileFormResponse;
 
       if (!res.ok) {
+        throwIfReauthRequired(data);
         throw new Error(
           typeof data.error === "string"
             ? data.error
@@ -77,9 +82,11 @@ export function ProfileForm({
     setSavingRecovery(true);
     setRecoveryStatus(null);
     try {
-      await saveProfile(savedName, resetEmail);
+      // A new recovery address asks for the password (and code) first.
+      await reauth.run((proof) => saveProfile(savedName, resetEmail, proof));
       setRecoveryStatus(t("common.saved"));
     } catch (error) {
+      if (isReauthCancelled(error)) return;
       setRecoveryStatus(
         error instanceof Error
           ? error.message
@@ -176,6 +183,7 @@ export function ProfileForm({
           )}
         </div>
       </form>
+      {reauth.dialog}
     </>
   );
 }

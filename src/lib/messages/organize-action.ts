@@ -12,6 +12,7 @@ import { getEmailAddress } from "@/lib/email/address";
 import { reviewText } from "@/lib/mail-sorting/content-review";
 
 import type { SessionUser } from "@/lib/auth/types";
+import { isOthersDraft } from "@/lib/email/draft-access";
 const selection = z.object({
 	mailboxId: z.string().min(1),
 	messageIds: z.array(z.string().min(1)).min(1).max(200),
@@ -47,7 +48,8 @@ export async function executeOrganizationAction(env: CloudflareEnv, user: Sessio
 	if (!access?.canManage)
 		return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
 	const ids = [...new Set(input.messageIds)];
-	const rows = await loadSelectedMessages(db, input.mailboxId, ids);
+	// Another user's draft is missing here, as everywhere else.
+	const rows = (await loadSelectedMessages(db, input.mailboxId, ids)).filter((row) => !isOthersDraft(row, user.id));
 	if (rows.length !== ids.length)
 		return NextResponse.json({ error: "Message not found" }, { status: 404 });
 	const labels =

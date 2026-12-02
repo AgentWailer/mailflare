@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { agentDraftMetadata, messageAttachments, messages } from "@/db/schema";
 import { authorizeDrive } from "@/lib/drive/auth";
 import { getMailboxAccessLevel, hasMailboxPermission } from "@/lib/mailboxes/access";
+import { isOthersDraft } from "@/lib/email/draft-access";
 
 import { commitAgentDraftMutation, DRAFT_CHANGED_ERROR } from "@/lib/agent/draft-mutation";
 
@@ -19,7 +20,7 @@ const MAX_BULK = 200;
  * The message itself is never touched. Read-only mailbox access is not enough for any of these.
  */
 export async function POST(request: Request) {
-	const auth = await authorizeDrive(request, true);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return auth.error;
 	const { env, user } = auth;
 	const db = getDb(env);
@@ -39,6 +40,8 @@ export async function POST(request: Request) {
 			.leftJoin(agentDraftMetadata, eq(agentDraftMetadata.draftId, messages.id))
 			.where(inArray(messageAttachments.id, ids.slice(index, index + 50)));
 		for (const row of rows) {
+			// Another user's draft is private even to those who may change the mailbox.
+			if (isOthersDraft(row, user.id)) { denied += 1; continue; }
 			let allowed: boolean;
 			if (!row.mailboxId) allowed = row.userId === user.id;
 			else {

@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { requireSessionUser } from "@/lib/api/auth";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getEnv } from "@/lib/cloudflare";
 import { downloadMboxIssue, listMboxIssues, reviewMboxIssue } from "@/lib/import/mbox-issues";
 import { readJsonBody } from "@/lib/http/request";
@@ -23,7 +22,6 @@ export async function POST(request: Request, context: Context) {
  const env = getEnv(), auth = await requireSessionUser(env, request);
  if (auth.error) return auth.error;
  if (auth.user.role !== "admin") return Response.json({ error: "Forbidden" }, { status: 403, headers });
- if (!hasValidSessionMutationOrigin(request)) return Response.json({ error: "Invalid origin" }, { status: 403, headers });
  try {
   const input = z.object({ issueId: z.string().min(1).max(200), action: z.literal("dismiss") }).strict().parse(await readJsonBody(request, 1024));
   await reviewMboxIssue(env, auth.user, (await context.params).id, input.issueId);

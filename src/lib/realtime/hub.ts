@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import { getUserMailRevision } from "./revision";
-import type { NewMessageNotification, AgentDraftNotification, RevisionPing, RevisionNotification } from "./types";
+import { getLiveSessionIds, getUserMailRevision } from "./revision";
+import type { NewMessageNotification, AgentDraftNotification, RevisionPing, RevisionNotification, RealtimeSocketAttachment } from "./types";
 
 export class RealtimeHub extends DurableObject<CloudflareEnv> {
 	async fetch(request: Request): Promise<Response> {
@@ -11,13 +11,14 @@ export class RealtimeHub extends DurableObject<CloudflareEnv> {
 				return new Response("Expected WebSocket upgrade", { status: 426 });
 			}
 
+			const userId = request.headers.get("X-Mailflare-Realtime-User");
+			const sessionId = request.headers.get("X-Mailflare-Realtime-Session");
+			if (!userId || !sessionId) return new Response("Unauthorized", { status: 401 });
 			const pair = new WebSocketPair();
 			const client = pair[0];
 			const server = pair[1];
-			const userId = request.headers.get("X-Mailflare-Realtime-User");
-			if (!userId) return new Response("Unauthorized", { status: 401 });
 			this.ctx.acceptWebSocket(server);
-			server.serializeAttachment({ userId });
+			server.serializeAttachment({ userId, sessionId } satisfies RealtimeSocketAttachment);
 
 			return new Response(null, { status: 101, webSocket: client });
 		}
@@ -26,7 +27,7 @@ export class RealtimeHub extends DurableObject<CloudflareEnv> {
 			const payload = (await request.json()) as NewMessageNotification | AgentDraftNotification;
 			const message = JSON.stringify(payload);
 
-			for (const socket of this.ctx.getWebSockets()) {
+			for (const socket of await this.liveSockets(this.ctx.getWebSockets())) {
 				try {
 					socket.send(message);
 				} catch {
@@ -53,14 +54,38 @@ export class RealtimeHub extends DurableObject<CloudflareEnv> {
 			return;
 		}
 		if (ping.type !== "ping") return;
-		const userId = socket.deserializeAttachment() as { userId?: string } | null;
-		if (!userId?.userId) return;
 		try {
-			const revision = await getUserMailRevision(this.env, userId.userId);
+			// The heartbeat also notices a session that ended while nothing was sent.
+			if ((await this.liveSockets([socket])).length === 0) return;
+			const { userId } = socket.deserializeAttachment() as RealtimeSocketAttachment;
+			const revision = await getUserMailRevision(this.env, userId);
 			const notification: RevisionNotification = { type: "revision", revision, changed: ping.revision !== null && ping.revision !== revision };
 			socket.send(JSON.stringify(notification));
 		} catch {
 			socket.close(1011, "Revision lookup failed");
 		}
+	}
+
+	/**
+	 * Closes the sockets whose session ended (signed out, revoked, expired) or whose account was
+	 * disabled, and returns the others. Read on every delivery, so mail never reaches a socket
+	 * after its session is gone. A socket from before sessions were recorded is closed too; the
+	 * page reconnects with its current session.
+	 */
+	private async liveSockets(sockets: WebSocket[]): Promise<WebSocket[]> {
+		if (sockets.length === 0) return [];
+		const attached = sockets.map((socket) => ({ socket, attachment: socket.deserializeAttachment() as Partial<RealtimeSocketAttachment> | null }));
+		// One hub serves one user.
+		const userId = attached.find((entry) => entry.attachment?.userId)?.attachment?.userId;
+		const live = userId ? await getLiveSessionIds(this.env, userId) : new Set<string>();
+		return attached.filter(({ socket, attachment }) => {
+			if (attachment?.userId === userId && attachment?.sessionId && live.has(attachment.sessionId)) return true;
+			try {
+				socket.close(1008, "Session ended");
+			} catch {
+				// Already closed.
+			}
+			return false;
+		}).map((entry) => entry.socket);
 	}
 }

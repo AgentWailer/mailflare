@@ -14,7 +14,7 @@ const MAX_BULK_ITEMS = 200;
  * also takes it out of the trash, so it can be dragged from Trash straight into a folder.
  */
 export async function POST(request: Request) {
-	const auth = await authorizeDrive(request, true);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return auth.error;
 	const { env, db, user } = auth;
 	const body = await request.json().catch(() => ({})) as { action?: unknown; ids?: unknown; parentId?: unknown };

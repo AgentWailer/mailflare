@@ -11,6 +11,7 @@ import type { AgentDraftEditInput, AgentToolContext } from "./types";
 import { formatAgentDraftBody } from "./draft-format";
 import { parseAgentScheduledAt } from "./schedule";
 import { commitAgentDraftMutation } from "./draft-mutation";
+import { isOthersDraft } from "@/lib/email/draft-access";
 
 function recipientHeader(value: string, label: string, required: boolean): string {
 	const entries = splitEmailAddressList(value);
@@ -45,7 +46,7 @@ export async function editAgentDraft(context: AgentToolContext, input: AgentDraf
 	const additions: AttachmentContent[] = [];
 	for (const attachment of input.addAttachments ?? []) {
 		const [source] = await db.select({ id: messages.id, userId: messages.userId, status: messages.status }).from(messages).where(and(eq(messages.id, attachment.sourceEmailId), eq(messages.mailboxId, context.mailboxId))).limit(1);
-		if (!source || (source.status === "draft" && source.userId !== context.user.id)) throw new Error("Attachment source email not found in the selected mailbox");
+		if (!source || isOthersDraft(source, context.user.id)) throw new Error("Attachment source email not found in the selected mailbox");
 		const found = await getAttachmentForUser(context.env, context.user, source.id, attachment.attachmentId);
 		if (!found || found.attachment.disposition !== "attachment") throw new Error("Attachment not found on the source email");
 		if (attachmentBytes + found.attachment.size > MAX_TOTAL_ATTACHMENT_SIZE || attachmentBytes + found.object.size > MAX_TOTAL_ATTACHMENT_SIZE) throw new Error("Draft attachments exceed the allowed count or total size");

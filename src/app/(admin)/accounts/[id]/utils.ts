@@ -1,6 +1,8 @@
 import { authFetch } from "@/lib/auth/client";
 import { appendOptimizedAvatar } from "@/lib/avatar-upload-client";
 import { clearMailboxesCache, MAILBOXES_CHANGED_EVENT } from "@/components/mailbox-provider-utils";
+import { throwIfReauthRequired, withReauthProof } from "@/lib/auth/reauth-client";
+import type { ReauthProof } from "@/lib/auth/step-up-types";
 import type {
 	AccountDetail,
 	AccountDetailResponse,
@@ -111,11 +113,11 @@ export async function fetchManagedAccount(accountId: string): Promise<ManagedAcc
 	return data.account;
 }
 
-export async function saveManagedAccount(account: ManagedAccount): Promise<void> {
+export async function saveManagedAccount(account: ManagedAccount, proof?: ReauthProof): Promise<void> {
 	const response = await authFetch(`/api/accounts/${account.id}`, {
 		method: "PATCH",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({
+		body: JSON.stringify(withReauthProof({
 			name: account.name,
 			role: account.role,
 			disabled: account.disabled,
@@ -124,10 +126,13 @@ export async function saveManagedAccount(account: ManagedAccount): Promise<void>
 			canManageUsers: account.canManageUsers,
 			forwardingEmail: account.forwardingEmail,
 			password: account.newPassword || undefined,
-		}),
+		}, proof)),
 	});
 	const data = (await response.json()) as { error?: string };
-	if (!response.ok) throw new Error(data.error ?? "Unable to update account");
+	if (!response.ok) {
+		throwIfReauthRequired(data);
+		throw new Error(data.error ?? "Unable to update account");
+	}
 }
 
 export async function deleteManagedAccount(accountId: string, confirmEmail: string): Promise<{ cleanupPending?: boolean }> {

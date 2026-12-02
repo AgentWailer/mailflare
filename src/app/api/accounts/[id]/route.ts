@@ -10,8 +10,9 @@ import { canManageUsers, isPrimaryAdmin } from "@/lib/auth/admin";
 import type { AccountRouteParams } from "./types";
 import { selectAccountById, updateAccountCredentials } from "./utils";
 import { deleteUserSessions } from "@/lib/auth/session";
+import { authorizeSecurityChange } from "@/lib/auth/step-up";
+import { pointsToNewAddress } from "@/lib/auth/step-up-utils";
 import { revokeUserCredentials } from "@/lib/auth/credentials";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { deleteManagedAccount } from "./delete";
 
 export async function GET(request: Request, { params }: AccountRouteParams) {
@@ -64,7 +65,8 @@ export async function PATCH(request: Request, { params }: AccountRouteParams) {
 	if (!actorIsPrimary && (account.role === "admin" || account.isPrimaryAdmin)) {
 		return NextResponse.json({ error: "Only the primary admin can manage admin accounts" }, { status: 403 });
 	}
-	const parsed = updateManagedAccountSchema.safeParse(await request.json());
+	const body: unknown = await request.json().catch(() => null);
+	const parsed = updateManagedAccountSchema.safeParse(body);
 	if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	if (!actorIsPrimary && parsed.data.role !== account.role) {
 		return NextResponse.json({ error: "Only the primary admin can change roles" }, { status: 403 });
@@ -72,6 +74,12 @@ export async function PATCH(request: Request, { params }: AccountRouteParams) {
 	const canForwardEmail = (await getLicenseEntitlements(access.env)).canForwardEmail;
 	if (!canForwardEmail && parsed.data.forwardingEmail && parsed.data.forwardingEmail !== account.forwardingEmail) {
 		return NextResponse.json({ error: "A Pro or Team license is required for email forwarding" }, { status: 403 });
+	}
+	// A forwarding address receives a copy of the account's mail: the administrator confirms a new
+	// one with their own password (and code), so a stolen admin session cannot set it.
+	if (parsed.data.forwardingEmail !== undefined && pointsToNewAddress(account.forwardingEmail, parsed.data.forwardingEmail)) {
+		const refused = await authorizeSecurityChange(access.env, actor, body);
+		if (refused) return refused;
 	}
 	if (account.disabled && !parsed.data.disabled) {
 		const seatError = await getAccountSeatError(access.env);
@@ -98,7 +106,6 @@ export async function PATCH(request: Request, { params }: AccountRouteParams) {
 export async function DELETE(request: Request, { params }: AccountRouteParams) {
 	const access = await requireTeamAdmin(request);
 	if (access.error) return access.error;
-	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	const actor = access.user!;
 	if (!canManageUsers(actor)) return NextResponse.json({ error: "You do not have permission to delete accounts" }, { status: 403 });
 	const { id } = await params;

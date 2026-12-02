@@ -8,6 +8,7 @@ import { isPrimaryAdmin } from "@/lib/auth/admin";
 import { updateManagedAccountSchema } from "@/lib/validators";
 import { getLicenseEntitlements } from "@/lib/licenses/service";
 import { selectAccountById, updateAccountCredentials } from "@/app/api/accounts/[id]/utils";
+import { pointsToNewAddress } from "@/lib/auth/step-up-utils";
 import { revokeUserCredentials } from "@/lib/auth/credentials";
 import type { AdminAccountRouteParams } from "./types";
 
@@ -42,6 +43,12 @@ export async function PATCH(request: Request, { params }: AdminAccountRouteParam
 	}
 	const canForwardEmail = (await getLicenseEntitlements(env)).canForwardEmail;
 	if (!canForwardEmail && parsed.data.forwardingEmail && parsed.data.forwardingEmail !== account.forwardingEmail) return NextResponse.json({ error: "A Pro or Team license is required for email forwarding" }, { status: 403 });
+	// A forwarding address receives a copy of the account's mail. A key cannot present the password
+	// the web app asks for, so it may set one on accounts it manages (it can already reset their
+	// password), never on the account of the administrator who owns it.
+	if (account.id === auth.userId && parsed.data.forwardingEmail !== undefined && pointsToNewAddress(account.forwardingEmail, parsed.data.forwardingEmail)) {
+		return NextResponse.json({ error: "Change your own forwarding address in the web app, where it asks for your password", code: "reauth_required" }, { status: 403 });
+	}
 	await updateAccountCredentials(db, id, { name: parsed.data.name, password: parsed.data.password ?? null });
 	// A password set by an admin is a reset: sessions and API keys made with the old one end.
 	if (parsed.data.password) await revokeUserCredentials(env, id);

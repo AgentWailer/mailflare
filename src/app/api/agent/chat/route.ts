@@ -4,7 +4,6 @@ import { getCurrentUser } from "@/lib/auth/cookies";
 import { createAgentChatStream } from "@/lib/agent/chat";
 import { allowAgentRequest } from "@/lib/agent/rate-limit";
 import { readJsonBody } from "@/lib/http/request";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { agentProviderErrorMessage } from "@/lib/agent/errors";
 import { getRequestTimeZone } from "@/lib/time/utils";
 
@@ -14,7 +13,6 @@ export async function POST(request: Request) {
 	const env = getEnv();
 	const user = await getCurrentUser(env, request);
 	if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
-	if (!hasValidSessionMutationOrigin(request)) return Response.json({ error: "Invalid origin" }, { status: 403 });
 	if (!await allowAgentRequest(env, `chat:${user.id}`)) return Response.json({ error: "Rate limit exceeded" }, { status: 429 });
 	const raw = await readJsonBody(request, 8_000).catch(() => null);
 	const parsed = schema.safeParse(raw);

@@ -6,7 +6,6 @@ import { getDb } from "@/db";
 import { requireSessionUser } from "@/lib/api/auth";
 import { getEnv } from "@/lib/cloudflare";
 import { getFolderForMailbox, getMailboxFolderAccess } from "../utils";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { readJsonBody } from "@/lib/http/request";
 
 /** Remove a label and its references, never the messages or their attachments. */
@@ -48,7 +47,6 @@ export async function PATCH(request: Request, context: { params: Promise<{ folde
  const env = getEnv();
  const { user, error } = await requireSessionUser(env, request);
  if (error) return error;
- if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
  const parsed = patchSchema.safeParse(await readJsonBody(request, 4096).catch(() => null));
  if (!parsed.success) return NextResponse.json({ error: "Invalid label update" }, { status: 400 });
  const { mailboxId, parentId, name, color } = parsed.data;

@@ -6,9 +6,9 @@ import { authorizeDrive } from "@/lib/drive/auth";
 import { getDriveItem } from "@/lib/drive/access";
 import type { DriveItemParams } from "../types";
 
-async function loadOwnedItem(request: Request, params: DriveItemParams["params"], mutation: boolean) {
+async function loadOwnedItem(request: Request, params: DriveItemParams["params"]) {
 	const { id } = await params;
-	const auth = await authorizeDrive(request, mutation);
+	const auth = await authorizeDrive(request);
 	if (auth.error) return { error: auth.error } as const;
 	const item = await getDriveItem(auth.db, id);
 	if (!item || item.ownerId !== auth.user.id || item.trashedAt) return { error: NextResponse.json({ error: "Not found" }, { status: 404 }) } as const;
@@ -25,13 +25,13 @@ async function listShares(db: Parameters<typeof getDriveItem>[0], itemId: string
 }
 
 export async function GET(request: Request, { params }: DriveItemParams) {
-	const ctx = await loadOwnedItem(request, params, false);
+	const ctx = await loadOwnedItem(request, params);
 	if (ctx.error) return ctx.error;
 	return NextResponse.json({ shares: await listShares(ctx.db, ctx.item.id), linkToken: ctx.item.linkToken });
 }
 
 export async function POST(request: Request, { params }: DriveItemParams) {
-	const ctx = await loadOwnedItem(request, params, true);
+	const ctx = await loadOwnedItem(request, params);
 	if (ctx.error) return ctx.error;
 	const { db, user, item } = ctx;
 	const body = await request.json().catch(() => ({})) as { email?: unknown; role?: unknown };
@@ -46,7 +46,7 @@ export async function POST(request: Request, { params }: DriveItemParams) {
 }
 
 export async function DELETE(request: Request, { params }: DriveItemParams) {
-	const ctx = await loadOwnedItem(request, params, true);
+	const ctx = await loadOwnedItem(request, params);
 	if (ctx.error) return ctx.error;
 	const shareId = new URL(request.url).searchParams.get("shareId");
 	if (!shareId) return NextResponse.json({ error: "Missing share" }, { status: 400 });

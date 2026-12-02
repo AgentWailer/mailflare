@@ -55,7 +55,7 @@ export async function GET(request: Request) {
 		conditions.push(eq(messages.userId, user.id));
 	}
 	try {
-		conditions.push(...messageListFilterConditions(db, url.searchParams, getRequestTimeZone(request, user.timeZone)));
+		conditions.push(...messageListFilterConditions(db, url.searchParams, getRequestTimeZone(request, user.timeZone), user.id));
 	} catch (error) {
 		if (error instanceof Error && error.message === "Invalid category") return NextResponse.json({ error: "Invalid category" }, { status: 400 });
 		throw error;

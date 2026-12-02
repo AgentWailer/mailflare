@@ -5,18 +5,16 @@ import { appSettings } from "@/db/schema";
 import { getEnv } from "@/lib/cloudflare";
 import { requireSessionUser } from "@/lib/api/auth";
 import { isPrimaryAdmin } from "@/lib/auth/admin";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getResendKeyStatus } from "@/lib/email/outbound-provider";
 import { checkResendKey } from "@/lib/email/resend-api";
 
 const schema = z.object({ apiKey: z.string().trim().min(1).max(500) });
 
-async function authorize(request: Request, mutation: boolean) {
+async function authorize(request: Request) {
 	const env = getEnv();
 	const auth = await requireSessionUser(env, request);
 	if (auth.error) return { env, error: auth.error };
 	if (!isPrimaryAdmin(auth.user)) return { env, error: Response.json({ error: "Only the primary administrator can manage the Resend API key" }, { status: 403 }) };
-	if (mutation && !hasValidSessionMutationOrigin(request)) return { env, error: Response.json({ error: "Invalid origin" }, { status: 403 }) };
 	return { env, error: null };
 }
 
@@ -26,13 +24,13 @@ async function status(env: CloudflareEnv) {
 }
 
 export async function GET(request: Request) {
-	const access = await authorize(request, false);
+	const access = await authorize(request);
 	if (access.error) return access.error;
 	return Response.json(await status(access.env), { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function PUT(request: Request) {
-	const access = await authorize(request, true);
+	const access = await authorize(request);
 	if (access.error) return access.error;
 	const parsed = schema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) return Response.json({ error: "Enter a Resend API key" }, { status: 400 });
@@ -45,7 +43,7 @@ export async function PUT(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-	const access = await authorize(request, true);
+	const access = await authorize(request);
 	if (access.error) return access.error;
 	await getDb(access.env).update(appSettings).set({ resendApiKey: null, updatedAt: new Date() }).where(eq(appSettings.id, "default"));
 	return Response.json(await status(access.env), { headers: { "Cache-Control": "no-store" } });

@@ -3,6 +3,7 @@ import { labelCondition } from "@/lib/mail-sorting/labels";
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import { folders, messages, messageLabels } from "@/db/schema";
 import { newId } from "@/lib/ids";
+import { draftsVisibleTo } from "@/lib/email/draft-access";
 import { JmapError } from "./errors";
 import {
 	decodeMailboxRef,
@@ -52,6 +53,7 @@ async function loadCounts(
 	// Both scans read every message of the mailboxes, and clients ask on every poll. The rows are kept while
 	// nothing is written (state-cache.ts); folding them stays per request because snoozes end with time.
 	const { rows, labelCounts } = await cachedForState(ctx, `mailbox-counts\n${[...mailboxIds].sort().join(",")}`, () => scanCounts(ctx, mailboxIds));
+
 	const add = (key: string, row: { total: number; unread: number }) => {
 		const current = result.get(key) ?? { total: 0, unread: 0 };
 		result.set(key, {
@@ -113,7 +115,8 @@ async function scanCounts(ctx: JmapContext, mailboxIds: string[]) {
 			unread: sql<number>`sum(case when ${messages.read} = 0 and ${messages.direction} = 'inbound' then 1 else 0 end)`,
 		})
 		.from(messages)
-		.where(inArray(messages.mailboxId, mailboxIds))
+		// Other users' drafts stay out of the counts too (draft-access.ts); the cache key carries the user.
+		.where(and(inArray(messages.mailboxId, mailboxIds), draftsVisibleTo(ctx.auth.userId)))
 		.groupBy(
 			messages.mailboxId,
 			messages.direction,
@@ -135,6 +138,7 @@ async function scanCounts(ctx: JmapContext, mailboxIds: string[]) {
 		.where(
 			and(
 				inArray(messages.mailboxId, mailboxIds),
+				draftsVisibleTo(ctx.auth.userId),
 				eq(folders.mailboxId, messages.mailboxId),
 				inArray(messages.status, [
 					"received",
@@ -335,6 +339,15 @@ export const mailboxChanges: JmapMethodHandler = async () => {
 };
 
 /** Folders can be created, renamed and removed; system mailboxes cannot. */
+async function isFolderOf(ctx: JmapContext, folderId: string, mailboxId: string): Promise<boolean> {
+	const [folder] = await ctx.db
+		.select({ id: folders.id })
+		.from(folders)
+		.where(and(eq(folders.id, folderId), eq(folders.mailboxId, mailboxId)))
+		.limit(1);
+	return !!folder;
+}
+
 export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 	const oldState = await getMailboxState(ctx);
 	if (args.ifInState && args.ifInState !== oldState)
@@ -437,6 +450,16 @@ export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 			};
 			continue;
 		}
+		// The folder id comes from the client: it must be a folder of the mailbox the permission is checked on.
+		if (!(await isFolderOf(ctx, ref.folderId, mailbox.id))) {
+			notUpdated[id] = { type: "notFound" };
+			continue;
+		}
+		// Renaming needs full_access, as creating and destroying do (and canManage over REST).
+		if (keys.length && mailbox.permission !== "full_access") {
+			notUpdated[id] = { type: "forbidden" };
+			continue;
+		}
 		if (typeof patch.name === "string" && patch.name.trim()) {
 			await ctx.db
 				.update(folders)
@@ -459,17 +482,23 @@ export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 			notDestroyed[id] = { type: "forbidden" };
 			continue;
 		}
+		// The permission was checked on the mailbox in the id, so the folder must belong to it.
+		if (!(await isFolderOf(ctx, ref.folderId, mailbox.id))) {
+			notDestroyed[id] = { type: "notFound" };
+			continue;
+		}
+		const inFolder = and(eq(messages.mailboxId, mailbox.id), labelCondition(ref.folderId));
 		if (args.onDestroyRemoveEmails) {
 			await ctx.db
 				.update(messages)
 				.set({ status: "trash", folderId: null })
-				.where(labelCondition(ref.folderId));
+				.where(inFolder);
 		} else {
 			const [inUse] = await ctx.db
 				.select({ n: count() })
 				.from(messages)
 				.where(
-					and(labelCondition(ref.folderId), isNull(messages.snoozedUntil)),
+					and(inFolder, isNull(messages.snoozedUntil)),
 				);
 			if ((inUse?.n ?? 0) > 0) {
 				notDestroyed[id] = { type: "mailboxHasEmail" };

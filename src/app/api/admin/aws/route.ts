@@ -2,7 +2,6 @@ import { z } from "zod";
 import { getEnv } from "@/lib/cloudflare";
 import { requireSessionUser } from "@/lib/api/auth";
 import { isPrimaryAdmin } from "@/lib/auth/admin";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { AWS_IAM_POLICY, AwsCredentialsError, validateAwsConfig } from "@/lib/aws/validate";
 import { clearAwsConfig, getAwsConfig, getAwsConfigStatus, saveAwsConfig } from "@/lib/aws/config";
 
@@ -12,26 +11,25 @@ const schema = z.object({
 	region: z.string().trim().toLowerCase(),
 });
 
-async function authorize(request: Request, mutation: boolean) {
+async function authorize(request: Request) {
 	const env = getEnv();
 	const auth = await requireSessionUser(env, request);
 	if (auth.error) return { env, error: auth.error };
 	if (!isPrimaryAdmin(auth.user)) return { env, error: Response.json({ error: "Only the primary administrator can manage AWS credentials" }, { status: 403 }) };
-	if (mutation && !hasValidSessionMutationOrigin(request)) return { env, error: Response.json({ error: "Invalid origin" }, { status: 403 }) };
 	return { env, error: null };
 }
 
 const noStore = { "Cache-Control": "no-store" };
 
 export async function GET(request: Request) {
-	const access = await authorize(request, false);
+	const access = await authorize(request);
 	if (access.error) return access.error;
 	return Response.json({ status: await getAwsConfigStatus(access.env), policy: AWS_IAM_POLICY }, { headers: noStore });
 }
 
 /** Validates the credentials against AWS before saving them. */
 export async function PUT(request: Request) {
-	const access = await authorize(request, true);
+	const access = await authorize(request);
 	if (access.error) return access.error;
 	const parsed = schema.safeParse(await request.json().catch(() => null));
 	if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message ?? "Enter an access key ID, secret and region" }, { status: 400 });
@@ -50,7 +48,7 @@ export async function PUT(request: Request) {
 
 /** Re-runs the capability checks against the saved credentials. */
 export async function POST(request: Request) {
-	const access = await authorize(request, true);
+	const access = await authorize(request);
 	if (access.error) return access.error;
 	const config = await getAwsConfig(access.env);
 	if (!config) return Response.json({ error: "No AWS credentials are configured" }, { status: 400 });
@@ -62,7 +60,7 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-	const access = await authorize(request, true);
+	const access = await authorize(request);
 	if (access.error) return access.error;
 	await clearAwsConfig(access.env);
 	return Response.json({ status: await getAwsConfigStatus(access.env) }, { headers: noStore });

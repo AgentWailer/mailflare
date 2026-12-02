@@ -3,7 +3,6 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { requireSessionUser } from "@/lib/api/auth";
 import { getEnv } from "@/lib/cloudflare";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { readJsonBody } from "@/lib/http/request";
 import { getMailboxFolderAccess, listFoldersForMailbox } from "@/app/api/folders/utils";
 
@@ -36,7 +35,6 @@ export async function GET(request: Request) {
 export async function PATCH(request: Request) {
  const env = getEnv(), { user, error } = await requireSessionUser(env, request);
  if (error) return error;
- if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
  const parsed = inputSchema.safeParse(await readJsonBody(request, 262144).catch(() => null));
  if (!parsed.success || new Set(parsed.data.order).size !== parsed.data.order.length) return NextResponse.json({ error: "Invalid label order" }, { status: 400 });
  const { mailboxId, parentId, order, onlyIfAbsent } = parsed.data, db = getDb(env);

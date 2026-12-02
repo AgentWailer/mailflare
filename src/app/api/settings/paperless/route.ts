@@ -3,7 +3,6 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { requireSessionUser } from "@/lib/api/auth";
 import { getEnv } from "@/lib/cloudflare";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { readJsonBody } from "@/lib/http/request";
 import { newId } from "@/lib/ids";
@@ -31,7 +30,6 @@ export async function GET(request: Request) {
 }
 export async function POST(request: Request) {
  const env=getEnv(),auth=await requireSessionUser(env,request);if(auth.error)return auth.error;
- if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({error:"Invalid origin"},{status:403,headers});
  const parsed=schema.safeParse(await readJsonBody(request,8192).catch(()=>null));
  if (!parsed.success) return NextResponse.json({error:"invalid_settings"},{status:400,headers});
  const input=parsed.data;

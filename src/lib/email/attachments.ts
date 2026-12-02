@@ -6,6 +6,7 @@ import { truncateUtf8 } from "@/lib/email/inbound-limits";
 import { assessAttachmentRisk, inspectZipDirectory, locateZipDirectory, MAX_ZIP_DIRECTORY_BYTES, mayBeZip, mergeRisks } from "@/lib/email/attachment-risk";
 import type { AttachmentRisk } from "@/lib/email/attachment-risk-types";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { isOthersDraft } from "@/lib/email/draft-access";
 import type { SessionUser } from "@/lib/auth/types";
 import type {
 	AttachmentContent,
@@ -300,7 +301,7 @@ export async function getAttachmentForUser(
 ) {
 	const db = getDb(env);
 	const [message] = await db.select().from(messages).where(eq(messages.id, messageId)).limit(1);
-	if (!message) return null;
+	if (!message || isOthersDraft(message, user.id)) return null;
 
 	if (message.mailboxId) {
 		const access = await getMailboxAccessLevel(db, user, message.mailboxId);

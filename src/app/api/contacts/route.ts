@@ -6,7 +6,7 @@ import { normalizeEmailAddress } from "@/lib/email/address";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { getPersonalIdentityForAddress, syncPersonalIdentity } from "@/lib/profile/sync";
 import type { ContactRequestInput } from "./types";
-import { getContactByEmail, saveManualContactName, toContactDetails } from "./utils";
+import { getContactByEmail, isAddressSeenInMailbox, saveManualContactName, toContactDetails } from "./utils";
 
 export async function GET(request: Request) {
 	const env = getEnv();
@@ -23,6 +23,10 @@ export async function GET(request: Request) {
 	const access = await getMailboxAccessLevel(db, user, mailboxId);
 	if (!access?.canRead) {
 		return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
+	}
+	// A delegate of a shared mailbox only learns about addresses on that mailbox's mail.
+	if (!access.isOwner && !(await isAddressSeenInMailbox(db, access.mailbox.id, email, user.id))) {
+		return NextResponse.json({ contact: { email, displayName: null, hasAvatar: false, source: null, blocked: false, lastSeenAt: null } });
 	}
 	const storedContact = toContactDetails(await getContactByEmail(db, access.mailbox.userId, email));
 	const account = await getPersonalIdentityForAddress(db, access.mailbox.userId, email);
@@ -64,6 +68,9 @@ export async function PATCH(request: Request) {
 	const access = await getMailboxAccessLevel(db, user, body.mailboxId);
 	if (!access?.canManage) {
 		return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
+	}
+	if (!access.isOwner && !(await isAddressSeenInMailbox(db, access.mailbox.id, email, user.id))) {
+		return NextResponse.json({ error: "Only the account owner can change this contact" }, { status: 403 });
 	}
 	const account = await getPersonalIdentityForAddress(db, access.mailbox.userId, email);
 	if (account) {

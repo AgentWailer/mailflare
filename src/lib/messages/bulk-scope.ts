@@ -68,7 +68,7 @@ export async function executeBulkScope(env: CloudflareEnv, user: import("@/lib/a
 		mailboxIds.length ? inArray(messages.mailboxId, mailboxIds) : sql`0`,
 		...bulkActionConditions(input.action),
 		...(input.action === "applyRule" ? [inArray(messages.status, input.ruleApplication!.includeSpamTrash ? ["received", "archived", "spam", "trash"] : ["received", "archived"])] : []),
-		...messageListFilterConditions(db, params, getRequestTimeZone(new Request(`https://mailflare.internal/?${params}`), user.timeZone)),
+		...messageListFilterConditions(db, params, getRequestTimeZone(new Request(`https://mailflare.internal/?${params}`), user.timeZone), user.id),
 		sql`${messages}.rowid <= ${snapshot}`,
 		sql`${messages}.rowid > ${input.after}`,
 	);

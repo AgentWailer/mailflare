@@ -5,8 +5,10 @@ import { domains, mailboxAliases, mailboxes } from "@/db/schema";
 import { requireUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
 import { deleteEmailRoutingRuleForAddress, ensureEmailRoutingRuleToWorker } from "@/lib/cloudflare-api";
+import { normalizeRecipientLocalPart } from "@/lib/email/recipient-address";
 import { newId } from "@/lib/ids";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
+import { getAllDomainsLocalParts } from "@/lib/mailboxes/domain-addresses";
 import { createMailboxAliasSchema } from "@/lib/validators";
 import type { MailboxRouteParams } from "../types";
 
@@ -34,6 +36,11 @@ async function getDomainOwnerId(db: ReturnType<typeof getDb>, domainId: string) 
 	return domain?.userId ?? null;
 }
 
+/** An alias is a new address, so it follows the rule for creating a mailbox on the domain. */
+function canCreateAddressesOn(user: Awaited<ReturnType<typeof requireUser>>, domainOwnerId: string) {
+	return domainOwnerId === user.id || (user.canManageMailboxes && !!user.createdByUserId && domainOwnerId === user.createdByUserId);
+}
+
 function listMailboxAliases(db: ReturnType<typeof getDb>, mailboxId: string) {
 	return db
 		.select({
@@ -59,7 +66,7 @@ export async function GET(request: Request, { params }: MailboxRouteParams) {
 	const ownerId = await getDomainOwnerId(db, mailbox.domainId);
 	const [aliases, availableDomains] = await Promise.all([
 		listMailboxAliases(db, id),
-		ownerId
+		ownerId && canCreateAddressesOn(user, ownerId)
 			? db
 					.select({ id: domains.id, hostname: domains.hostname })
 					.from(domains)
@@ -84,7 +91,7 @@ export async function POST(request: Request, { params }: MailboxRouteParams) {
 	if (!mailbox) return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
 
 	const ownerId = await getDomainOwnerId(db, mailbox.domainId);
-	const [domain] = ownerId
+	const [domain] = ownerId && canCreateAddressesOn(user, ownerId)
 		? await db
 				.select({ id: domains.id, hostname: domains.hostname, zoneId: domains.zoneId })
 				.from(domains)
@@ -95,24 +102,25 @@ export async function POST(request: Request, { params }: MailboxRouteParams) {
 				))
 				.limit(1)
 		: [];
-	if (!domain) return NextResponse.json({ error: "Domain not found" }, { status: 404 });
+	if (!domain || !ownerId) return NextResponse.json({ error: "Domain not found" }, { status: 404 });
 
 	const { localPart } = parsed.data;
-	const [existingMailbox] = await db
-		.select({ id: mailboxes.id })
-		.from(mailboxes)
-		.where(and(eq(mailboxes.domainId, domain.id), eq(mailboxes.localPart, localPart)))
-		.limit(1);
-	if (existingMailbox) {
+	// Compared as inbound routing compares addresses, so "j.doe" and "jdoe+x" count as "jdoe".
+	const wanted = normalizeRecipientLocalPart(localPart);
+	const [domainMailboxes, domainAliases, allDomains] = await Promise.all([
+		db.select({ localPart: mailboxes.localPart }).from(mailboxes).where(eq(mailboxes.domainId, domain.id)),
+		db.select({ localPart: mailboxAliases.localPart }).from(mailboxAliases).where(eq(mailboxAliases.domainId, domain.id)),
+		getAllDomainsLocalParts(db, ownerId, id),
+	]);
+	if (domainMailboxes.some((item) => normalizeRecipientLocalPart(item.localPart) === wanted)) {
 		return NextResponse.json({ error: "A mailbox already uses this address" }, { status: 409 });
 	}
-	const [existingAlias] = await db
-		.select({ id: mailboxAliases.id })
-		.from(mailboxAliases)
-		.where(and(eq(mailboxAliases.domainId, domain.id), eq(mailboxAliases.localPart, localPart)))
-		.limit(1);
-	if (existingAlias) {
+	if (domainAliases.some((item) => normalizeRecipientLocalPart(item.localPart) === wanted)) {
 		return NextResponse.json({ error: "An alias already uses this address" }, { status: 409 });
+	}
+	// An address another mailbox receives through "Use all domains" would be taken over by the alias.
+	if (allDomains.has(wanted)) {
+		return NextResponse.json({ error: "Another mailbox already receives this address" }, { status: 409 });
 	}
 
 	const aliasId = newId("als");

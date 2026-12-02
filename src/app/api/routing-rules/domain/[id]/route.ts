@@ -11,14 +11,15 @@ import {
 	toRuleColumns,
 } from "@/lib/domains/routing-rules";
 import type { DomainRoutingRuleRouteParams } from "./types";
-import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { authorizeSecurityChange } from "@/lib/auth/step-up";
+import { forwardRuleWidens } from "@/lib/routing/forward-proof-utils";
+import { isExternalForwardTarget } from "@/lib/routing/forward-proof";
 
 /** Loads a domain-scope rule the caller is allowed to administer. */
 async function loadRule(request: Request, id: string) {
 	const env = getEnv();
 	const auth = await requireSessionUser(env, request);
 	if (auth.error) return { error: auth.error } as const;
-	if (!hasValidSessionMutationOrigin(request)) return { error: NextResponse.json({ error: "Invalid origin" }, { status: 403 }) } as const;
 	const user = auth.user;
 	const db = getDb(env);
 	const [rule] = await db
@@ -43,7 +44,7 @@ export async function PATCH(request: Request, { params }: DomainRoutingRuleRoute
 	const loaded = await loadRule(request, id);
 	if (loaded.error) return loaded.error;
 
-	const body = (await request.json()) as Record<string, unknown>;
+	const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
 	// The rule's own domain always wins, so a request cannot move a rule to another domain.
 	const parsed = domainRoutingRuleSchema.safeParse({ ...body, domainId: loaded.rule.domainId });
 	if (!parsed.success) {
@@ -57,7 +58,15 @@ export async function PATCH(request: Request, { params }: DomainRoutingRuleRoute
 		return NextResponse.json({ error: "Mailbox access is required for the destination" }, { status: 403 });
 	}
 
-	await loaded.db.update(routingRules).set(toRuleColumns(parsed.data)).where(eq(routingRules.id, id));
+	// Pointing a forward at a new outside address, switching one back on, changing its copy mailbox
+	// or widening what it matches sends more mail out: confirm it. Switching it off needs nothing.
+	const columns = toRuleColumns(parsed.data);
+	if (columns.forwardTo && forwardRuleWidens(loaded.rule, columns) && await isExternalForwardTarget(loaded.db, loaded.user, columns.forwardTo)) {
+		const refused = await authorizeSecurityChange(loaded.env, loaded.user, body);
+		if (refused) return refused;
+	}
+
+	await loaded.db.update(routingRules).set(columns).where(eq(routingRules.id, id));
 	return NextResponse.json({ ok: true });
 }
 
