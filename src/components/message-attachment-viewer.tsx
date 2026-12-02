@@ -31,7 +31,7 @@ function DownloadLink({ href, filename, children, className, label, variant }: {
 	return <Button asChild variant={variant} size={variant ? "sm" : undefined} className={className}><a href={href} download={filename} aria-label={label} title={label}>{children}</a></Button>;
 }
 
-function AttachmentPreviewBody({ attachment, messageId, onClose, downloadUrl }: { attachment: NonNullable<MessageAttachmentViewerProps["attachment"]>; messageId: string; onClose: () => void; downloadUrl: string | null }) {
+function AttachmentPreviewBody({ attachment, messageId, onClose, downloadUrl, openUrl }: { attachment: NonNullable<MessageAttachmentViewerProps["attachment"]>; messageId: string; onClose: () => void; downloadUrl: string | null; openUrl: string | null }) {
 	const { t } = useLanguage();
 	const [textContent, setTextContent] = useState("");
 	const [textError, setTextError] = useState("");
@@ -84,7 +84,7 @@ function AttachmentPreviewBody({ attachment, messageId, onClose, downloadUrl }: 
 				<WalletCards className="h-12 w-12 text-neutral-700" aria-hidden="true" />
 				<h2 className="text-lg font-semibold">{t("attachment.wallet")}</h2>
 				<p className="text-sm text-neutral-600">{t("attachment.walletDescription")}</p>
-				<Button asChild><a href={getAttachmentFileUrl(messageId, attachment.id, "open")} target="_blank" rel="noopener noreferrer">{t("attachment.openWallet")}</a></Button>
+				{openUrl ? <Button asChild><a href={openUrl} target="_blank" rel="noopener noreferrer">{t("attachment.openWallet")}</a></Button> : <Button disabled>{t("attachment.openWallet")}</Button>}
 			</div>}
 			{!mediaError && previewKind === "audio" && (
 				<audio key={`${previewUrl}:${attempt}`} onError={() => setMediaError(true)} src={previewUrl} controls className="w-[min(560px,90%)]" />
@@ -145,8 +145,11 @@ export function MessageAttachmentViewer({ attachment, messageId, onOpenChange, o
 	if (!attachment) return null;
 	const key = `${messageId}:${attachment.id}`;
 	const flagged = isFlagged(risk);
+	const agreed = acknowledged === key && !checking;
 	const downloadUrl = !flagged ? getAttachmentFileUrl(messageId, attachment.id, "download")
-		: acknowledged === key && !checking ? getAttachmentFileUrl(messageId, attachment.id, "acknowledged-download") : null;
+		: agreed ? getAttachmentFileUrl(messageId, attachment.id, "acknowledged-download") : null;
+	const openUrl = !flagged ? getAttachmentFileUrl(messageId, attachment.id, "open")
+		: agreed ? getAttachmentFileUrl(messageId, attachment.id, "acknowledged-open") : null;
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
@@ -160,7 +163,7 @@ export function MessageAttachmentViewer({ attachment, messageId, onOpenChange, o
 				{flagged && <Suspense fallback={null}>
 					<AttachmentRiskNotice risk={risk} checking={checking} acknowledged={acknowledged === key} onAcknowledgedChange={(value) => setAcknowledged(value ? key : null)} />
 				</Suspense>}
-				<AttachmentPreviewBody key={key} attachment={attachment} messageId={messageId} onClose={() => onOpenChange(false)} downloadUrl={downloadUrl} />
+				<AttachmentPreviewBody key={key} attachment={attachment} messageId={messageId} onClose={() => onOpenChange(false)} downloadUrl={downloadUrl} openUrl={openUrl} />
 			</DialogContent>
 		</Dialog>
 	);

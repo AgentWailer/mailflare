@@ -135,6 +135,17 @@ test('a browser download of a flagged file needs the acknowledgement; the app an
 	assert.equal((await f.get('img', '?download=1')).status, 200);
 });
 
+test('a flagged file declared as a Wallet pass is not opened past the warning', async (t) => {
+	const f = await fixture(t);
+	f.add('fake', 'setup.exe', 'application/vnd.apple.pkpass', new Uint8Array([77, 90]));
+	f.add('pass', 'boarding.pkpass', 'application/vnd.apple.pkpass', new Uint8Array([80, 75]));
+	assert.equal((await f.get('fake', '?open=1')).status, 409);
+	assert.equal((await f.get('fake', '?open=1&acknowledge=1')).status, 200);
+	const pass = await f.get('pass', '?open=1');
+	assert.equal(pass.status, 200, 'a real pass still opens in Wallet at once');
+	assert.equal(pass.headers.get('Content-Type'), 'application/vnd.apple.pkpass');
+});
+
 test('an archive is checked from its directory with two range reads, and only when it matters', async (t) => {
 	const f = await fixture(t);
 	f.add('bad', 'documents.zip', 'application/zip', zip(['scan.pdf', 'scan.pdf.js']));

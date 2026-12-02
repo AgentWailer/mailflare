@@ -16,7 +16,8 @@ export function MessageAttachmentCard({
 	const visual = getAttachmentVisual(attachment);
 	const Icon = visual.icon;
 	const previewUrl = getAttachmentFileUrl(messageId, attachment.id, "preview");
-	const wallet = getAttachmentPreviewKind(attachment) === "wallet";
+	// A flagged file declared as a pass goes through the viewer and its warning like any other.
+	const wallet = getAttachmentPreviewKind(attachment) === "wallet" && !attachment.risk;
 	const className = "group flex w-full items-center gap-3 rounded-lg border border-neutral-200 p-2.5 text-left transition-colors hover:border-blue-200 hover:bg-blue-50/40";
 
 	const content = <>

@@ -36,7 +36,8 @@ export async function GET(request: Request, { params }: AttachmentRouteParams) {
 	// and the user has agreed, so a link in a message cannot start the download in one click. The installed app
 	// authenticates with its own header, which a link cannot supply, and opens files in a viewer of its own.
 	const riskRequested = url.searchParams.get("risk") === "1";
-	const gated = !inline && !getExplicitSessionToken(request) && url.searchParams.get("acknowledge") !== "1";
+	// Opening a Wallet pass hands the file to the system like a download, so it is held the same way.
+	const gated = (!inline || nativeOpenRequested) && !getExplicitSessionToken(request) && url.searchParams.get("acknowledge") !== "1";
 	if (riskRequested || gated) {
 		const risk = await assessStoredAttachment(env, attachment);
 		if (riskRequested || risk.level !== "ok") {
