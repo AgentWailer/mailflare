@@ -1,15 +1,15 @@
 import { requestTiming } from "@/lib/server-timing";
-import { and, count, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { messages } from "@/db/schema";
+import { folders, messages } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
 import { scheduledMessageCondition } from "@/lib/email/scheduled";
 import { draftsVisibleTo } from "@/lib/email/draft-access";
-import { buildMessageCounts } from "./utils";
-import { labelCountsQuery } from "./label-counts";
+import { buildLabelCounts, buildMessageCounts } from "./utils";
+import { labelFoldersQuery, messageLabelSet } from "./label-counts";
 import { getMailboxAccessLevel, listAccessibleMailboxIds } from "@/lib/mailboxes/access";
 
 export async function GET(request: Request) {
@@ -25,6 +25,9 @@ export async function GET(request: Request) {
 	const mailboxId = url.searchParams.get("mailboxId");
 	const db = getDb(env);
 	const conditions: SQL[] = [];
+	// Folders whose labels can count: those of the counted mailboxes (all folders in the rare
+	// fallback by author, where a label still has to match its message's mailbox).
+	let folderScope: SQL | undefined;
 
 	if (mailboxId) {
 		const access = await getMailboxAccessLevel(db, user, mailboxId);
@@ -32,10 +35,12 @@ export async function GET(request: Request) {
 			return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
 		}
 		conditions.push(eq(messages.mailboxId, mailboxId));
+		folderScope = eq(folders.mailboxId, mailboxId);
 	} else {
 		const accessibleMailboxIds = await listAccessibleMailboxIds(db, user);
 		if (accessibleMailboxIds.length > 0) {
 			conditions.push(inArray(messages.mailboxId, accessibleMailboxIds));
+			folderScope = inArray(folders.mailboxId, accessibleMailboxIds);
 		} else {
 			conditions.push(eq(messages.userId, user.id));
 		}
@@ -54,11 +59,14 @@ export async function GET(request: Request) {
 			read: messages.read,
 			starred: messages.starred,
 			snoozedUntil: messages.snoozedUntil,
+			labels: messageLabelSet,
 			total: count(),
 		})
 		.from(messages)
 		.where(and(...conditions))
+		// The label set first: most messages share the folder columns, so sorting compares less.
 		.groupBy(
+			sql`"labels"`,
 			messages.mailboxId,
 			messages.folderId,
 			messages.category,
@@ -73,12 +81,11 @@ export async function GET(request: Request) {
 		.select({ total: count() })
 		.from(messages)
 		.where(and(...conditions, scheduledMessageCondition(db)));
-	const labelsQuery = labelCountsQuery(db, conditions);
 	// One D1 round trip and one consistent snapshot for the independent tallies.
-	const [rows, [scheduledRow], labels] = await db.batch([rowsQuery, scheduledQuery, labelsQuery]);
+	const [rows, [scheduledRow], labelFolders] = await db.batch([rowsQuery, scheduledQuery, labelFoldersQuery(db, folderScope)]);
 	timing.mark("counts");
 	const counts = buildMessageCounts(rows);
- counts.customFolders = Object.fromEntries(labels.map(label=>[label.id,{total:label.total,unread:label.unread}]));
+	counts.customFolders = buildLabelCounts(rows, labelFolders);
 	counts.folders.scheduled.total = scheduledRow?.total ?? 0;
 
 	return NextResponse.json({ counts }, { headers: timing.headers() });

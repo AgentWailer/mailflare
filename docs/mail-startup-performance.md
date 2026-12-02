@@ -17,8 +17,10 @@ Migration `0073_mail_metadata_indexes.sql` adds two derived covering indexes:
 These indexes contain no mail content. The existing backup table list is unchanged;
 normal migrations rebuild the indexes when restoring mail to a fresh database.
 Counters remain exact; this change does not replace them with estimates or caps.
-The production grouped-counter query uses the covering index without a temporary
-grouping tree. Tests verify query plans using imported mail with large bodies.
+The grouped-counter query reads only the covering index, never message rows with
+their bodies. Tests verify query plans using imported mail with large bodies. Since
+2026-12-02 it also groups by each message's label set and therefore sorts that
+metadata in a temporary tree (see *Label counts in the folder pass* below).
 
 The counter API batches folder, scheduled and label tallies into one D1 request,
 using one consistent database snapshot. The message-list API reuses its already
@@ -66,6 +68,44 @@ Sidebar preloads now follow the stored conversation preference, matching the
 actual default page cache key. Previously a click requested a single-message page
 and the destination requested a separate grouped page. Drafts stay ungrouped.
 Tests verify that duplicate preload callers join the same request.
+
+## Label counts in the folder pass (2026-12-02)
+
+On the live installation (73,774 messages in one mailbox, 105,345 labels on 64,646
+of them, 23 folders) the label counter of `GET /api/messages/counts` read about
+528,000 rows per call, 84 % of all rows the database read in a day (D1 insights:
+483 calls, 255 million rows). It walked the mailbox's covering index a second time,
+looked up each message's labels, and then looked up `folders` (index entry plus
+table row) for every one of the 105,000 labels before sorting them by folder.
+
+The folder counter now groups its rows by the message's label set as well
+(`messageLabelSet`, a JSON array from `message_labels_unique`), and `buildLabelCounts`
+turns those few hundred groups into label counts with the former rules: only labels
+of folders in the message's own mailbox, no spam, trash or templates, other users'
+drafts already left out by `draftsVisibleTo`, unread meaning inbound and unread.
+The folders of the counted mailboxes are one small separate statement in the same
+batch. No migration and no new index.
+
+| Measured | Before | After |
+|---|---|---|
+| Live, rows read per call (read-only, 2026-12-02) | 602,428 (74,007 + 528,421) | 318,651 |
+| Live, D1 time per call, warm, 4 alternating runs | 237–454 ms | 279–323 ms |
+| Miniflare D1, 60,000 live-shaped messages | 525,879 | 272,257 |
+
+The live label counts of all 20 labels were identical. At the measured 483 calls a
+day this saves about 137 million rows read a day, roughly 45 % of the database total.
+What remains per call is one pass over the covering index, the label rows of each
+labelled message plus the row ending its range, and the sort of the grouped rows;
+fewer rows would need counts kept by triggers (a migration). The group key starts
+with the label set because most messages share all folder columns, which keeps the
+sort's comparisons short. `tests/label-counts-performance.test.mjs` keeps the former
+query as a reference over spam, trash, drafts of other users, templates, snoozed,
+scheduled and archived mail, several labels per message and labels of another
+mailbox's folder, for every scope, and measures rows read with Miniflare's D1.
+
+Call frequency was left as it is. Each call follows a real event (returning to the
+tab, a realtime change, an own action, opening the mailbox switcher, an app sync);
+refreshes are already debounced by 150 ms and share one request per scope.
 
 ## Reducing request overhead and overlapping refreshes
 
