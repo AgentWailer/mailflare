@@ -23,6 +23,9 @@ export function getSecurityHeaders() {
 		...(development ? [] : [{ key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" }]),
 		{ key: "X-Content-Type-Options", value: "nosniff" },
 		{ key: "X-Frame-Options", value: "SAMEORIGIN" },
+		// No window the app opens, or that opens the app, keeps a reference to it. The app opens other
+		// windows only with noopener, and nothing reads window.opener.
+		{ key: "Cross-Origin-Opener-Policy", value: "same-origin" },
 		{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
 		{
 			key: "Permissions-Policy",
