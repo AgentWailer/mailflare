@@ -1107,11 +1107,13 @@ test('large imported mail keeps exact startup counts and selects metadata throug
  };
  const result=await (await app.counts(f.request('/api/messages/counts?mailboxId=box'))).json();
  assert.equal(result.counts.folders.inbox.unread,3002);assert.equal(result.counts.folders.invoices.unread,3000);assert.equal(result.counts.customFolders.work.unread,3000);
- const countsPlan=plans.find(plan=>plan.query.includes('group by') && !plan.query.includes('message_labels'));
- assert(countsPlan.details.some(detail=>/COVERING INDEX messages_counts_cover_idx/.test(detail)),JSON.stringify(countsPlan));
- assert(!countsPlan.details.some(detail=>/TEMP B-TREE FOR GROUP BY/.test(detail)),JSON.stringify(countsPlan));
- const labelsPlan=plans.find(plan=>plan.query.includes('message_labels') && plan.query.includes('sum('));
- assert(labelsPlan.details.some(detail=>/COVERING INDEX messages_(?:counts|page|category_page|conversation)_cover_idx/.test(detail)),JSON.stringify(labelsPlan));
+ // Folder and label counts are one pass: the covering index plus one label lookup per message. The
+ // grouping by label set sorts metadata only; no message row (with its bodies) is read.
+ const countsPlan=plans.find(plan=>plan.query.includes('group by') && plan.query.includes('json_group_array'));
+ assert(countsPlan.details.some(detail=>/SEARCH messages USING COVERING INDEX messages_counts_cover_idx/.test(detail)),JSON.stringify(countsPlan));
+ assert(countsPlan.details.some(detail=>/SEARCH message_labels USING COVERING INDEX message_labels_unique/.test(detail)),JSON.stringify(countsPlan));
+ assert(!countsPlan.details.some(detail=>/SCAN messages|SEARCH messages USING INDEX(?! sqlite_autoindex_messages_1)|folders/.test(detail)),JSON.stringify(countsPlan));
+ assert(!plans.some(plan=>plan.query.includes('message_labels') && plan!==countsPlan),'no second pass for the labels');
  plans.length=0;
  const list=await (await app.list(f.request('/api/messages?mailboxId=box&direction=inbound&status=received&category=primary&limit=25'))).json();assert.equal(list.total,3002);assert.equal(list.messages.length,25);
  const totalPlan=plans.find(plan=>plan.query.includes('count(*)'));

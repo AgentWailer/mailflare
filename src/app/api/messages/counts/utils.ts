@@ -1,5 +1,5 @@
 import type { MessageCounts, MessageFolder } from "@/hooks/types";
-import type { CountableFolder, MessageCountRow } from "./types";
+import type { CountableFolder, LabelFolder, MessageCountRow } from "./types";
 import { isPrimaryInboxMail } from "@/lib/mail-sorting/categories";
 
 export function getMessageFolder(row: MessageCountRow): CountableFolder {
@@ -88,6 +88,34 @@ export function buildMessageCounts(rows: MessageCountRow[]): MessageCounts {
 		customFolders,
 		mailboxes: Array.from(mailboxMap.values()),
 	};
+}
+
+/** Statuses whose messages a label does not count. */
+const LABEL_EXCLUDED_STATUSES = new Set(["spam", "trash", "template"]);
+
+/**
+ * Label counts from the grouped count rows: a label counts a message of its own mailbox that is not
+ * in spam, trash or a template, and as unread when it is inbound and unread. The rows already carry
+ * the scope and the draft visibility, so this is the former join over `message_labels` and `folders`.
+ * A label of a folder outside `labelFolders` or of another mailbox is not counted.
+ */
+export function buildLabelCounts(rows: MessageCountRow[], labelFolders: LabelFolder[]): MessageCounts["customFolders"] {
+	const folderMailbox = new Map(labelFolders.map((folder) => [folder.id, folder.mailboxId]));
+	const counts = new Map<string, { total: number; unread: number }>();
+	for (const row of rows) {
+		if (!row.labels || row.labels === "[]" || !row.mailboxId || LABEL_EXCLUDED_STATUSES.has(row.status ?? "")) continue;
+		const weight = row.total ?? 1;
+		const unread = row.direction === "inbound" && !row.read;
+		for (const folderId of JSON.parse(row.labels) as string[]) {
+			if (folderMailbox.get(folderId) !== row.mailboxId) continue;
+			const count = counts.get(folderId) ?? { total: 0, unread: 0 };
+			count.total += weight;
+			if (unread) count.unread += weight;
+			counts.set(folderId, count);
+		}
+	}
+	// Keys in folder id order, as the former GROUP BY returned them.
+	return Object.fromEntries([...counts].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
 export function getFolderLabelCount(folder: MessageFolder, counts: MessageCounts["folders"]) {
