@@ -2,10 +2,10 @@ import { ruleMessageContent } from "@/lib/email/rule-content";
 import { safeErrorCategory } from "@/lib/security/logging";
 import { and, desc, asc, eq } from "drizzle-orm";
 import { getDb, type AppDatabase } from "@/db";
-import { domains, routingRules } from "@/db/schema";
+import { domains, mailboxes, routingRules, users } from "@/db/schema";
 import { cfRequest } from "@/lib/cloudflare-api";
 import { getEmailAddress } from "./address";
-import { MAILFLARE_FORWARDED_HEADER } from "./account-forwarding";
+import { forwardedMarker, isForwardedMarkerValid, MAILFLARE_FORWARDED_HEADER } from "./account-forwarding";
 import { parseRawMime } from "./parse";
 import { matchesRule, recordRuleMatch, resolveInboundAddress } from "./routing";
 
@@ -42,7 +42,13 @@ export async function forwardMatchingMailboxRules(
 	input: {mailboxId: string; from: string; to: string; raw: ArrayBuffer; headers: Record<string, string>},
 	forward: (destination: string, headers: Record<string, string>) => Promise<boolean>,
 ): Promise<string[]> {
-	if (Object.entries(input.headers).some(([key,value]) => key.toLowerCase() === MAILFLARE_FORWARDED_HEADER.toLowerCase() && value === "1")) return [];
+	// Mail this installation already forwarded is never forwarded again (loop guard).
+	if (await isForwardedMarkerValid(env, input.headers)) return [];
+	// A disabled account keeps receiving, but its own rules send nothing to an outside address.
+	const [owner] = await getDb(env).select({ disabled: users.disabled }).from(mailboxes)
+		.innerJoin(users, eq(mailboxes.userId, users.id)).where(eq(mailboxes.id, input.mailboxId)).limit(1);
+	if (!owner || owner.disabled) return [];
+	const marker = await forwardedMarker(env, input.headers);
 	try {
 		const db = getDb(env);
 		const rules = await db.select().from(routingRules).where(and(
@@ -64,7 +70,7 @@ export async function forwardMatchingMailboxRules(
 			const target = rule.forwardTo?.trim();
 			if (!target || getEmailAddress(target).toLowerCase() === getEmailAddress(input.to).toLowerCase() || !matchesRule(rule, match)) continue;
 			try {
-				if (await forward(target, { [MAILFLARE_FORWARDED_HEADER]: "1" })) {
+				if (await forward(target, { [MAILFLARE_FORWARDED_HEADER]: marker })) {
 					// A statistics failure must not trigger a second forwarding target.
 					try { await recordRuleMatch(db, rule.id); }
 					catch (error) { console.error("Mailbox forwarding statistics failed", { ruleId: rule.id, error: safeErrorCategory(error) }); }

@@ -1,5 +1,5 @@
 import { newId } from "@/lib/ids";
-import { getAccountForwardingDestination, MAILFLARE_FORWARDED_HEADER } from "@/lib/email/account-forwarding";
+import { forwardedMarker, getAccountForwardingDestination, isForwardedMarkerValid, MAILFLARE_FORWARDED_HEADER } from "@/lib/email/account-forwarding";
 import { resolveIncomingMail } from "@/lib/email/incoming";
 import type { InboundQueueMessage } from "@/lib/email/inbound";
 import type { IntakeActions, IntakeInput, IntakeResult } from "@/lib/email/intake-types";
@@ -12,7 +12,9 @@ import { forwardMatchingMailboxRules } from "./rule-forwarding";
  * callbacks, then store the raw MIME and enqueue it for parsing.
  */
 export async function intakeIncomingMail(env: CloudflareEnv, input: IntakeInput, actions: IntakeActions): Promise<IntakeResult> {
-	const decision = await resolveIncomingMail(env, input.from, input.to);
+	// Only a marker this installation signed counts; a sender cannot switch forwarding off with its own header.
+	const alreadyForwarded = await isForwardedMarkerValid(env, input.headers);
+	const decision = await resolveIncomingMail(env, input.from, input.to, { alreadyForwarded });
 
 	if (decision?.action === "reject") {
 		const reason = decision.rejectReason ?? "Message rejected by routing rule";
@@ -21,13 +23,13 @@ export async function intakeIncomingMail(env: CloudflareEnv, input: IntakeInput,
 	}
 
 	let forwardedTo: string | null = null;
+	const marker = await forwardedMarker(env, input.headers);
 	if (decision?.action === "forward" && decision.forwardTo) {
-		const forwarded = await actions.forward?.(decision.forwardTo, { [MAILFLARE_FORWARDED_HEADER]: "1" });
+		const forwarded = await actions.forward?.(decision.forwardTo, { [MAILFLARE_FORWARDED_HEADER]: marker });
 		if (forwarded) forwardedTo = decision.forwardTo;
 		if (forwarded && !decision.keepCopy) return { action: "forward", forwardedTo };
 	}
 
-	const alreadyForwarded = input.headers[MAILFLARE_FORWARDED_HEADER.toLowerCase()] === "1" || input.headers[MAILFLARE_FORWARDED_HEADER] === "1";
 	if (!alreadyForwarded) {
 		const forwardedByRules = decision?.mailbox && actions.forward ? await forwardMatchingMailboxRules(env, {
 			mailboxId: decision.mailbox.mailboxId, ...input,
@@ -36,7 +38,7 @@ export async function intakeIncomingMail(env: CloudflareEnv, input: IntakeInput,
 			forwardedTo = forwardedByRules[0];
 		} else {
 			const destination = await getAccountForwardingDestination(env, input.to);
-			if (destination && await actions.forward?.(destination, { [MAILFLARE_FORWARDED_HEADER]: "1" })) forwardedTo = destination;
+			if (destination && await actions.forward?.(destination, { [MAILFLARE_FORWARDED_HEADER]: marker })) forwardedTo = destination;
 		}
 	}
 

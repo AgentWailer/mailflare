@@ -31,10 +31,19 @@ export function needsSnippetRepair(value: string | null): boolean {
 	return /https?:\/\/|\bwww\.|supporting\s+html\s+email|\\[nr]/i.test(value);
 }
 
+/** The latest reply of a body; hostile input that the splitter cannot handle falls back to the raw head. */
+function latestContent(value: string | null | undefined): string {
+	try {
+		return getLatestEmailContent(value);
+	} catch {
+		return (value ?? "").slice(0, 20_000);
+	}
+}
+
 export function buildReadableSnippet(text: string | null, html: string | null, max = 200): string {
-	const plain = cleanSnippetText(getLatestEmailContent(text?.slice(0, 131072)));
+	const plain = cleanSnippetText(latestContent(text?.slice(0, 131072)));
 	const useHtml = !plain || needsSnippetRepair(text) && plain.length < 40;
-	const htmlText = useHtml ? cleanSnippetText(getLatestEmailContent(htmlToReadableText(html?.slice(0, 262144)))) : "";
+	const htmlText = useHtml ? cleanSnippetText(latestContent(htmlToReadableText(html?.slice(0, 262144)))) : "";
 	const source = htmlText.length > plain.length ? htmlText : plain;
 	if (source.length <= max) return source;
 	const clipped = source.slice(0, Math.max(0, max));

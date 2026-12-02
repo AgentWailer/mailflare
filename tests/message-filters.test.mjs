@@ -22,6 +22,7 @@ await build({
 		export {matchesRule,resolveInboxRuleDestination} from './src/lib/email/routing.ts';
 		export {ruleMessageContent} from './src/lib/email/rule-content.ts';
 		export {intakeIncomingMail} from './src/lib/email/intake.ts';
+		export {forwardedMarker} from './src/lib/email/account-forwarding.ts';
 		export {processInboundMessage} from './src/lib/email/inbound.ts';
 		export {exportDatabaseRecords,restoreDatabaseRecords} from './src/lib/backups/export.ts';
 		export {default as worker} from './worker.ts';
@@ -150,7 +151,9 @@ test("the actual Worker forwards matching MIME and keeps the original, attachmen
 	f.DB.db.exec(`INSERT INTO routing_rules(id,user_id,domain_id,mailbox_id,scope,pattern,match_field,match_operator,match_value,label_ids,created_at) VALUES ('extra-label','owner','domain','box','mailbox','@example.test','recipient','ends_with','@example.test','["source"]',1)`);
 	const raw=mime(),forwards=[],rejects=[];
 	await app.worker.email({from:"bounce@example.org",to:"owner@example.test",raw:new Response(raw).body,rawSize:raw.byteLength,headers:new Headers({from:"Sender <sender@example.org>",to:"owner@example.test"}),forward:async(target,headers)=>forwards.push({target,marker:headers.get("X-Mailflare-Forwarded")}),setReject:reason=>rejects.push(reason)},f.env,{waitUntil:()=>{}});
-	assert.deepEqual(forwards,[{target:verifiedTarget,marker:"1"}]);assert.deepEqual(rejects,[]);assert.equal(f.queued.length,1);
+	// The loop marker is signed with a server secret over Message-ID and From, so a sender cannot forge it.
+	assert.deepEqual(forwards,[{target:verifiedTarget,marker:await app.forwardedMarker(f.env,{from:"Sender <sender@example.org>",to:"owner@example.test"})}]);
+	assert.match(forwards[0].marker,/^v2\.[0-9a-f]{64}$/);assert.deepEqual(rejects,[]);assert.equal(f.queued.length,1);
 	assert.deepEqual(new Uint8Array(f.objects.get(f.queued[0].rawR2Key)),new Uint8Array(raw));
 	await app.processInboundMessage(f.env,f.queued[0]);
 	const message=f.DB.db.prepare("SELECT id,mailbox_id FROM messages WHERE raw_r2_key=?").get(f.queued[0].rawR2Key);
@@ -164,11 +167,20 @@ test("unmatched mail, marked forwarded mail and failed forwarding all retain the
 	const f=await fixture(t);
 	assert.equal((await app.createRule(f.request("POST",input({forwardTo:verifiedTarget})))).status,200);
 	let forwards=0;
-	for(const [sender,headers,fail] of [["other@example.org",{},false],["sender@example.org",{"x-mailflare-forwarded":"1"},false],["sender@example.org",{},true]]){
+	const marker=await app.forwardedMarker(f.env,{});
+	for(const [sender,headers,fail] of [["other@example.org",{},false],["sender@example.org",{"x-mailflare-forwarded":marker},false],["sender@example.org",{},true]]){
 		const result=await app.intakeIncomingMail(f.env,{from:sender,to:"owner@example.test",raw:mime("owner@example.test",sender),headers},{forward:async()=>{forwards++;if(fail)throw new Error("Forwarding temporarily failed");return true;}});
 		assert.equal(result.action,"store");assert.ok(f.objects.has(result.rawR2Key));
 	}
 	assert.equal(forwards,1);assert.equal(f.queued.length,3);
+});
+
+test("a sender cannot switch forwarding off with an unsigned loop marker",async(t)=>{
+	const f=await fixture(t);
+	assert.equal((await app.createRule(f.request("POST",input({forwardTo:verifiedTarget})))).status,200);
+	const targets=[];
+	await app.intakeIncomingMail(f.env,{from:"sender@example.org",to:"owner@example.test",raw:mime(),headers:{"X-Mailflare-Forwarded":"1"}},{forward:async(target)=>{targets.push(target);return true;}});
+	assert.deepEqual(targets,[verifiedTarget]);
 });
 
 test("backup and restore retain mailbox forwarding rules without new schema",async(t)=>{
@@ -216,4 +228,13 @@ test("content filters compare one readable body in live, forwarding and historic
  assert.equal(app.matchesRule(rule,{toAddress:"owner@example.test",content:app.ruleMessageContent("Your receipt & payment",'<p>Your receipt &amp; payment</p>',"Your receipt & payment")}),true);
  assert.equal(app.matchesRule(rule,{toAddress:"owner@example.test",content:app.ruleMessageContent(null,'<head><style>unrelated</style></head><p>Your receipt &amp; <b>payment</b></p>')}),true);
  assert.equal(app.matchesRule({...rule,pattern:"unrelated",matchOperator:"contains"},{toAddress:"owner@example.test",content:app.ruleMessageContent(null,'<style>unrelated</style><p>Other text</p>')}),false);
+});
+
+test("a disabled account's own forwarding rules send nothing out, and the mail is still stored",async(t)=>{
+	const f=await fixture(t);
+	assert.equal((await app.createRule(f.request("POST",input({forwardTo:verifiedTarget})))).status,200);
+	f.DB.db.exec("UPDATE users SET disabled=1, forwarding_email='account-forward@example.net' WHERE id='owner'");
+	const targets=[];
+	const result=await app.intakeIncomingMail(f.env,{from:"sender@example.org",to:"owner@example.test",raw:mime(),headers:{}},{forward:async(target)=>{targets.push(target);return true;}});
+	assert.deepEqual(targets,[]);assert.equal(result.action,"store");assert.equal(f.queued.length,1);
 });

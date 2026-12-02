@@ -1,4 +1,52 @@
-# Reviewed upstream maintenance — 2026-10-28
+# Reviewed upstream maintenance
+
+## Review 2026-12-02 — security and inbound hardening
+
+Original reviewed from `f9839770` through `4bfd81436d2c5ef647ab6160c5ce85db63239376` (2026-11-30): 268 non-merge commits, about 60 of them security fixes, and the published advisories GHSA-f3p5, -j9c2, -8q9w, -2pwc, -866v, -5whm and -p29w plus the not yet published GHSA-xmp2, -rg7w, -wq38, -xm6f, -cjvr, -8xf8, -5xx6, -fpmw and -p42f.
+
+The live installation runs on Workers with R2 behind Cloudflare Access, so the exposure that does not need a session is inbound mail. This round adopts everything a stranger can trigger by sending a message; the rest is recorded below with its priority.
+
+### Adopted
+
+| Original commit(s) | Behaviour in this fork |
+|---|---|
+| `15281e6`, `8377967`, `ac1deac1`, `6cca4b3` (preflight part) | postal-mime 4.2.1 (2.x parsed a crafted address header in seconds, 24 s nested). `parseRawMime` runs the linear `mimePreflightReason` scan first and passes nesting and header caps; parser limit errors become `MimeLimitError`. The email handler rejects such mail at SMTP time; the queue drops it instead of retrying. |
+| `edbb39c` | Reply splitting is capped at 8 quote levels and "On … wrote:" candidates at 400 characters; the snippet falls back to the raw head if splitting fails, so ">" × 8000 no longer fails intake forever. |
+| `7bb9cd4` | The spam link-mismatch regex has bounded quantifiers (was quadratic on unclosed `<a` tags). The fork's unsubscribe reader has no body anchor scan. |
+| `a0a6f3d`, `a72b7b5` | `boundParsedEmail` keeps subject, bodies, addresses and Message-IDs inside D1 limits, so an odd message is stored instead of failing the insert. |
+| `79d0667`, `6cca4b3` (threading), exact-match follow-up | `resolveThreadId` with a sender: a message only joins a thread its sender already takes part in (exact address match, LIKE wildcards escaped), and its own Message-ID cannot pull it into an existing thread. Imports and JMAP pass no sender and keep their behaviour. |
+| `3d7b4e0` | Raw MIME is deleted on queue paths that store nothing. |
+| `79ce190` | A forward that failed in the email handler is stored in the rule's mailbox instead of being dropped by the queue. |
+| `f070a70`, `59a81fa`, `6cca4b3` (loop marker) | `X-Mailflare-Forwarded` is an HMAC over Message-ID and From, keyed with `CF_TOKEN`/`CF_API_KEY`/`INBOUND_WEBHOOK_SECRET` (unsigned `1` only without any secret). A sender can no longer switch forwarding off with the header, and domain forward rules honour the marker too, so two forwards cannot loop. Account forwarding and the owner's own mailbox forward rules stop for disabled accounts; the mail is still stored. |
+| `0001b7b`, `7f5057e` | Inbound mail cannot rename an existing contact; Gravatar is not asked about spam/trash senders; a contact that cannot be stored no longer loses the mail; concurrent first messages of a sender no longer collide on insert. |
+| `3227ae4`, `43d656a` | Authentication-Results: only clauses from `mx.cloudflare.net` count, a fail in any clause wins and a pass needs all to agree. DMARC fail, or SPF and DKIM fail, files the message as spam regardless of score, and a known contact no longer offsets the failure. |
+| `7a0ac0c` (dispatch part) | No `message.inbound` webhook for spam or trash. |
+| `02d56ef`, `5f153ab`, `9285642` | Mail HTML loses popover/invoker attributes; `<area>` gets the link policy and `no-referrer`; frameset documents no longer throw; Insert Link builds the anchor with DOM APIs. |
+| `ea68b2c`, `aeb9ff8`, `2ab6f0d` (partly) | Attachment names lose control/bidi characters, dot-only names and are capped at 180 bytes; Content-Disposition carries an ASCII fallback plus RFC 5987 `filename*` (a name above U+00FF made the download answer 500); JMAP downloads send `nosniff`. Public shared-file links die with the message going to trash/spam or the mailbox being disabled and are served as octet-stream. Signed-in downloads keep their type because Wallet and previews rely on it. |
+| `9fcd9c8`, `9647c17` | Auto-draft context and the assistant's thread tool leave out spam, trash and other users' drafts; JMAP `EmailSubmission/set` refuses AI drafts that have not been reviewed; MCP results carry `contentTrust: untrusted_third_party_content` and each MCP tool call is logged. |
+| `6cca4b3` (rules, auto-reply) | Routing rule patterns that can backtrack catastrophically are refused when saved and skipped when matching; beyond upstream's heuristic, repeats above 32 count as unbounded and more than two repeated wildcards in one sequence are refused (the live installation had no regex rules on 2026-12-02). Matched text is capped at 10,000 characters. Auto-replies no longer make their recipient a "previously emailed" contact. |
+| `b960a5b` | The Paymug client no longer logs the license key or the response. |
+| `d4b68f4` | The inbound queue consumer waits at most 1 s for a batch (was 5 s). |
+
+No migration. No new binding. postal-mime is the only dependency change.
+
+### Not adopted yet, by priority
+
+1. **Account takeover with a stolen session** (GHSA-j9c2 §3, -p29w §3, -8xf8): recovery and forwarding address, forward rules to outside addresses and webhooks change without re-authentication; mutation origin is checked on 68 routes but not centrally in the session resolver (`7652ac2`, `61b3a07`). Needs the fork's own step-up flow; upstream builds it on passkeys (migration 0080).
+2. **Second factor** (GHSA-866v, `420142f`, `a761449`): wrong TOTP codes do not burn the login challenge or count per account; a code can be replayed within its 90 s window. Needs `users.totp_last_step` and a failure counter (migration).
+3. **Aliases** (GHSA-8q9w, `5b7f5d0`): any mailbox owner can create an alias on another domain of the domain owner and take over an address a colleague receives through "Use all domains". Relevant once there is more than one account.
+4. **JMAP** (GHSA-5whm, `a86cb4f`, `ccc8b46`; GHSA-2pwc, `26c461c`): folder ids of another mailbox in `Mailbox/set` and `Email/set`; `send_on_behalf` can move/delete; upload blob ids are not validated (R2 treats keys literally, so only B2/S3 would be affected).
+5. **Shared-mailbox privacy** (GHSA-j9c2 §4, `f6594ca` and follow-ups, migration `private_draft`): delegates can read colleagues' drafts; contacts listing shows the owner's whole book.
+6. **Realtime/push after logout** (GHSA-cjvr, `19b8b19`), **API keys revoked on security changes** (`587f362`), **dangerous attachment warning** (`9e156ee`), **orphaned raw MIME sweep** (`55d0f2f`), **SNS signature verification** (`12a2afb`, only if SES receiving is used), **public-URL checks for webhooks and SSRF IPv6 forms** (Node/Docker only; Workers egress refuses private addresses).
+7. **Performance**: API keys are verified with bcrypt cost 10 on every JMAP/MCP/v1 request (`d8ff1a7` moves them to SHA-256, migration plus reissue); daily `PRAGMA optimize` for planner statistics (`12f7e9d`, measure against the fork's `indexed by` hints first); D1 read replicas through `withSession` (`c78922f`); JMAP polling row cuts (`f26f53d`, `93c26ae`).
+
+Not applicable: Node host-header reset links (GHSA-f3p5; on Workers the request host is the routed hostname, not a free client value; set `APP_URL` before any Node deployment), ICS ORGANIZER backtracking (the fork has no invite parser), self-hosted SMTP and relay items, the updater pinning (the fork blocks the updater).
+
+### Checks
+
+`node --test tests/mime-address-cpu.test.mjs tests/mime-bounds.test.mjs tests/reply-content-bounds.test.mjs tests/html-scan-bounds.test.mjs tests/thread-participant-exact.test.mjs tests/thread-participant-like.test.mjs tests/inbound-hardening.test.mjs tests/inbound-failed-forward.test.mjs tests/paymug-logging.test.mjs tests/upstream-inbound-security.test.mjs tests/email-html.test.mjs` (upstream's tests, adapted where the fork differs, plus `upstream-inbound-security` against the real migrations).
+
+## Review 2026-10-28
 
 Original: https://github.com/hieunc229/mailflare, reviewed through `f9839770f468b0137c781460372a10d949c4f971`.
 Fork source import: `0e9c158`, application source equivalent to upstream `ca41c56` (only deployment configuration/workflow differed).

@@ -11,6 +11,8 @@ import { getDb } from "@/db";
 import { messages, outboundJobs, users } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { buildSnippet, parseRawMime } from "@/lib/email/parse";
+import { boundParsedEmail } from "@/lib/email/inbound-limits";
+import { isForwardedMarkerValid } from "@/lib/email/account-forwarding";
 import { resolveInboundAddress, resolveInboxRuleDestination } from "@/lib/email/routing";
 import { dispatchWebhooks } from "@/lib/email/webhooks";
 import { getMessageContactNames, upsertContactFromAddress } from "@/lib/contacts/service";
@@ -47,26 +49,31 @@ export async function processInboundMessage(
 	const db = getDb(env);
 	// The sender is passed so that sender-based block rules resolve the same way here as they
 	// do in the Worker email handler.
-	const decision = await resolveInboundAddress(db, payload.to, payload.from);
+	// Same loop guard as the email handler, so the queue reaches the decision the handler acted on.
+	const decision = await resolveInboundAddress(db, payload.to, payload.from, { alreadyForwarded: await isForwardedMarkerValid(env, payload.headers ?? {}) });
+
+	// Nothing references the raw object on these paths, so keep it from piling up in storage.
+	const dropRaw = () => env.BUCKET.delete(payload.rawR2Key).catch((error) => console.error("Raw cleanup failed", safeErrorCategory(error)));
 
 	if (!decision) {
 		console.warn("No routing for inbound address");
+		await dropRaw();
 		return;
 	}
 
 	if (decision.action === "reject") {
 		console.warn("Rejected inbound");
+		await dropRaw();
 		return;
 	}
 
-	// A forward decision only reaches the queue when the rule keeps a copy; without a
-	// destination mailbox there is nothing to store.
-	if (decision.action === "forward" && !decision.keepCopy) {
-		console.info("Forwarding inbound message");
+	// A forward decision reaches the queue when the rule keeps a copy or the forward failed
+	// (the email handler stores it then, so mail is never silently lost); either way it is
+	// stored if there is a mailbox to store it in.
+	if (!decision.mailbox) {
+		await dropRaw();
 		return;
 	}
-
-	if (!decision.mailbox) return;
 	// D1 can otherwise choose a mailbox index and read every MIME/body row
 	// before concluding that this new object has not been received before.
 	const [stored] = await db.select({ id: sql<string>`${messages.id}` })
@@ -89,7 +96,17 @@ export async function processInboundMessage(
 	}
 
 	const buffer = await raw.arrayBuffer();
-	const parsed = await parseRawMime(buffer);
+	let parsed: Awaited<ReturnType<typeof parseRawMime>>;
+	try {
+		// Stored fields are bounded so an odd or hostile message is kept (the original stays in raw MIME)
+		// instead of failing the insert and being retried until it is dropped.
+		parsed = boundParsedEmail(await parseRawMime(buffer));
+	} catch (error) {
+		// Deterministic: a retry would repeat the same expensive parse, so drop the message.
+		console.warn("Inbound MIME rejected", safeErrorCategory(error));
+		await dropRaw();
+		return;
+	}
 	const attachmentLimitReason = inboundAttachmentLimitReason(parsed.attachments);
 	if (attachmentLimitReason) {
 		console.warn("Inbound attachment limit reached");
@@ -157,10 +174,16 @@ export async function processInboundMessage(
  if ("spam" in sorting && sorting.spam) status = "spam";
  const category = sorting.category;
  const folderId = status === "spam" ? null : destination.folderId;
+	// A contact the database cannot hold (e.g. an over-long address) must not lose the mail.
 	const contact = await upsertContactFromAddress(env, {
 		userId: decision.mailbox.userId,
 		address: fromAddr,
 		source: "inbound",
+		// Spam senders are strangers at best; do not announce them to Gravatar.
+		lookupAvatar: status !== "spam" && status !== "trash",
+	}).catch((error) => {
+		console.error("Inbound contact upsert failed", safeErrorCategory(error));
+		return null;
 	});
 	let threadId: string;
 	try {
@@ -169,6 +192,8 @@ export async function processInboundMessage(
 			messageId: parsed.messageId,
 			inReplyTo: parsed.inReplyTo,
 			references: parsed.references,
+			// In-Reply-To is the sender's choice; only a participant may join an existing conversation.
+			senderAddress: getEmailAddress(fromAddr),
 		});
 	} catch (error) {
 		console.error("Inbound thread lookup failed", safeErrorCategory(error));
@@ -262,16 +287,19 @@ export async function processInboundMessage(
 			subject: parsed.subject,
 		});
 	}
-	await dispatchWebhooks(env, decision.mailbox.userId, "message.inbound", {
-		messageId,
-		from: fromAddr,
-		to: payload.to,
-		cc: parsed.ccAddr ?? undefined,
-		subject: parsed.subject,
-		threadId,
-		spamScore: spamAnalysis?.score,
-		spamVerdict: spamAnalysis?.verdict,
-	});
+	// Spam and blocked mail carry an unauthenticated From; consumers acting on it would be fooled.
+	if (status !== "spam" && status !== "trash") {
+		await dispatchWebhooks(env, decision.mailbox.userId, "message.inbound", {
+			messageId,
+			from: fromAddr,
+			to: payload.to,
+			cc: parsed.ccAddr ?? undefined,
+			subject: parsed.subject,
+			threadId,
+			spamScore: spamAnalysis?.score,
+			spamVerdict: spamAnalysis?.verdict,
+		});
+	}
 	try {
 		await scheduleAutoDraft(env, { mailboxId: decision.mailbox.mailboxId, sourceMessageId: messageId, ownerUserId: decision.mailbox.userId, sender: fromAddr, headers: payload.headers, status: category === "primary" ? status : "archived", folderId, spamVerdict: spamAnalysis?.verdict, spamAnalysisError });
 	} catch (error) { console.error("Auto-draft scheduling failed", safeErrorCategory(error)); }

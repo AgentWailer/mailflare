@@ -60,6 +60,7 @@ export async function sendMailboxAutoReply(
 		subject: mailbox.autoReplySubject.trim() || "Out of office",
 		text: mailbox.autoReplyBody.trim(),
 		headers,
+		automatic: true,
 	});
 
 	await db

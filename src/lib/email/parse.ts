@@ -1,6 +1,7 @@
 import PostalMime from "postal-mime";
 import { formatPostalAddress, formatPostalAddressList } from "@/lib/email/address";
 import { normalizeMessageId, parseMessageIdList } from "@/lib/email/threading";
+import { MIME_LIMITS, mimePreflightReason } from "@/lib/email/mime-preflight";
 import { normalizeAttachmentContent } from "@/lib/email/attachments";
 import { buildReadableSnippet } from "@/lib/email/snippet";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
@@ -28,8 +29,30 @@ export type ParsedEmail = {
 	attachments: AttachmentContent[];
 };
 
+/** Mail that can never parse within bounds; retrying it only repeats the work. */
+export class MimeLimitError extends Error {}
+
+const POSTAL_MIME_LIMIT_CODES = new Set(["EMAXNESTINGDEPTH", "EMAXHEADERSIZE", "EMAXPARTCOUNT", "EMAXFORWARDEDADDRESSES"]);
+
 export async function parseRawMime(raw: ArrayBuffer): Promise<ParsedEmail> {
-	const email = await PostalMime.parse(raw);
+	// Every caller (inbound, import, JMAP) gets the cheap structural check before any decode.
+	const limitReason = mimePreflightReason(raw);
+	if (limitReason) throw new MimeLimitError(limitReason);
+	// forceRfc822Attachments keeps postal-mime from re-parsing inline message/rfc822 with fresh
+	// options, which would reset the nesting cap at every level.
+	let email: Awaited<ReturnType<typeof PostalMime.parse>>;
+	try {
+		email = await PostalMime.parse(raw, {
+			maxNestingDepth: MIME_LIMITS.maxNestingDepth,
+			maxHeadersSize: MIME_LIMITS.maxParsedHeaderBytes,
+			forceRfc822Attachments: true,
+		});
+	} catch (error) {
+		// postal-mime reports its own limits by code; those messages can never parse, so retrying is pointless.
+		const code = (error as { code?: unknown } | null)?.code;
+		if (typeof code === "string" && POSTAL_MIME_LIMIT_CODES.has(code)) throw new MimeLimitError(`Message rejected: ${code}.`);
+		throw error;
+	}
 	const date = email.date ? new Date(email.date) : null;
 	return {
 		subject: email.subject ?? null,
