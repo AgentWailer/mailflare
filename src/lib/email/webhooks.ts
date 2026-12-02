@@ -4,6 +4,8 @@ import { getDb } from "@/db";
 import type { AppDatabase } from "@/db";
 import { webhookDeliveries, webhooks } from "@/db/schema";
 import { newId } from "@/lib/ids";
+import { assertResolvesPublic, isPublicHttpsUrl, PUBLIC_HTTPS_URL_MESSAGE } from "@/lib/security/public-url";
+import { isNodeRuntime } from "@/lib/runtime";
 
 export type WebhookEventType = "message.inbound" | "message.outbound" | "message.failed";
 
@@ -99,6 +101,10 @@ async function attemptDelivery(
 	let error: string | null = null;
 
 	try {
+		// A hook saved before the address check existed must not become a way into the network.
+		if (!isPublicHttpsUrl(hook.url)) throw new Error(PUBLIC_HTTPS_URL_MESSAGE);
+		// Workers' egress refuses private addresses itself; a self-hosted server must look first.
+		if (isNodeRuntime(env)) await assertResolvesPublic(new URL(hook.url).hostname);
 		const signature = await signPayload(hook.secret, delivery.payload);
 		const res = await fetch(hook.url, {
 			method: "POST",
