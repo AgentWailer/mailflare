@@ -23,6 +23,15 @@ public actor SyncEngine {
 	private static let bodyConcurrency = 4
 	/// More pages than any mailbox needs; a server that never stops saying "more" ends here.
 	private static let pageCap = 5_000
+	/// Counts that old are asked for again even when nothing changed that this device saw.
+	static let countsMaxAge: TimeInterval = 5 * 60
+	/// When the folder counts were last asked for. The server counts every message of the mailbox
+	/// for them, and its database answers one query at a time: asked on every run, they kept the
+	/// web's list waiting. A run that changed nothing keeps the counts it has.
+	private var countsFetchedAt: Date?
+	/// Set when something was sent to the server or a change came from it, until counts are asked for.
+	/// A run that ends before the counts leaves it set for the next one.
+	private var countsOutdated = false
 
 	public init(
 		api: any MailAPI, store: MailStore, settings: SyncSettings = SyncSettings(), attachments: AttachmentCache? = nil,
@@ -120,6 +129,7 @@ public actor SyncEngine {
 					try store.saveOutgoing(message)
 				}
 				try await api.send(message.payload, draftId: message.serverDraftId ?? "", attachments: message.attachments)
+				countsOutdated = true
 				try finishOutgoing(message)
 			} catch {
 				switch error {
@@ -154,6 +164,7 @@ public actor SyncEngine {
 			try Task.checkCancellation()
 			do {
 				try await send(operation)
+				countsOutdated = true
 				try store.completeOperation(operation.id)
 			} catch {
 				switch error {
@@ -258,12 +269,14 @@ public actor SyncEngine {
 			// mailboxes than before: what is stored cannot be patched up, so start over.
 			let mailboxesChanged = try cursor != nil && store.mailboxIds().map { $0 != page.mailboxIds.sorted() } == true
 			if page.reset || mailboxesChanged {
+				countsOutdated = true
 				resets += 1
 				guard resets <= 2 else { throw APIError.server(status: 0, message: nil) }
 				try store.reset()
 				continue
 			}
 			try store.apply(page)
+			if !page.messages.isEmpty || !page.removed.isEmpty { countsOutdated = true }
 			if !page.more { return }
 		}
 		throw APIError.server(status: 0, message: nil)
@@ -273,7 +286,15 @@ public actor SyncEngine {
 		let mailboxes = try await api.mailboxes()
 		var folders: [FolderInfo] = []
 		for mailbox in mailboxes { folders += try await api.folders(mailboxId: mailbox.id) }
-		try store.replaceMailboxes(mailboxes, folders: folders, counts: try await api.counts(mailboxId: nil))
+		let counts: MailCounts
+		if countsOutdated || countsFetchedAt.map({ now().timeIntervalSince($0) >= Self.countsMaxAge }) ?? true {
+			counts = try await api.counts(mailboxId: nil)
+			countsFetchedAt = now()
+			countsOutdated = false
+		} else {
+			counts = try store.mailboxTree().counts
+		}
+		try store.replaceMailboxes(mailboxes, folders: folders, counts: counts)
 	}
 
 	/// Fetches the content of the mail inside the window, newest first and a few at a time.

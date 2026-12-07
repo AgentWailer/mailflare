@@ -104,14 +104,21 @@ function ftsString(value: string): string {
 }
 
 /**
+ * Shortest plain term matched by prefix. A shorter one is a whole word: "fe*" matches more than half
+ * of a large mailbox (39,500 of 74,000 messages, 2 s of D1 during which nothing else is answered),
+ * and the box searches while the user is still typing.
+ */
+export const MIN_PREFIX_TERM_LENGTH = 3;
+
+/**
  * One term. Phrases match whole words; plain terms match by prefix so "inv"
- * finds "invoice". Punctuation FTS5 treats as separators is normalised to
+ * finds "invoice", from three characters on. Punctuation FTS5 treats as separators is normalised to
  * spaces first, so "maya@acme.test" becomes the phrase "maya acme test".
  */
 function ftsTerm(term: string, phrase: boolean): string {
 	const cleaned = term.replace(/[^\p{L}\p{N}\s]+/gu, " ").replace(/\s+/g, " ").trim();
 	if (!cleaned) return "";
-	if (phrase || cleaned.includes(" ")) {
+	if (phrase || cleaned.includes(" ") || Array.from(cleaned).length < MIN_PREFIX_TERM_LENGTH) {
 		// A multi-word prefix query needs the last word starred, which FTS5 only
 		// allows inside a phrase as `"a b" *`; keep it simple and require whole words.
 		return ftsString(cleaned);

@@ -47,7 +47,10 @@ export function getMessageQueryParams(
 }
 
 const messageCountsCache = new Map<string, MessageCounts>();
-const messageCountsRequests = new Map<string, { promise: Promise<MessageCounts | undefined>; generation: number }>();
+/** `started` is false while the request still waits out its gap and can take in later changes. */
+const messageCountsRequests = new Map<string, { promise: Promise<MessageCounts | undefined>; generation: number; started: boolean }>();
+/** When the last counts request of a key ended and how long it took, for the gap before the next. */
+const messageCountsTiming = new Map<string, { finishedAt: number; durationMs: number }>();
 const messageListCache = new Map<string, MessageListResponse>();
 const prefetchedMessageListAt = new Map<string, number>();
 const messageListRequests = new Map<string, { promise: Promise<MessageListResponse>; generation: number }>();
@@ -113,6 +116,7 @@ export function clearMessageClientState() {
 	messageCountsGeneration += 1;
 	messageCountsCache.clear();
 	messageCountsRequests.clear();
+	messageCountsTiming.clear();
 	messageListCache.clear();
 	prefetchedMessageListAt.clear();
 	messageListRequests.clear();
@@ -133,6 +137,23 @@ export function hasPendingMessageRequests() {
 	return messageListRequests.size > 0 || messageCountsRequests.size > 0;
 }
 
+/** How many times its own duration a counts request leaves D1 alone before the next one starts. */
+const COUNTS_GAP_FACTOR = 8;
+const COUNTS_MAX_GAP_MS = 15_000;
+
+/**
+ * The pause after a counts request before the next one for the same counters. The counts read every
+ * message of the mailbox (about 0.3 s on 74,000 messages, a second when D1 is busy) and D1 answers
+ * one query at a time, so refreshing after every read change kept it occupied and made the list wait
+ * 10 to 20 seconds. Spacing the requests by a multiple of their own duration keeps the counts at a
+ * small share of D1, and a slower database is asked less often. The unread count of the inbox is
+ * adjusted on the page at once (`mailflare:message-counts-delta`) and does not wait for this.
+ */
+export function messageCountsGapMs(lastDurationMs: number): number {
+	if (!Number.isFinite(lastDurationMs) || lastDurationMs <= 0) return 0;
+	return Math.min(COUNTS_MAX_GAP_MS, Math.round(lastDurationMs * COUNTS_GAP_FACTOR));
+}
+
 export async function fetchMessageCounts(mailboxId?: string | null, force = false): Promise<MessageCounts | undefined> {
 	ensureMessageClientSession();
 	const requestToken = getClientSessionToken();
@@ -140,17 +161,41 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	if (!force && messageCountsCache.has(key)) return messageCountsCache.get(key);
 	const pending = messageCountsRequests.get(key);
 	if (pending) {
-		if (pending.generation === messageCountsGeneration) return pending.promise;
+		// A request still waiting for its turn answers for every change made meanwhile.
+		if (pending.generation === messageCountsGeneration || !pending.started) {
+			pending.generation = messageCountsGeneration;
+			return pending.promise;
+		}
 		return pending.promise.catch(() => undefined).then(() => fetchMessageCounts(mailboxId, true));
 	}
 
-	const requestGeneration = messageCacheGeneration;
-	const countsGeneration = messageCountsGeneration;
+	const clientGeneration = messageClientGeneration;
+	const timing = messageCountsTiming.get(key);
+	const waitMs = timing ? timing.finishedAt + messageCountsGapMs(timing.durationMs) - Date.now() : 0;
+	const entry: { promise: Promise<MessageCounts | undefined>; generation: number; started: boolean } = {
+		promise: Promise.resolve(undefined),
+		generation: messageCountsGeneration,
+		started: waitMs <= 0,
+	};
 	const request = (async () => {
+		if (waitMs > 0) {
+			await new Promise((resolve) => setTimeout(resolve, waitMs));
+			entry.started = true;
+		}
+		// Taken when the request leaves, so it stands for every change made before that.
+		const requestGeneration = messageCacheGeneration;
+		const countsGeneration = messageCountsGeneration;
+		entry.generation = countsGeneration;
+		const startedAt = Date.now();
 		const params = new URLSearchParams();
 		if (mailboxId) params.set("mailboxId", mailboxId);
 		const query = params.toString();
-		const res = await authFetch(`/api/messages/counts${query ? `?${query}` : ""}`, { cache: force ? "no-store" : "default" });
+		let res: Response;
+		try {
+			res = await authFetch(`/api/messages/counts${query ? `?${query}` : ""}`, { cache: force ? "no-store" : "default" });
+		} finally {
+			if (clientGeneration === messageClientGeneration) messageCountsTiming.set(key, { finishedAt: Date.now(), durationMs: Date.now() - startedAt });
+		}
 		if (!res.ok) throw new Error(`Message counts request failed (${res.status})`);
 		const data = (await res.json()) as { counts?: MessageCounts };
 		const counts = data.counts;
@@ -169,7 +214,8 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 		}
 	});
 
-	messageCountsRequests.set(key, { promise: request, generation: countsGeneration });
+	entry.promise = request;
+	messageCountsRequests.set(key, entry);
 	return request;
 }
 

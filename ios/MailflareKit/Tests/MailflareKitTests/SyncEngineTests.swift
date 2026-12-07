@@ -52,6 +52,38 @@ import Testing
 		#expect(cursors.first != .some(nil), "no fresh start")
 	}
 
+	@Test func `counts are asked for again only after a change or when they are five minutes old`() async throws {
+		let server = FakeServer()
+		let store = try MailStore.inMemory()
+		await server.put((0..<3).map { mail("m\($0)", age: Double($0) * 60) })
+		let clock = Mutex(testNow)
+		let engine = SyncEngine(api: server, store: store, settings: SyncSettings(pageSize: 10), now: { clock.withLock { $0 } })
+		await engine.syncNow()
+		#expect(await server.countsRequests == 1)
+
+		// Nothing changed: the server is not asked to count the mailbox again, and the counts stay.
+		await engine.syncNow()
+		await engine.syncNow()
+		#expect(await server.countsRequests == 1)
+		#expect(try store.mailboxTree().counts.folders["inbox"]?.total == 3)
+
+		// A change from the server.
+		await server.put(mail("new", age: 1))
+		await engine.syncNow()
+		#expect(await server.countsRequests == 2)
+		#expect(try store.mailboxTree().counts.folders["inbox"]?.total == 4)
+
+		// An action sent from the device.
+		await engine.perform(.markRead(true), messageIds: ["m1"])
+		await engine.syncNow()
+		#expect(await server.countsRequests == 3)
+
+		// Unchanged, but old enough to be checked.
+		clock.withLock { $0 = testNow.addingTimeInterval(SyncEngine.countsMaxAge) }
+		await engine.syncNow()
+		#expect(await server.countsRequests == 4)
+	}
+
 	@Test func `a reset from the server clears the store and resyncs without duplicates`() async throws {
 		let server = FakeServer()
 		let store = try MailStore.inMemory()

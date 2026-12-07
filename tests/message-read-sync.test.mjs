@@ -18,7 +18,7 @@ await build({stdin:{contents:`
  export {MailSearchProvider} from './src/components/mail-search/mail-search-context';
  export {useMessageCounts} from './src/hooks/use-message-counts';
  export {useMessagePolling} from './src/hooks/use-message-polling';
- export {clearMessageClientState,fetchMessageCounts,fetchMessageList,getMessageQueryParams} from './src/hooks/utils';
+ export {clearMessageClientState,fetchMessageCounts,fetchMessageList,getMessageQueryParams,messageCountsGapMs} from './src/hooks/utils';
  export {runBulkMessageAction} from './src/components/messages/utils';
  export {MessageDetailNavigationProvider,MessageDetailNavigation} from './src/components/messages/message-detail-navigation';
  export {getMessageDetailNavigationState} from './src/components/messages/message-detail-navigation-utils';
@@ -26,6 +26,7 @@ await build({stdin:{contents:`
 const app=await import(pathToFileURL(join(dir,'app.mjs')).href);
 const React=await import('react'),{act}=React,{createRoot}=await import('react-dom/client');
 const delay=()=>new Promise(resolve=>setTimeout(resolve,180));
+const waitFor=async(check,timeout=4000)=>{const end=Date.now()+timeout;while(!check()){if(Date.now()>end)throw new Error('condition not reached in time');await act(async()=>new Promise(resolve=>setTimeout(resolve,25)));}};
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const counts=unread=>({folders:{inbox:{total:7,unread},all:{total:9,unread:unread+2}},customFolders:{work:{total:7,unread}},mailboxes:[{mailboxId:'box',total:9,unread:unread+2,inbox:7}]});
 const entries=Array.from({length:7},(_,i)=>({id:'mail-'+i,unread:true}));
@@ -89,7 +90,26 @@ test('a late counts request cannot overwrite an optimistic read during the refre
  await act(async()=>stale.resolve(countResponse(7)));
  assert.equal(counter.counts.folders.inbox.unread,6,'the old response must not restore seven');
  await act(async()=>{await app.runBulkMessageAction(entries.map(row=>row.id),'read',false);await delay();});
- assert.equal(counter.counts.folders.inbox.unread,0);
+ // The stalled request was slow, so the next one waits a multiple of its duration first.
+ await waitFor(()=>counter.counts.folders.inbox.unread===0);
+});
+
+test('counts requests are spaced by their own duration, and changes meanwhile share one request',async t=>{
+ const started=[];let slow=true;
+ await mount(t,async url=>{
+  if(!String(url).startsWith('/api/messages/counts'))return Response.json({ok:true});
+  started.push(Date.now());
+  if(slow){slow=false;await new Promise(resolve=>setTimeout(resolve,150));}
+  return countResponse(7);
+ });
+ assert.equal(started.length,1);
+ // Reading several messages in a row: each change asks for fresh counters.
+ for(let i=0;i<5;i++)await act(async()=>{window.dispatchEvent(new Event('mailflare:message-counts-changed'));await new Promise(resolve=>setTimeout(resolve,60));});
+ await waitFor(()=>started.length===2);
+ await act(async()=>delay());
+ assert.equal(started.length,2,'the changes made while waiting are answered by one request');
+ assert(started[1]-started[0]>=150*8,`the second request waits eight times the first one's duration (${started[1]-started[0]} ms)`);
+ assert.equal(app.messageCountsGapMs(100),800);assert.equal(app.messageCountsGapMs(10_000),15_000);assert.equal(app.messageCountsGapMs(0),0);
 });
 
 test('counts and reader navigation reconcile on returning to a backgrounded app',async t=>{

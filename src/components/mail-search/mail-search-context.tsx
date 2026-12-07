@@ -13,6 +13,11 @@ export function useMailSearch() {
 }
 
 const SEARCH_DEBOUNCE_MS = 250;
+/**
+ * A single character is not searched while typing: as a word it still matches a large part of a
+ * mailbox (a lone "f" about 27,000 of 74,000 messages), which keeps D1 busy for every other request.
+ */
+const MIN_SEARCH_LENGTH = 2;
 
 export function MailSearchProvider({ children }: { children: ReactNode }) {
 	// `input` follows every keystroke; `query` is what lists fetch with, and
@@ -22,8 +27,9 @@ export function MailSearchProvider({ children }: { children: ReactNode }) {
 
 	useEffect(() => {
 		// Clearing the box should empty the list at once; typing waits for a pause.
-		const delay = input.trim() ? SEARCH_DEBOUNCE_MS : 0;
-		const timer = setTimeout(() => setQuery(input.trim() ? input : ""), delay);
+		const searched = Array.from(input.trim()).length >= MIN_SEARCH_LENGTH;
+		const delay = searched ? SEARCH_DEBOUNCE_MS : 0;
+		const timer = setTimeout(() => setQuery(searched ? input : ""), delay);
 		return () => clearTimeout(timer);
 	}, [input]);
 
