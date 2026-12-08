@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { getDb } from "@/db";
 import { contacts, messages } from "@/db/schema";
 import type { SessionUser } from "@/lib/auth/types";
@@ -20,7 +20,10 @@ export async function loadRecipientDirectory(
 	 */
 	scope?: { mailboxId: string },
 ) {
-	const sentBy = and(eq(messages.userId, user.id), eq(messages.direction, "outbound"), inArray(messages.status, ["sent", "queued", "sending"]), ...(scope ? [eq(messages.mailboxId, scope.mailboxId)] : []));
+	// `direction = 'outbound'` is written out, not bound, so the partial index
+	// messages_sent_recipients_idx matches the query whatever the driver does with parameters.
+	// Without that index the read walks every message of the user and opens each row (seconds).
+	const sentBy = and(eq(messages.userId, user.id), sql`${messages.direction} = 'outbound'`, inArray(messages.status, ["sent", "queued", "sending"]), ...(scope ? [eq(messages.mailboxId, scope.mailboxId)] : []));
 	const [contactRows, sentRows, mailboxRows] = await Promise.all([
 		db.select({ email: contacts.email, displayName: contacts.displayName, source: contacts.source, blocked: contacts.blocked, lastSeenAt: contacts.lastSeenAt })
 			.from(contacts).where(eq(contacts.userId, user.id)).orderBy(desc(contacts.lastSeenAt)).limit(CONTACTS_READ),

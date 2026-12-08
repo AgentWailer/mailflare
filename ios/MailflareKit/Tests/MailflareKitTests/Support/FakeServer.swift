@@ -225,7 +225,10 @@ actor FakeServer: MailAPI {
 		[FolderInfo(id: "folder-\(mailboxId)", mailboxId: mailboxId, name: "Work")]
 	}
 
+	private(set) var countsRequests = 0
+
 	func counts(mailboxId: String?) async throws -> MailCounts {
-		MailCounts(folders: ["inbox": FolderCount(total: messages.count, unread: messages.values.filter { !$0.read }.count)])
+		countsRequests += 1
+		return MailCounts(folders: ["inbox": FolderCount(total: messages.count, unread: messages.values.filter { !$0.read }.count)])
 	}
 }

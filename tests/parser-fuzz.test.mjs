@@ -60,6 +60,13 @@ test('no search text a person can type breaks the full-text query', async t => {
 	assert.deepEqual(run('"pay the invoice" -harbor'), ['m1']);
 	assert.deepEqual(run('größe'), ['m2']);
 	assert.equal(run(''), null);
+	// A term of one or two characters is a whole word: as a prefix it would match most of a mailbox
+	// while the user is still typing. From three characters on it is a prefix again.
+	assert.deepEqual(run('in'), [], 'no prefix for two characters');
+	assert.deepEqual(run('ma'), [], 'no prefix in an address either');
+	assert.deepEqual(run('C'), ['m2'], 'a short whole word still matches');
+	assert.deepEqual(run('may'), ['m1'], 'prefix from three characters');
+	assert.deepEqual(run('ma*'), [], 'a typed star does not bring the prefix back');
 
 	const random = generator(20261126);
 	const operators = ['from:', 'to:', 'subject:', 'title:', 'has:', 'is:', 'in:', 'after:', 'before:', 'newer:', 'older:', ':unread', ':read', '-', '"', 'from:"', 'subject:"a b', 'in:anywhere', 'after:2026-13-45', 'before:0000-00-00', 'has:attachment', 'is:starred'];
