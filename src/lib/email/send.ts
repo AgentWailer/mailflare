@@ -109,9 +109,24 @@ export async function sendEmail(
 	}
 
 	const inReplyTo = normalizeMessageId(input.inReplyTo);
-	const references = Array.isArray(input.references)
+	const rawReferences = Array.isArray(input.references)
 		? input.references.map((id) => normalizeMessageId(id)).filter((id): id is string => !!id)
 		: parseMessageIdList(input.references);
+	// Keep the References header under RFC 5322's 998-char line cap by keeping root + newest ancestors.
+	const references: string[] = [];
+	if (rawReferences.length > 0) {
+		const root = rawReferences[0];
+		const tail: string[] = [];
+		let len = root.length + 2;
+		for (let i = rawReferences.length - 1; i >= 1; i -= 1) {
+			const id = rawReferences[i];
+			const add = id.length + 3; // space + <id>
+			if (len + add > 950) break;
+			tail.push(id);
+			len += add;
+		}
+		references.push(root, ...tail.reverse());
+	}
 	const headers: Record<string, string> = { ...input.headers };
 	if (inReplyTo) headers["In-Reply-To"] = `<${inReplyTo}>`;
 	if (references.length > 0) headers.References = formatMessageIdHeader(references);
@@ -251,7 +266,13 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 		}
 		// Once a provider request begins, a timeout/disconnect cannot prove non-delivery.
 		// Never make this job eligible for automatic delivery again.
-		const code = acceptedId ? JSON.stringify({ accepted: acceptedId }) : providerStarted ? "delivery_unknown" : "preparation_failed";
+		const rawDetail = error instanceof Error ? error.message.trim().replace(/\s+/g, " ").slice(0, 300) : "";
+		console.error("Outbound delivery failed", { jobId, messageId, acceptedId, providerStarted, detail: rawDetail || String(error) });
+		const code = acceptedId
+			? JSON.stringify({ accepted: acceptedId })
+			: providerStarted
+				? (rawDetail ? `delivery_unknown: ${rawDetail}` : "delivery_unknown")
+				: (rawDetail ? `preparation_failed: ${rawDetail}` : "preparation_failed");
 		if (!alreadySent) {
 			try {
 				await db.batch([
@@ -259,9 +280,13 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 					db.update(messages).set({ status: providerStarted ? "queued" : "failed" }).where(and(eq(messages.id, messageId), ne(messages.status, "sent"))),
 				]);
 			} catch { console.error("Outbound status persistence needs recovery"); }
-			if (providerStarted) throw new DeliveryOutcomeError(acceptedId ? "delivery_status_pending" : "delivery_unknown", acceptedId
-				? "Delivery was accepted, but its status could not be saved. Check Sent before sending again."
-				: "Delivery outcome is unknown. Check Sent and the recipient before sending again.");
+			if (providerStarted) throw new DeliveryOutcomeError(
+				acceptedId ? "delivery_status_pending" : "delivery_unknown",
+				acceptedId
+					? "Delivery was accepted, but its status could not be saved. Check Sent before sending again."
+					: "Delivery outcome is unknown. Check Sent and the recipient before sending again.",
+				rawDetail || undefined,
+			);
 			throw error;
 		}
 	}
@@ -345,9 +370,24 @@ export async function processOutboundQueue(
 	const cc = toRecipientList(input.cc);
 	const bcc = toRecipientList(input.bcc);
 	const inReplyTo = normalizeMessageId(input.inReplyTo);
-	const references = Array.isArray(input.references)
+	const rawReferences = Array.isArray(input.references)
 		? input.references.map((id) => normalizeMessageId(id)).filter((id): id is string => !!id)
 		: parseMessageIdList(input.references);
+	// Keep the References header under RFC 5322's 998-char line cap by keeping root + newest ancestors.
+	const references: string[] = [];
+	if (rawReferences.length > 0) {
+		const root = rawReferences[0];
+		const tail: string[] = [];
+		let len = root.length + 2;
+		for (let i = rawReferences.length - 1; i >= 1; i -= 1) {
+			const id = rawReferences[i];
+			const add = id.length + 3; // space + <id>
+			if (len + add > 950) break;
+			tail.push(id);
+			len += add;
+		}
+		references.push(root, ...tail.reverse());
+	}
 	const headers: Record<string, string> = { ...input.headers };
 	if (inReplyTo) headers["In-Reply-To"] = `<${inReplyTo}>`;
 	if (references.length > 0) headers.References = formatMessageIdHeader(references);

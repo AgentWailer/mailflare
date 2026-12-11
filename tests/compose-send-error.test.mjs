@@ -30,6 +30,7 @@ test('a failure said after the window was closed points to Drafts, never to a wi
  assert.doesNotMatch(composeSendError({error:'Mailbox not found'},t,{status:403}),/Entwürfe/,'with the window open the advice is about the window');
  assert.equal(composeSendError({code:'delivery_status_pending',error:'x'},t,{status:500,rayId:'a5e2e7ef1e481496-FRA'}),`${de['compose.error.deliveryStatusPending']} (HTTP 500, Ray a5e2e7ef1e481496)`);
  assert.equal(composeSendError({code:'delivery_unknown',error:'x'},t,{status:502}),`${de['compose.error.deliveryUnknown']} (HTTP 502)`);
+ assert.equal(composeSendError({code:'delivery_unknown',error:'x',detail:'Invalid recipient address'},t,{status:500,rayId:'a5e2e7ef1e481496-FRA'}),`${de['compose.error.deliveryUnknown']} (Invalid recipient address · HTTP 500, Ray a5e2e7ef1e481496)`);
 });
 test('structured validation payloads and absent bodies never become React children',()=>{
  for(const value of [{error:{fieldErrors:{body:['Invalid']}}},{error:{formErrors:['Invalid']}},null,{},'proxy error'])assert.equal(composeSendError(value,t),de['compose.error.sendFailed']);

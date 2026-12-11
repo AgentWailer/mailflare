@@ -106,11 +106,11 @@ test('empty server failures and a connection failure recover inside the one shar
  assert.equal((await a).body.textBody,'Recovered');assert.equal((await b).body.textBody,'Recovered');assert.equal(calls,3);assert.equal(app.getCachedMessageDetail('recover').body.textBody,'Recovered');
 });
 
-test('persistent server failures stop after three attempts and remain manually retryable',async t=>{
+test('persistent server failures stop after four attempts and remain manually retryable',async t=>{
  app.clearMessageDetailCache();let calls=0;let fail=true;
  t.mock.method(globalThis,'fetch',async()=>{calls++;return fail?new Response(null,{status:503}):Response.json({message:{id:'persistent'},body:{textBody:'Ready'}});});
- await assert.rejects(app.fetchCachedMessageDetail('persistent'));assert.equal(calls,3);assert.equal(app.getCachedMessageDetail('persistent'),undefined);
- fail=false;assert.equal((await app.fetchCachedMessageDetail('persistent')).body.textBody,'Ready');assert.equal(calls,4);
+ await assert.rejects(app.fetchCachedMessageDetail('persistent'));assert.equal(calls,4);assert.equal(app.getCachedMessageDetail('persistent'),undefined);
+ fail=false;assert.equal((await app.fetchCachedMessageDetail('persistent')).body.textBody,'Ready');assert.equal(calls,5);
 });
 
 test('permanent errors, invalid responses and explicit aborts are not retried',async t=>{

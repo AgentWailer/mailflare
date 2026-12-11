@@ -32,6 +32,8 @@ class MessageResponseError extends Error {
 	constructor(readonly status: number) { super("Unable to load message"); }
 }
 
+const MESSAGE_DETAIL_RETRY_DELAYS_MS = [350, 1000, 2500] as const;
+
 /** Keep brief server outages from turning a selected message into a dead reader. */
 async function loadMessageDetail(messageId: string, current: () => boolean): Promise<CachedMessageDetail> {
 	const signal = AbortSignal.timeout(30_000);
@@ -49,8 +51,9 @@ async function loadMessageDetail(messageId: string, current: () => boolean): Pro
 			const retryable = error instanceof MessageResponseError
 				? [500, 502, 503, 504].includes(error.status)
 				: error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError");
-			if (!retryable || attempt >= 2 || signal.aborted || !current()) throw error;
-			await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 350 : 1000));
+			const delayMs = MESSAGE_DETAIL_RETRY_DELAYS_MS[attempt];
+			if (!retryable || delayMs === undefined || signal.aborted || !current()) throw error;
+			await new Promise(resolve => setTimeout(resolve, delayMs));
 			if (!current()) throw new DOMException("Message request superseded", "AbortError");
 		}
 	}

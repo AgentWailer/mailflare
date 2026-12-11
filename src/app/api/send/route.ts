@@ -83,8 +83,10 @@ export async function POST(request: Request) {
 			: result);
 	} catch (err) {
 		if (err instanceof MissingAttachmentError) return NextResponse.json({ error: err.message, code: "attachment_unavailable", filename: err.filename }, { status: 409 });
-		if (err instanceof DeliveryOutcomeError) return NextResponse.json({ error: err.message, code: err.code }, { status: getSendErrorStatus(err.message) });
+		if (err instanceof DeliveryOutcomeError) return NextResponse.json({ error: err.message, code: err.code, ...(err.detail ? { detail: err.detail } : {}) }, { status: getSendErrorStatus(err.message) });
 		const message = err instanceof Error ? err.message : "Send failed";
-		return NextResponse.json({ error: message }, { status: getSendErrorStatus(message) });
+		const status = getSendErrorStatus(message);
+		if (status >= 500) console.error("POST /api/send failed", { status, error: message });
+		return NextResponse.json({ error: message }, { status });
 	}
 }

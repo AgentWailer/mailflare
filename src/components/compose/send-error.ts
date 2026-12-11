@@ -109,15 +109,17 @@ function sendErrorText(
 	if (context?.status === 413) return context.rayId || !data || typeof data !== "object" ? `${t("compose.error.sendTooLarge")} (${diagnostics(context)})` : t("compose.error.sendTooLarge");
 	if (context?.status === 401) return t(context.closed ? "compose.error.sendSignedOutClosed" : "compose.error.sendSignedOut");
 	if (!data || typeof data !== "object") return withNextStep(fallback, t, context);
-	const result = data as { code?: unknown; filename?: unknown; error?: unknown };
+	const result = data as { code?: unknown; filename?: unknown; error?: unknown; detail?: unknown };
 	if (result.code === "attachment_unavailable" && typeof result.filename === "string") {
 		return t("compose.error.attachmentUnavailable", { filename: result.filename });
 	}
 	if (result.code === "draft_changed" || result.code === "draft_locked") return t("compose.error.draftChanged");
-	// These two say themselves what to do; the status and Ray ID stay beside them for support.
+	// These two say themselves what to do; the provider detail, status and Ray ID stay beside them for diagnosis.
 	const trace = diagnostics(context);
-	if (result.code === "delivery_unknown") return t("compose.error.deliveryUnknown") + (trace ? ` (${trace})` : "");
-	if (result.code === "delivery_status_pending") return t("compose.error.deliveryStatusPending") + (trace ? ` (${trace})` : "");
+	const detail = typeof result.detail === "string" ? result.detail.trim() : "";
+	const suffix = [detail, trace].filter(Boolean).join(" · ");
+	if (result.code === "delivery_unknown") return t("compose.error.deliveryUnknown") + (suffix ? ` (${suffix})` : "");
+	if (result.code === "delivery_status_pending") return t("compose.error.deliveryStatusPending") + (suffix ? ` (${suffix})` : "");
 	// A refused field is named in the interface language; the validator's own wording is English.
 	const field = refusedField(result.error);
 	// "Too small" is an empty field, "too big" a long one: the validator says which.
