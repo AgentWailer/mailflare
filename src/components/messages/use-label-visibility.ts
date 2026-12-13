@@ -15,7 +15,7 @@ export function useLabelVisibility(mailboxId: string | undefined) {
 		refetchOnMount: "always", refetchOnWindowFocus: true, refetchOnReconnect: true,
 		queryFn: async ({ signal }) => {
 			const session = getClientSessionToken();
-			const response = await authFetch(`/api/settings/labels?${new URLSearchParams({ mailboxId: mailboxId! })}`, { signal, cache: "no-store" });
+			const response = await authFetch(`/api/settings/labels?${new URLSearchParams({ mailboxId: mailboxId! })}`, { signal, cache: "no-store", priority: "low" });
 			if (!response.ok || session !== getClientSessionToken()) throw new Error("Unable to load label visibility");
 			const data = await response.json() as Visibility;
 			if (session !== getClientSessionToken()) throw new Error("Account changed while loading label visibility");

@@ -1,3 +1,6 @@
+import { inboxPage } from "@/lib/messages/mail-summaries";
+import { inIdSet } from "@/lib/db/id-set";
+import { beforeCursor, decodeMessageCursor, encodeMessageCursor, parsePagination } from "@/lib/pagination";
 import { publicDeliveryError } from "@/lib/email/scheduled";
 import { requestTiming } from "@/lib/server-timing";
 import { getListAttachmentCounts } from "@/lib/messages/list-attachments";
@@ -10,7 +13,7 @@ import { getEnv } from "@/lib/cloudflare";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { getDb } from "@/db";
 import { messages, outboundJobs } from "@/db/schema";
-import { getContactDisplayNameMap, getContactAvatarMap } from "@/lib/contacts/service";
+import { getContactMaps } from "@/lib/contacts/service";
 import { getFirstEmailAddressEntry, normalizeEmailAddress } from "@/lib/email/address";
 import { hasMailboxPermission, listAccessibleMailboxes } from "@/lib/mailboxes/access";
 import { tracksAccountIdentity } from "@/lib/profile/identity-utils";
@@ -33,8 +36,12 @@ export async function GET(request: Request) {
 	const mailboxId = url.searchParams.get("mailboxId");
 	const status = url.searchParams.get("status");
 	const scheduled = url.searchParams.get("scheduled");
-	const limit = Math.min(Number(url.searchParams.get("limit") ?? 50), 100);
-	const offset = Math.max(Number(url.searchParams.get("offset") ?? 0), 0);
+	const pagination = parsePagination(url.searchParams);
+	if (!pagination) return NextResponse.json({ error: "Invalid limit or offset" }, { status: 400 });
+	const { limit, offset } = pagination;
+	const rawCursor = url.searchParams.get("cursor");
+	const cursor = rawCursor === null ? undefined : decodeMessageCursor(rawCursor);
+	if (cursor === null) return NextResponse.json({ error: "Invalid cursor" }, { status: 400 });
 	// Conversation view: one row per thread, represented by its newest message
 	// that matches the filter. Drafts are never grouped.
 	const groupByThread = url.searchParams.get("group") === "thread" && status !== "draft";
@@ -50,7 +57,7 @@ export async function GET(request: Request) {
 		}
 		conditions.push(eq(messages.mailboxId, mailboxId));
 	} else if (accessibleMailboxIds.length > 0) {
-		conditions.push(inArray(messages.mailboxId, accessibleMailboxIds));
+		conditions.push(inIdSet(messages.mailboxId, accessibleMailboxIds));
 	} else {
 		conditions.push(eq(messages.userId, user.id));
 	}
@@ -69,6 +76,7 @@ export async function GET(request: Request) {
 	const messageListColumns = getMessageListColumns();
 
 	let total = 0;
+	let hasMore: boolean;
 	let rows: ListMessage[];
 	// Which stored messages each visible row stands for, so acting on a
 	// conversation row acts on the whole conversation within this folder.
@@ -76,47 +84,54 @@ export async function GET(request: Request) {
 	if (groupByThread) {
 		const metadataOnlyScan = accessibleMailboxIds.length > 0 && url.searchParams.get("starred") === "true"
 			&& !url.searchParams.get("q") && !url.searchParams.get("title");
-		const page = await loadConversationPage({ db, where, offset, limit, metadataOnlyScan });
+		const page = await inboxPage(db, url.searchParams, limit + 1, offset, cursor)
+			?? await loadConversationPage({ db, where, offset, limit: limit + 1, metadataOnlyScan, cursor });
 		total = page.total;
-		rows = await loadConversationRows({ db, where, ids: page.ids });
+		hasMore = page.ids.length > limit;
+		const ids = page.ids.slice(0, limit);
+		rows = await loadConversationRows({ db, where, ids });
 		const rowById = new Map(rows.map((row) => [row.id, row]));
-		rows = page.ids.map((id) => rowById.get(id)).filter((row): row is ListMessage => !!row);
+		rows = ids.map((id) => rowById.get(id)).filter((row): row is ListMessage => !!row);
 	} else {
 		const [totals, pageRows] = await db.batch([
 			db.select({ total: count() }).from(messages).where(where),
 			db.select(messageListColumns)
 				.from(messages)
-				.where(where)
-				.orderBy(desc(messages.createdAt))
-				.limit(limit)
-				.offset(offset),
+				.where(and(where, beforeCursor(cursor, messages.createdAt, messages.id)))
+				.orderBy(desc(messages.createdAt), desc(messages.id))
+				.limit(limit + 1)
+				.offset(cursor ? 0 : offset),
 		]);
 		total = totals[0]?.total ?? 0;
-		rows = pageRows;
+		hasMore = pageRows.length > limit;
+		rows = pageRows.slice(0, limit);
 	}
 	timing.mark("list");
 	// All enrichment depends only on this page: launch it together instead of
 	// making the browser wait for each independent D1 metadata round trip.
 	const keys = rows.map(row => row.threadId ?? row.id);
 	const membersPromise = groupByThread && keys.length
-		? db.select({ id: messages.id, key: threadKey }).from(messages).where(and(where, inArray(threadKey, keys)))
+		? db.select({ id: messages.id, key: threadKey }).from(messages).where(and(where, inIdSet(threadKey, keys)))
 		: Promise.resolve([]);
 	const threadIds = Array.from(new Set(rows.map(row => row.threadId).filter((id): id is string => !!id)));
 	const scope = mailboxId ? eq(messages.mailboxId, mailboxId)
-		: accessibleMailboxIds.length ? inArray(messages.mailboxId, accessibleMailboxIds) : eq(messages.userId, user.id);
+		: accessibleMailboxIds.length ? inIdSet(messages.mailboxId, accessibleMailboxIds) : eq(messages.userId, user.id);
 	const threadCountsPromise = threadIds.length
 		? db.select({ threadId: messages.threadId, total: count(), unread: sum(sql`case when ${messages.read} = 0 then 1 else 0 end`) })
-			.from(messages).where(and(scope, inArray(messages.threadId, threadIds), isNotNull(messages.threadId), notInArray(messages.status, ["draft", "trash"]))).groupBy(messages.threadId)
+			.from(messages).where(and(scope, inIdSet(messages.threadId, threadIds), isNotNull(messages.threadId), notInArray(messages.status, ["draft", "trash"]))).groupBy(messages.threadId)
 		: Promise.resolve([]);
 	const jobsPromise = scheduled === "true" && rows.length
 		? db.select({ messageId: outboundJobs.messageId, scheduledAt: outboundJobs.scheduledAt, deliveryStatus: outboundJobs.status, deliveryError: outboundJobs.error }).from(outboundJobs)
-			.where(and(inArray(outboundJobs.messageId, rows.map(row => row.id)), inArray(outboundJobs.status, ["queued", "sending", "failed", "unknown"]), isNotNull(outboundJobs.scheduledAt)))
+			.where(and(inIdSet(outboundJobs.messageId, rows.map(row => row.id)), inArray(outboundJobs.status, ["queued", "sending", "failed", "unknown"]), isNotNull(outboundJobs.scheduledAt)))
 		: Promise.resolve([]);
-	const contactsPromise = Promise.all(Array.from(new Set(rows.map(message => message.userId))).map(async userId => {
-		const addresses = rows.filter(message => message.userId === userId).flatMap(message => [message.fromAddr, getFirstEmailAddressEntry(message.toAddr)]);
-		const [names, avatars] = await Promise.all([getContactDisplayNameMap(env, userId, addresses), getContactAvatarMap(env, userId, addresses)]);
-		return [userId, { names, avatars }] as const;
-	}));
+	const parties = new Map<string, string[]>();
+	for (const row of rows) {
+		const addresses = parties.get(row.userId) ?? [];
+		addresses.push(row.fromAddr, getFirstEmailAddressEntry(row.toAddr));
+		parties.set(row.userId, addresses);
+	}
+	const contactsPromise = Promise.all([...parties].map(async ([userId, addresses]) =>
+		[userId, await getContactMaps(env, userId, addresses)] as const));
 	const labelsPromise = groupByThread
 		? getConversationLabels(db, keys, where).then(labels => labels.map(({ threadKey, ...label }) => ({ messageId: threadKey, ...label })))
 		: getMessageLabels(db, rows.map(row => row.id));
@@ -181,5 +196,7 @@ export async function GET(request: Request) {
 	if (rows.some(row => needsSnippetRepair(row.snippet))) {
 		after(async () => { await repairVisiblePreviews(db, rows).catch(() => undefined); });
 	}
-	return NextResponse.json({ messages: enrichedRows, total, limit, offset, grouped: groupByThread }, { headers: timing.headers() });
+	const last = rows.at(-1);
+	const nextCursor = hasMore && last ? encodeMessageCursor(last) : null;
+	return NextResponse.json({ messages: enrichedRows, total, limit, offset, nextCursor, grouped: groupByThread }, { headers: timing.headers() });
 }

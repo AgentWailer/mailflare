@@ -14,7 +14,7 @@ export function useAssistantAvailability() {
 		let active = true;
 		const refresh = async () => {
 			try {
-				const response = await authFetch("/api/agent/availability", { redirectOnUnauthorized: false });
+				const response = await authFetch("/api/agent/availability", { redirectOnUnauthorized: false, priority: "low" });
 				if (!response.ok) return;
 				const data = await response.json() as AssistantAvailabilityResponse;
 				if (active) {

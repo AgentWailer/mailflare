@@ -108,3 +108,45 @@ test('a message selected during a folder preload prevents the next speculative r
  await f.advance(7000);assert.equal(f.calls.length,2,'allow the existing request to finish but launch no more background work');
  finishDetail(Response.json({message:{id:'selected'},body:{textBody:'Hello'}}));await selected;
 });
+
+test('list pages evict the least recently used entry, including speculative entries',async t=>{
+ await fixture(t);
+ const page=i=>new URLSearchParams({mailboxId:'box',q:String(i)});
+ for(let i=0;i<32;i++)await app.fetchMessageList(page(i),false,true);
+ assert(app.getCachedMessageList(page(0)));
+ await app.fetchMessageList(page(32));
+ assert.equal(app.getCachedMessageList(page(1)),undefined);
+ assert(app.getCachedMessageList(page(0)));
+ assert(app.getCachedMessageList(page(32)));
+});
+
+test('sequential paging uses the preceding cursor only for the same query and session',async t=>{
+ const f=await fixture(t,()=>Promise.resolve(Response.json({messages:[],nextCursor:'opaque+/='})));
+ const page=(offset,mailboxId='box')=>new URLSearchParams({mailboxId,limit:'25',...(offset?{offset:String(offset)}:{}),group:'thread'});
+ const last=()=>new URL(f.calls.at(-1).url,'https://mailflare.test').searchParams;
+ await app.fetchMessageList(page(0));
+ assert.equal(f.calls[0].init.priority,'high');
+ await app.fetchMessageList(page(25));
+ assert.equal(last().get('cursor'),'opaque+/=');
+ assert.equal(last().get('offset'),'25');
+ assert(app.getCachedMessageList(page(25)));
+ await app.fetchMessageList(page(50));
+ assert.equal(last().get('cursor'),'opaque+/=');
+ await app.fetchMessageList(page(25,'other'));
+ assert(!last().has('cursor'));
+ await app.fetchMessageList(page(25),true);
+ assert(!last().has('cursor'));
+ app.setClientSessionToken('another-session');
+ await app.fetchMessageList(page(25));
+ assert(!last().has('cursor'));
+});
+
+test('large label trees stop warming before evicting visible pages',async t=>{
+ const f=await fixture(t,async url=>url.includes('/api/folders')?Response.json({folders:Array.from({length:80},(_,i)=>({id:'label-'+i}))}):result('ready'));
+ const inbox=app.getMailboxPageParams('/inbox','box');
+ await app.fetchMessageList(inbox);
+ f.start();await f.advance(30000);
+ assert.equal(f.routes.length,23);
+ assert.equal(f.timers.size,0);
+ assert(app.getCachedMessageList(inbox));
+});

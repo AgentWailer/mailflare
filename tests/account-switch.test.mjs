@@ -15,6 +15,7 @@ export const PwaServiceWorker=()=>null;export const AppBadgeSync=()=>null;export
 export const useMessagePolling=()=>({notification:null});`);
 await build({stdin:{contents:`
 export {useMessages} from './src/hooks/use-messages.ts';
+export {createReplyDraft} from './src/components/message-actions/utils.ts';
 export {useMessageCounts} from './src/hooks/use-message-counts.ts';
 export {Providers} from './src/components/providers.tsx';
 export {MailboxProvider,useSelectedMailbox} from './src/components/mailbox-provider.tsx';
@@ -132,4 +133,13 @@ test('intent, click and reader share one pending detail request without download
  app.clearMessageDetailCache();let calls=0;const pending=deferred();t.mock.method(globalThis,'fetch',()=>{calls++;return pending.promise;});
  app.preloadMessageDetail({id:'chosen'});app.preloadMessageDetail({id:'chosen'});const reader=app.fetchCachedMessageDetail('chosen');assert.equal(calls,1);assert.equal(app.getCachedMessageDetail('other'),undefined);
  pending.resolve(Response.json({message:{id:'chosen'},body:{textBody:'Content',htmlBody:null}}));assert.equal((await reader).body.textBody,'Content');assert.equal(calls,1);
+});
+
+test('deferred reply preparation never posts content under a replacement session',async t=>{
+ app.setClientSessionToken('before-reply');
+ const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json({draft:{id:'unexpected'}}));
+ const pending=app.createReplyDraft({mailboxId:'first',senderAddress:'sender@example.test',recipients:{to:['sender@example.test'],cc:[]},bodyText:'Original'});
+ app.setClientSessionToken('after-reply');
+ await assert.rejects(pending,/Account changed/);
+ assert.equal(fetch.mock.callCount(),0);
 });

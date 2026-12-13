@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useLanguage } from "./language-provider";
 import { folderColorKeys } from "@/lib/folders/color-keys";
 import type { TranslationKey } from "@/lib/i18n/types";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Archive,
@@ -54,7 +54,6 @@ import {
   moveMessagesToSystemFolder,
 } from "./dashboard-nav-utils";
 import { revealLabel, SidebarLabelTree } from "./sidebar-label-tree";
-import { LabelRenameDialog } from "./label-rename-dialog";
 import { getLabelPath } from "@/lib/folders/hierarchy";
 import { fetchMailboxFolders, notifyLabelsChanged } from "./messages/use-mailbox-folders";
 import { useLabelVisibility } from "./messages/use-label-visibility";
@@ -63,6 +62,8 @@ import { SidebarFooter } from "./sidebar-footer";
 import { SidebarHeader } from "./sidebar-header";
 import { SidebarScaffold } from "./sidebar-scaffold";
 import { useSidebar } from "./sidebar-state";
+
+const LabelRenameDialog = lazy(() => import("./label-rename-dialog").then(module => ({ default: module.LabelRenameDialog })));
 
 const links = [
   { href: "/compose", labelKey: "navigation.compose", icon: MailPlus, primary: true },
@@ -372,7 +373,7 @@ export function DashboardNav({ className }: { className?: string }) {
         onChangeColor={folder => { if (selectedMailbox) setRenamingLabel({ mailboxId: selectedMailbox.id, folder, colorOnly: true }); }}
         onRename={folder => { if (selectedMailbox) setRenamingLabel({ mailboxId: selectedMailbox.id, folder }); }}
         onCreateChild={folder => { setNewFolderParentId(folder.id); setNewFolderName(""); setFolderCreateError(false); setFolderDialogOpen(true); }} />
-      {renamingLabel && renamingLabel.mailboxId === selectedMailbox?.id && canManageLabels && folders.some(folder => folder.id === renamingLabel.folder.id) && <LabelRenameDialog key={`${renamingLabel.mailboxId}:${renamingLabel.folder.id}`} mailboxId={renamingLabel.mailboxId} colorOnly={renamingLabel.colorOnly} folder={renamingLabel.folder} onClose={() => setRenamingLabel(null)} onRenamed={folder => setFolderState(previous => previous?.mailboxId !== renamingLabel.mailboxId ? previous : { ...previous, folders: previous.folders.map(item => item.id === folder.id ? { ...item, ...folder } : item) })} />}
+      {renamingLabel && renamingLabel.mailboxId === selectedMailbox?.id && canManageLabels && folders.some(folder => folder.id === renamingLabel.folder.id) && <Suspense fallback={null}><LabelRenameDialog key={`${renamingLabel.mailboxId}:${renamingLabel.folder.id}`} mailboxId={renamingLabel.mailboxId} colorOnly={renamingLabel.colorOnly} folder={renamingLabel.folder} onClose={() => setRenamingLabel(null)} onRenamed={folder => setFolderState(previous => previous?.mailboxId !== renamingLabel.mailboxId ? previous : { ...previous, folders: previous.folders.map(item => item.id === folder.id ? { ...item, ...folder } : item) })} /></Suspense>}
       <Dialog open={!!deletingLabel} onOpenChange={(open) => { if (!open && !deleting) setDeletingLabel(null); }}>
         <DialogContent>
           <DialogHeader>

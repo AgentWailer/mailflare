@@ -21,7 +21,7 @@ export function useLabelOrder(mailboxId: string, groups: Map<string | null, Cust
   refetchOnWindowFocus: true, refetchOnReconnect: true, refetchInterval: 30000,
   queryFn: async ({ signal }) => {
    const session = getClientSessionToken();
-   const response = await authFetch(`/api/settings/label-order?${new URLSearchParams({ mailboxId })}`, { signal, cache: "no-store" });
+   const response = await authFetch(`/api/settings/label-order?${new URLSearchParams({ mailboxId })}`, { signal, cache: "no-store", priority: "low" });
    if (!response.ok) throw new Error("Unable to load label order");
    const data = await response.json() as Orders;
    if (session !== getClientSessionToken()) throw new Error("Account changed while loading label order");

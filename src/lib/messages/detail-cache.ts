@@ -39,7 +39,7 @@ async function loadMessageDetail(messageId: string, current: () => boolean): Pro
 	const signal = AbortSignal.timeout(30_000);
 	for (let attempt = 0; ; attempt++) {
 		try {
-			const response = await authFetch(`/api/messages/${encodeURIComponent(messageId)}`, { signal, cache: "no-store" });
+			const response = await authFetch(`/api/messages/${encodeURIComponent(messageId)}`, { signal, cache: "no-store", priority: "high" });
 			if (!response.ok) {
 				await response.body?.cancel();
 				throw new MessageResponseError(response.status);
@@ -108,9 +108,9 @@ export function primeMessageDetail(message: Message): void {
 }
 
 /** Start the one selected/hovered message while its route code is still loading. */
-export function preloadMessageDetail(message: Message): void {
+export function preloadMessageDetail(message: Message) {
 	primeMessageDetail(message);
-	void fetchCachedMessageDetail(message.id).catch(() => undefined);
+	return fetchCachedMessageDetail(message.id).catch(() => undefined);
 }
 
 export async function fetchCachedMessageDetail(messageId: string, force = false): Promise<CachedMessageDetail> {

@@ -126,8 +126,13 @@ def restore(directory, target, objects):
     for folder_id, parent_id in database.execute("SELECT id,parent_id FROM folders WHERE parent_id IS NOT NULL"):
         target.query("UPDATE folders SET parent_id=? WHERE id=?", [parent_id, folder_id])
     for item in schema:
-        if item["type"] in ("index", "trigger") and item["name"] != "messages_fts_ai":
+        if item["type"] in ("index", "trigger", "view") and item["name"] != "messages_fts_ai":
             target.query(item["sql"])
+    # Data was imported before triggers. Rebuild 0090 summaries from restored rows.
+    # Inserting members fires mail_count_add, populating the grouped totals.
+    if any(item["name"] == "mail_count_members" for item in schema):
+        target.query("INSERT INTO mail_count_members SELECT * FROM mail_count_input")
+        target.query("INSERT INTO mail_inbox_heads SELECT * FROM mail_inbox_initial")
     if target.query("PRAGMA foreign_key_check"):
         raise ValueError("Restored D1 database failed its reference check")
     for name in names:

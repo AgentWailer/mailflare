@@ -1,3 +1,5 @@
+import { queryPage } from "./query-page";
+import { inIdSet } from "@/lib/db/id-set";
 import { paperlessOutbox, enqueuePaperlessMessage } from "@/lib/paperless/jobs";
 import { getMessageLabels, validLabelIds } from "@/lib/mail-sorting/labels";
 import { and, asc, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
@@ -95,7 +97,7 @@ async function insertDraft(ctx: JmapContext, row: DraftRow): Promise<string> {
 async function scope(ctx: JmapContext) {
 	const ids = Array.from(await listAccessibleMailboxIdSet(ctx));
 	const mailboxScope = ids.length
-		? inArray(messages.mailboxId, ids)
+		? inIdSet(messages.mailboxId, ids)
 		: ctx.auth.mailboxIds
 			? sql`1 = 0`
 			: eq(messages.userId, ctx.auth.userId);
@@ -202,47 +204,67 @@ export const emailQuery: JmapMethodHandler = async (ctx, args) => {
 		new Set(accessibleIds),
 	);
 	const where = filter ? and(condition, filter) : condition;
-	const order = sortToSql(args.sort as Comparator[] | null | undefined);
+	const order = [...sortToSql(args.sort as Comparator[] | null | undefined), desc(messages.id)];
 	const collapse = !!args.collapseThreads;
-	const limit = Math.min(
-		Math.max(Number(args.limit ?? LIMITS.maxQueryLimit), 0),
-		LIMITS.maxQueryLimit,
-	);
-	let position = Number(args.position ?? 0);
-
-	// Anchors are resolved by materialising the ordered id list up to a bound;
-	// mailboxes here are small enough that this stays cheap.
+	const { anchor, anchorOffset, limit, position: requested } = queryPage(args, LIMITS.maxQueryLimit);
 	const threadKey = sql<string>`coalesce(${messages.threadId}, ${messages.id})`;
-	const allRows = await ctx.db
-		.select({ id: messages.id, thread: threadKey })
-		.from(messages)
-		.where(where)
-		.orderBy(...order)
-		.limit(10_000);
-	let ordered = allRows.map((row) => row.id);
-	if (collapse) {
-		const seen = new Set<string>();
-		ordered = allRows
-			.filter((row) =>
-				seen.has(row.thread) ? false : (seen.add(row.thread), true),
-			)
-			.map((row) => row.id);
+	const totals = ctx.db.select({
+		total: collapse ? sql<number>`count(distinct ${threadKey})` : count(),
+	}).from(messages).where(where);
+	// The relative-page query needs an anchor, offset and limit in addition to scope.
+	if (totals.toSQL().params.length > 97) throw invalidArguments("Too many filter values");
+	const sort = sql.join(order, sql`, `);
+	const ranked = ctx.db.select({
+		id: messages.id,
+		ordinal: sql<number>`row_number() over (order by ${sort})`.as("ordinal"),
+		member: sql<number>`row_number() over (partition by ${threadKey} order by ${sort})`.as("member"),
+	}).from(messages).where(where).as("ranked");
+	let position = requested;
+	let total: number | undefined;
+	let ids: string[];
+	if (anchor != null || requested < 0) {
+		// Rank once, after collapsing, so an arrival cannot move the anchor or end
+		// of the list between resolving the position and reading the page. The
+		// left join retains metadata even for limit 0 and offsets past the end.
+		const numbered = collapse
+			? sql`select id, row_number() over (order by ordinal) - 1 as idx from ${ranked} where member = 1`
+			: sql`select ${messages.id}, row_number() over (order by ${sort}) - 1 as idx from ${messages} where ${where}`;
+		const start = anchor != null
+			? sql`max(0, (select idx from numbered where id = ${anchor}) + ${anchorOffset})`
+			: sql`max(0, size + ${requested})`;
+		const size = args.calculateTotal || requested < 0 ? sql`(select count(*) from numbered)` : sql`null`;
+		const rows = await ctx.db.all<{ id: string | null; start: number | null; size: number | null }>(sql`
+			with numbered as materialized (${numbered}),
+			bounds as materialized (select ${start} as start, size from (select ${size} as size))
+			select id, start, size from bounds
+			left join numbered on idx >= start and idx < start + ${limit}
+			order by idx`);
+		if (rows[0].start === null) return { type: "anchorNotFound" };
+		position = rows[0].start;
+		total = rows[0].size ?? undefined;
+		ids = rows.flatMap(row => row.id === null ? [] : [row.id]);
+	} else {
+		// Ordinary pages avoid ranking altogether unless thread collapse requires it.
+		const page = collapse
+			? ctx.db.select({ id: ranked.id }).from(ranked).where(sql`${ranked.member} = 1`).orderBy(asc(ranked.ordinal)).limit(limit).offset(position)
+			: ctx.db.select({ id: messages.id }).from(messages).where(where).orderBy(...order).limit(limit).offset(position);
+		if (args.calculateTotal) {
+			const [[summary], rows] = await ctx.db.batch([totals, page]);
+			total = summary.total;
+			ids = rows.map(row => row.id);
+		} else {
+			ids = (await page).map(row => row.id);
+		}
 	}
-	if (args.anchor) {
-		const index = ordered.indexOf(String(args.anchor));
-		if (index < 0) return { type: "anchorNotFound" };
-		position = index + Number(args.anchorOffset ?? 0);
-	}
-	if (position < 0) position = Math.max(ordered.length + position, 0);
-	const page = ordered.slice(position, position + limit);
 
 	return {
 		accountId: ctx.accountId,
 		queryState: await getEmailState(ctx),
 		canCalculateChanges: false,
 		position,
-		ids: page,
-		...(args.calculateTotal ? { total: ordered.length } : {}),
+		ids,
+		...(args.limit !== limit ? { limit } : {}),
+		...(args.calculateTotal ? { total } : {}),
 	};
 };
 

@@ -47,7 +47,7 @@ export const earlyRequestsBootstrapScript = `(() => {
 		} catch {}
 		const requests = {};
 		for (const url of urls) {
-			const request = fetch(url, { credentials: "same-origin", cache: url === "/api/auth/me" ? "no-store" : "default", headers: { "X-Time-Zone": zone } });
+			const request = fetch(url, { priority: "high", credentials: "same-origin", cache: url === "/api/auth/me" ? "no-store" : "default", headers: { "X-Time-Zone": zone } });
 			request.catch(() => {});
 			requests[url] = request;
 		}

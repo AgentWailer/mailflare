@@ -1,3 +1,4 @@
+import { parsePagination } from "@/lib/pagination";
 import { desc, inArray, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
@@ -16,7 +17,9 @@ export async function GET(request: Request) {
 	}
 
 	const url = new URL(request.url);
-	const limit = Math.min(Number(url.searchParams.get("limit") ?? 100), 200);
+	const pagination = parsePagination(url.searchParams, 100, 200);
+	if (!pagination) return NextResponse.json({ error: "Invalid limit or offset" }, { status: 400 });
+	const { limit, offset } = pagination;
 	const rows = await getDb(env)
 		.select({
 			id: auditLogs.id,
@@ -28,8 +31,9 @@ export async function GET(request: Request) {
 		.from(auditLogs)
 		.leftJoin(users, eq(users.id, auditLogs.actorUserId))
 		.where(inArray(auditLogs.action, ["auth.login", "auth.logout", "account.deleted"]))
-		.orderBy(desc(auditLogs.createdAt))
-		.limit(limit);
+		.orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+		.limit(limit)
+		.offset(offset);
 
 	return NextResponse.json({ activities: rows });
 }

@@ -1101,19 +1101,15 @@ test('large imported mail keeps exact startup counts and selects metadata throug
  f.DB.prepare = query => {
   const statement=prepare(query), bind=statement.bind.bind(statement);
   statement.bind=(...params)=>{
-   if(query.startsWith('select') && query.includes('messages')) plans.push({query, details:f.DB.db.prepare('EXPLAIN QUERY PLAN '+query).all(...params).map(row=>row.detail)});
+   if(query.startsWith('select') && (query.includes('messages') || query.includes('mail_count_groups'))) plans.push({query, details:f.DB.db.prepare('EXPLAIN QUERY PLAN '+query).all(...params).map(row=>row.detail)});
    return bind(...params);
   };return statement;
  };
  const result=await (await app.counts(f.request('/api/messages/counts?mailboxId=box'))).json();
  assert.equal(result.counts.folders.inbox.unread,3002);assert.equal(result.counts.folders.invoices.unread,3000);assert.equal(result.counts.customFolders.work.unread,3000);
- // Folder and label counts are one pass: the covering index plus one label lookup per message. The
- // grouping by label set sorts metadata only; no message row (with its bodies) is read.
- const countsPlan=plans.find(plan=>plan.query.includes('group by') && plan.query.includes('json_group_array'));
- assert(countsPlan.details.some(detail=>/SEARCH messages USING COVERING INDEX messages_counts_cover_idx/.test(detail)),JSON.stringify(countsPlan));
- assert(countsPlan.details.some(detail=>/SEARCH message_labels USING COVERING INDEX message_labels_unique/.test(detail)),JSON.stringify(countsPlan));
- assert(!countsPlan.details.some(detail=>/SCAN messages|SEARCH messages USING INDEX(?! sqlite_autoindex_messages_1)|folders/.test(detail)),JSON.stringify(countsPlan));
- assert(!plans.some(plan=>plan.query.includes('message_labels') && plan!==countsPlan),'no second pass for the labels');
+ const countsPlan=plans.find(plan=>plan.query.includes('mail_count_groups'));
+ assert(countsPlan.details.some(detail=>/SEARCH mail_count_groups USING PRIMARY KEY/.test(detail)),JSON.stringify(countsPlan));
+ assert(!plans.some(plan=>plan.query.includes('message_labels')),'no per-message label lookup');
  plans.length=0;
  const list=await (await app.list(f.request('/api/messages?mailboxId=box&direction=inbound&status=received&category=primary&limit=25'))).json();assert.equal(list.total,3002);assert.equal(list.messages.length,25);
  const totalPlan=plans.find(plan=>plan.query.includes('count(*)'));

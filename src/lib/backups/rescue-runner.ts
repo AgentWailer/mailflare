@@ -25,7 +25,7 @@ export async function processRescueBackup(env:CloudflareEnv,id:string):Promise<v
 			const settings=await env.DB.prepare("SELECT rescue_public_key FROM backup_settings WHERE id='default'").first<{rescue_public_key:string|null}>();
 			const publicKey=validateRescuePublicKey(settings?.rescue_public_key?JSON.parse(settings.rescue_public_key):null);
 			const plan=await planDatabaseBackup(env.DB);
-			const schema=(await env.DB.prepare("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table','index','trigger') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf%' AND name NOT GLOB 'messages_fts_*' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,name").all<{type:string;name:string;sql:string}>()).results;
+			const schema=(await env.DB.prepare("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table','index','trigger','view') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf%' AND name NOT GLOB 'messages_fts_*' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,name").all<{type:string;name:string;sql:string}>()).results;
 			const migrations=(await env.DB.prepare("SELECT * FROM d1_migrations ORDER BY id").all<Record<string,string|number|null>>()).results;
 			state={version:2,phase:"database",plan,publicKey,keyFingerprint:recoveryKeyFingerprint(publicKey),cursor:{table:0,after:null},parts:[],manifestAfter:null,shards:[],objectCount:0,objectBytes:0,objectCipherBytes:0,storedBytes:0,failures:0,schema,migrations,relations:await getRescueRelations(env.DB,plan)};
 			await save(env,id,lease,state);

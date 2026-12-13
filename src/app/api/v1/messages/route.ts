@@ -1,5 +1,7 @@
+import { inIdSet } from "@/lib/db/id-set";
+import { parsePagination } from "@/lib/pagination";
 import { NextResponse } from "next/server";
-import { eq, desc, and, inArray } from "drizzle-orm";
+import { eq, desc, and } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
 import { authenticateApiKey, requireScope } from "@/lib/api/auth";
@@ -21,7 +23,9 @@ export async function GET(request: Request) {
 	const mailboxId = url.searchParams.get("mailboxId");
 	const direction = url.searchParams.get("direction");
 	const query = url.searchParams.get("q")?.trim();
-	const limit = Math.min(Number(url.searchParams.get("limit") ?? 50), 100);
+	const pagination = parsePagination(url.searchParams);
+	if (!pagination) return NextResponse.json({ error: "Invalid limit or offset" }, { status: 400 });
+	const { limit, offset } = pagination;
 
 	const db = getDb(env);
 	const [user] = await db.select().from(users).where(eq(users.id, auth.userId)).limit(1);
@@ -41,7 +45,7 @@ export async function GET(request: Request) {
 	} else {
 		const accessibleMailboxIds = (await listAccessibleMailboxIds(db, user)).filter((id) => !auth.mailboxIds || auth.mailboxIds.includes(id));
 		if (accessibleMailboxIds.length > 0) {
-			conditions.push(inArray(messages.mailboxId, accessibleMailboxIds));
+			conditions.push(inIdSet(messages.mailboxId, accessibleMailboxIds));
 		} else if (auth.mailboxIds) {
 			return NextResponse.json({ messages: [] });
 		} else {
@@ -59,8 +63,9 @@ export async function GET(request: Request) {
 		.select()
 		.from(messages)
 		.where(and(...conditions))
-		.orderBy(desc(messages.createdAt))
-		.limit(limit);
+		.orderBy(desc(messages.createdAt), desc(messages.id))
+		.limit(limit)
+		.offset(offset);
 
 	return NextResponse.json({ messages: rows });
 }

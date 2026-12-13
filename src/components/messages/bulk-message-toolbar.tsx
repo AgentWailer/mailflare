@@ -1,6 +1,6 @@
 "use client";
 
-import { MailOrganizationButton } from "./mail-organization-button";
+import { lazy, Suspense } from "react";
 import { Archive, ArchiveRestore, Folder, FolderInput, Inbox, Mail, MailOpen, MoreVertical, ShieldAlert, ShieldCheck, Tags, Trash2, Undo2, X } from "lucide-react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useLanguage } from "@/components/language-provider";
@@ -11,6 +11,8 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { supportsPermanentDelete } from "@/lib/messages/permanent-delete-utils";
 import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
 import type { BulkMessageToolbarProps } from "./types";
+
+const MailOrganizationButton = lazy(() => import("./mail-organization-button").then(module => ({ default: module.MailOrganizationButton })));
 
 const menuItemClass = "flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm text-neutral-700 outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-neutral-100";
 const menuLabelClass = "mt-1 px-3 pb-1 pt-2 text-sm font-medium text-neutral-500";
@@ -126,7 +128,7 @@ export function BulkMessageToolbar({
 					</DropdownMenu.Content>
 				</DropdownMenu.Portal>
 			</DropdownMenu.Root>
-			{!!messageIds?.length && (mailboxId || selectedMailbox) && <MailOrganizationButton messageIds={messageIds} mailboxId={mailboxId ?? selectedMailbox!.id} onSaved={onClearSelection} onApplyAll={onOrganizeAll} allCount={selectedCount} allCanManage={allCanManage} disabled={pending || organizeDisabled || allCanManage === false} />}
+			{!!messageIds?.length && (mailboxId || selectedMailbox) && <Suspense fallback={null}><MailOrganizationButton messageIds={messageIds} mailboxId={mailboxId ?? selectedMailbox!.id} onSaved={onClearSelection} onApplyAll={onOrganizeAll} allCount={selectedCount} allCanManage={allCanManage} disabled={pending || organizeDisabled || allCanManage === false} /></Suspense>}
 			{!messageIds?.length && <Button variant="ghost" size="sm" disabled aria-label={t("smart.organize")}><Tags className="h-4 w-4" /></Button>}
 			{!hideClearSelection && selectedCount > 0 && <Tooltip label={t("common.clearSelection")} className={`mail-toolbar-secondary ${compact ? "hidden" : "max-md:hidden"}`}>
 				<Button variant="ghost" size="sm" onClick={onClearSelection} disabled={pending} aria-label={t("common.clearSelection")}>

@@ -14,10 +14,10 @@ import { getUserTimeZone } from "@/lib/time/utils";
 export function MessageListRowActions({ message, onAction }: MessageListRowActionsProps) {
 	const { t } = useLanguage();
 	const [snoozeOpen, setSnoozeOpen] = useState(false);
-	const [snoozedUntil, setSnoozedUntil] = useState(() => getSnoozePresets()[0].value);
+	const [snoozedUntil, setSnoozedUntil] = useState("");
 	const [snoozing, setSnoozing] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const snoozePresets = getSnoozePresets();
+	const snoozePresets = snoozeOpen ? getSnoozePresets() : [];
 	const snoozed = isMessageSnoozed(message.snoozedUntil);
 	const readAction = message.read ? "unread" : "read";
 
@@ -58,6 +58,7 @@ export function MessageListRowActions({ message, onAction }: MessageListRowActio
 							void unsnoozeMessage(message.id);
 							return;
 						}
+						setSnoozedUntil(getSnoozePresets()[0].value);
 						setSnoozeOpen(true);
 					}} aria-label={snoozed ? t("common.unsnooze") : t("common.snooze")}>
 						<Clock className="h-4 w-4" />

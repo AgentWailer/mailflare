@@ -33,7 +33,11 @@ export function useMessageNavigation(href: string, message: Message): MessageNav
 		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 		event.preventDefault();
 		warmReader();
-		preloadMessageDetail({ ...message, read: markRead || message.read });
+		// Once the selected body is known, load the HTML renderer alongside
+		// navigation. Plain text and speculative hovers do not need the parser.
+		void preloadMessageDetail({ ...message, read: markRead || message.read }).then(detail => {
+			if (detail?.body?.htmlBody && !href.startsWith("/drafts/")) return import("./reader-html");
+		}).catch(() => {});
 		if (href === pathname) {
 			window.dispatchEvent(new CustomEvent("mailflare:message-retry", { detail: { messageId: message.id } }));
 			return;

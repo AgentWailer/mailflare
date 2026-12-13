@@ -1,5 +1,7 @@
+import { groupedCounts, missingSummary } from "@/lib/messages/mail-summaries";
+import { inIdSet } from "@/lib/db/id-set";
 import { requestTiming } from "@/lib/server-timing";
-import { and, count, eq, inArray, sql } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
@@ -27,6 +29,7 @@ export async function GET(request: Request) {
 	const conditions: SQL[] = [];
 	// Folders whose labels can count: those of the counted mailboxes (all folders in the rare
 	// fallback by author, where a label still has to match its message's mailbox).
+	let countedIds = mailboxId ? [mailboxId] : [];
 	let folderScope: SQL | undefined;
 
 	if (mailboxId) {
@@ -39,8 +42,9 @@ export async function GET(request: Request) {
 	} else {
 		const accessibleMailboxIds = await listAccessibleMailboxIds(db, user);
 		if (accessibleMailboxIds.length > 0) {
-			conditions.push(inArray(messages.mailboxId, accessibleMailboxIds));
-			folderScope = inArray(folders.mailboxId, accessibleMailboxIds);
+			countedIds = accessibleMailboxIds;
+			conditions.push(inIdSet(messages.mailboxId, accessibleMailboxIds));
+			folderScope = inIdSet(folders.mailboxId, accessibleMailboxIds);
 		} else {
 			conditions.push(eq(messages.userId, user.id));
 		}
@@ -82,7 +86,14 @@ export async function GET(request: Request) {
 		.from(messages)
 		.where(and(...conditions, scheduledMessageCondition(db)));
 	// One D1 round trip and one consistent snapshot for the independent tallies.
-	const [rows, [scheduledRow], labelFolders] = await db.batch([rowsQuery, scheduledQuery, labelFoldersQuery(db, folderScope)]);
+	const foldersQuery = labelFoldersQuery(db, folderScope);
+	const scan = () => db.batch([rowsQuery, scheduledQuery, foldersQuery]);
+	const [rows, [scheduledRow], labelFolders] = countedIds.length
+		? await db.batch([groupedCounts(db, countedIds, user.id), scheduledQuery, foldersQuery]).catch(error => {
+			if (missingSummary(error)) return scan();
+			throw error;
+		})
+		: await scan();
 	timing.mark("counts");
 	const counts = buildMessageCounts(rows);
 	counts.customFolders = buildLabelCounts(rows, labelFolders);

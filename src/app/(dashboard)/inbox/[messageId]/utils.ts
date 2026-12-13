@@ -4,10 +4,9 @@ import { getEmailAddress, getEmailAddressList, normalizeEmailAddress } from "@/l
 import { formatRecipientAddressList } from "@/lib/email/recipient-display";
 import { getDisplayNameForAddress } from "@/lib/contacts/utils";
 import { htmlToReadableText, splitRepliedEmailContent } from "@/lib/email/reply-content-utils";
-import { splitQuotedHtml } from "@/components/compose/rich-text-utils";
-import { resolveEmailCidUrls } from "@/lib/email/html";
+import { splitQuotedHtml } from "@/components/compose/quoted-html";
 import type { Message } from "@/hooks/types";
-import type { MessageAttachment, MessageBodyDisplay, MessageDetailResponse } from "./types";
+import type { MessageBodyDisplay, MessageDetailResponse } from "./types";
 
 export async function fetchMessageDetail(messageId: string): Promise<MessageDetailResponse> {
 	return (await fetchCachedMessageDetail(messageId)) as MessageDetailResponse;
@@ -80,24 +79,6 @@ export function getMessageBodyDisplay(
 		quotedHtml: null,
 		hasQuotedContent: !htmlBody && parts.quotedContent.length > 0,
 	};
-}
-
-export function getAttachmentUrl(messageId: string, attachmentId: string): string {
-	return `/api/messages/${messageId}/attachments/${attachmentId}?preview=1`;
-}
-
-export function resolveInlineAttachmentUrls(
-	htmlBody: string | null,
-	messageId: string,
-	attachments: MessageAttachment[],
-): string | null {
-	if (!htmlBody) return null;
-
-	const urls = new Map<string, string>();
-	for (const attachment of attachments) {
-		if (attachment.contentId) urls.set(attachment.contentId.replace(/^<|>$/g, ""), getAttachmentUrl(messageId, attachment.id));
-	}
-	return resolveEmailCidUrls(htmlBody, urls);
 }
 
 export function formatAttachmentSize(size: number): string {

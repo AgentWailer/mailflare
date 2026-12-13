@@ -1,3 +1,4 @@
+export { resolveInlineAttachmentUrls } from "./inline-attachments";
 import { prepareEmailHtml } from "@/lib/email/html";
 import { wrapLongTokens } from "./long-tokens";
 
@@ -12,6 +13,7 @@ export type PrintableMessage = {
 };
 
 const ROOT_ID = "mailflare-print-root";
+let finishPrevious: (() => void) | undefined;
 const ACTIVE_CLASS = "mailflare-printing";
 /** How long a printout waits for the pictures attached to the message. */
 const PICTURE_WAIT_MS = 3000;
@@ -30,7 +32,7 @@ const SMALLEST_PRINT_SCALE = 0.3;
  * fetched for a printout; pictures that came with the message are waited for.
  */
 export function printMessage(message: PrintableMessage): void {
-	document.getElementById(ROOT_ID)?.remove();
+	finishPrevious?.();
 	const host = document.createElement("div");
 	host.id = ROOT_ID;
 	const root = host.attachShadow({ mode: "open" });
@@ -89,12 +91,16 @@ dt{color:#444}dd{margin:0;overflow-wrap:anywhere}header p{margin:8pt 0 0;font-si
 main{overflow-wrap:anywhere}pre{white-space:pre-wrap;font:inherit;margin:0}`;
 	root.replaceChildren(style, header, body);
 
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	const finish = () => {
+		clearTimeout(timer);
+		finishPrevious = undefined;
 		window.removeEventListener("afterprint", finish);
 		media?.removeEventListener?.("change", onPaper);
 		document.documentElement.classList.remove(ACTIVE_CLASS);
 		host.remove();
 	};
+	finishPrevious = finish;
 	document.body.appendChild(host);
 	document.documentElement.classList.add(ACTIVE_CLASS);
 	window.addEventListener("afterprint", finish);
@@ -127,14 +133,15 @@ main{overflow-wrap:anywhere}pre{white-space:pre-wrap;font:inherit;margin:0}`;
 		fitToUsualPaper();
 		try { window.print(); } catch { finish(); return; }
 		// Browsers that return from print() without ever reporting `afterprint` must not keep the page hidden.
-		setTimeout(() => { if (document.getElementById(ROOT_ID) === host && !window.matchMedia("print").matches) finish(); }, 60_000);
+		// Some browsers dispatch afterprint synchronously inside print().
+		if (finishPrevious === finish) timer = setTimeout(() => { if (!media?.matches) finish(); }, 60_000);
 	};
 	const waiting = pictures.filter((picture) => !picture.complete);
 	if (waiting.length === 0) { print(); return; }
 	// The message's own pictures, a few seconds at most: a missing one must not hold the printout back.
 	let left = waiting.length, started = false;
-	const start = () => { if (!started) { started = true; print(); } };
+	const start = () => { if (!started) { started = true; clearTimeout(timer); print(); } };
 	const settled = () => { if (--left === 0) start(); };
 	for (const picture of waiting) { picture.addEventListener("load", settled, { once: true }); picture.addEventListener("error", settled, { once: true }); }
-	setTimeout(start, PICTURE_WAIT_MS);
+	timer = setTimeout(start, PICTURE_WAIT_MS);
 }

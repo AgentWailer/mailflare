@@ -27,7 +27,7 @@ import { MessageReaderToolbar } from "@/components/messages/message-reader-toolb
 import { ScheduledSendBanner } from "@/components/messages/scheduled-send-banner";
 import { SenderWarningBanner } from "@/components/messages/sender-warning-banner";
 import { formatScheduledSendTime } from "@/components/messages/scheduled-send-utils";
-import { QuotedEmailToggle } from "@/components/messages/quoted-email-toggle";
+import { DeferredReaderHtml } from "@/components/messages/deferred-reader-html";
 import { ThreadMessageActions } from "@/components/messages/thread-message-actions";
 import { useMessageThread } from "@/components/messages/use-message-thread";
 import { useLatestMessagesFirst } from "@/components/messages/use-latest-messages-first";
@@ -42,10 +42,8 @@ import {
   getMessageBodyDisplay,
   getMessageHeaderParties,
   getOwnAddressForMessage,
-  resolveInlineAttachmentUrls,
 } from "./utils";
 import { extractCloudAttachments } from "./cloud-attachment-utils";
-import { EmailHtmlRenderer } from "@/components/messages/email-html-renderer";
 import { useAssistantOpen } from "@/components/agent/assistant-open-state";
 import { useMessageContentScroll } from "./use-message-content-scroll";
 
@@ -160,12 +158,7 @@ export default function MessageDetailPage() {
     message.snippet,
     ownAddress,
   );
-  const htmlBody = (
-    resolveInlineAttachmentUrls(bodyDisplay.htmlBody, message.id, attachments)
-  );
-  const quotedHtml = (
-    resolveInlineAttachmentUrls(bodyDisplay.quotedHtml, message.id, attachments)
-  );
+  const { htmlBody, quotedHtml } = bodyDisplay;
   const cloudAttachmentResult = extractCloudAttachments(
     bodyDisplay.latestContent,
   );
@@ -201,7 +194,7 @@ export default function MessageDetailPage() {
         messageMeta={message}
         bodyHtml={body?.htmlBody}
         // The printout shows the pictures sent inside the message, as the reader does.
-        printHtml={resolveInlineAttachmentUrls(body?.htmlBody ?? null, message.id, attachments)}
+        attachments={attachments}
       />
       <MessageDetailNavigation messageId={message.id} />
     </MessageReaderToolbar>
@@ -301,13 +294,13 @@ export default function MessageDetailPage() {
           {message.direction === "inbound" && <SenderWarningBanner key={message.id} fromAddr={message.fromAddr} replyTo={message.replyTo} html={body?.htmlBody} />}
           <div className="prose max-w-none text-neutral-900">
             {htmlBody ? (
-              <EmailHtmlRenderer key={message.id} className="mx-auto" html={htmlBody} />
+              <DeferredReaderHtml key={message.id} messageId={message.id} attachments={attachments} className="mx-auto" html={htmlBody} />
             ) : (
               <pre className="max-w-[72ch] whitespace-pre-wrap break-words text-sm">
                 {cloudAttachmentResult.content}
               </pre>
             )}
-            {quotedHtml && <QuotedEmailToggle html={quotedHtml} />}
+            {quotedHtml && <DeferredReaderHtml quoted messageId={message.id} attachments={attachments} html={quotedHtml} />}
             {bodyDisplay.quotedContent.map((quotedContent) => (
               <PreviousMessage
                 key={`${quotedContent.dateLine}-${quotedContent.content.slice(0, 24)}`}

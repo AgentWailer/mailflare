@@ -12,6 +12,28 @@ import Testing
 		Set(try store.list(ListScope(folder: folder), limit: 1000, now: testNow).map(\.message.id))
 	}
 
+	@Test func `folder refresh limits concurrency and preserves the complete ordered tree on failure`() async throws {
+		let server = FakeServer()
+		let store = try MailStore.inMemory()
+		let engine = engine(server, store)
+		let ids = (0..<8).map { "box-\($0)" }
+		await server.setReadable(Set(ids))
+		await server.onFolders { id in
+			try await Task.sleep(for: .milliseconds(id == "box-0" ? 30 : 5))
+		}
+		await engine.syncNow()
+		#expect(await server.maxConcurrentFolders == 3)
+		let expected = ids.map { "folder-\($0)" }
+		#expect(try store.mailboxTree().folders.map(\.id) == expected)
+
+		await server.onFolders { id in
+			if id == "box-5" { throw APIError.offline }
+		}
+		await engine.syncNow()
+		#expect(await engine.currentStatus == .offline(last: testNow))
+		#expect(try store.mailboxTree().folders.map(\.id) == expected)
+	}
+
 	@Test func `a first run stores the window and the mail is listed after the first page`() async throws {
 		let server = FakeServer()
 		let store = try MailStore.inMemory()

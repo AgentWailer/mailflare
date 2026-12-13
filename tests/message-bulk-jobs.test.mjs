@@ -227,11 +227,11 @@ test('startup label counts use one indexed pass rather than folders times the en
  const statements=[],prepare=f.DB.prepare.bind(f.DB);
  f.DB.prepare=sql=>{const statement=prepare(sql),bind=statement.bind.bind(statement);statement.bind=(...params)=>{statements.push({sql,params});return bind(...params);};return statement;};
  const response=await app.counts(f.request(null,'owner','/api/messages/counts?mailboxId=box'));assert.equal(response.status,200);assert.match(response.headers.get('Server-Timing'),/auth;dur=.*access;dur=.*counts;dur=/);
- const labelled=statements.filter(({sql})=>sql.includes('message_labels'));assert.equal(labelled.length,1,'labels are counted in the folder pass, not in a second one');
+ const labelled=statements.filter(({sql})=>sql.includes('mail_count_groups'));assert.equal(labelled.length,1);
  const plan=f.DB.db.prepare('EXPLAIN QUERY PLAN '+labelled[0].sql).all(...labelled[0].params).map(row=>row.detail).join('\n');
- assert.match(plan,/SEARCH messages USING COVERING INDEX messages_counts_cover_idx/,'start with a small covering index even without ANALYZE statistics');
- assert.match(plan,/SEARCH message_labels USING COVERING INDEX message_labels_unique \(message_id=\?\)/,'look up labels by each message rather than iterating the folders');
+ assert.match(plan,/SEARCH mail_count_groups USING PRIMARY KEY/);
  assert.doesNotMatch(plan,/folders|SCAN messages/);
+ assert(!statements.some(({sql})=>sql.includes('message_labels')),'no per-message label lookup');
  const data=await response.json();assert.equal(Object.values(data.counts.customFolders).reduce((n,row)=>n+row.total,0),48000);assert.equal(Object.values(data.counts.customFolders).reduce((n,row)=>n+row.unread,0),48000);
  f.add('foreign',{mailbox:'private'});f.DB.db.exec("INSERT INTO message_labels(message_id,folder_id) VALUES ('foreign','label')");
  const ownerData=await(await app.counts(f.request(null,'owner','/api/messages/counts'))).json();assert.equal(Object.values(ownerData.counts.customFolders).reduce((n,row)=>n+row.total,0),48000,'mismatched label ownership cannot disclose or inflate another mailbox');

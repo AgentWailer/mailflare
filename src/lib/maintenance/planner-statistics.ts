@@ -1,3 +1,5 @@
+import { safeErrorCategory } from "@/lib/security/logging";
+
 /**
  * `0x10000` checks every table, not only those this connection has queried; `0x02` runs ANALYZE where the
  * statistics are missing or a table has grown well past them. SQLite caps the work per index itself.
@@ -21,7 +23,7 @@ export async function refreshPlannerStatistics(env: Pick<CloudflareEnv, "DB">): 
 		return true;
 	} catch (error) {
 		// An optimisation, never needed for correctness: a database that refuses the pragma is not a failed job.
-		console.warn("Query planner statistics were not refreshed", error instanceof Error ? error.message : "unknown error");
+		console.warn("Query planner statistics were not refreshed", safeErrorCategory(error));
 		return false;
 	}
 }

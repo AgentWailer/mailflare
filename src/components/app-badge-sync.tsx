@@ -15,7 +15,7 @@ export function AppBadgeSync() {
 			controller?.abort();
 			controller = new AbortController();
 			try {
-				const response = await authFetch("/api/push/badge", { cache: "no-store", signal: controller.signal, redirectOnUnauthorized: false });
+				const response = await authFetch("/api/push/badge", { cache: "no-store", priority: "low", signal: controller.signal, redirectOnUnauthorized: false });
 				if (current !== generation) return;
 				if (response.status === 401) { await updateAppBadge(0); return; }
 				if (!response.ok) return;

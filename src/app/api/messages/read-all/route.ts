@@ -1,3 +1,4 @@
+import { inIdSet } from "@/lib/db/id-set";
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
 	const [boundary] = input.snapshot === undefined ? await db.select({ value: sql<number>`coalesce(max(rowid), 0)` }).from(messages) : [];
 	const snapshot = input.snapshot ?? boundary?.value ?? 0;
 	const scope = and(
-		mailboxIds.length ? inArray(messages.mailboxId, mailboxIds) : sql`0`,
+		mailboxIds.length ? inIdSet(messages.mailboxId, mailboxIds) : sql`0`,
 		...messageListFilterConditions(db, params, getRequestTimeZone(new Request(`${request.url}?${params}`), user.timeZone), user.id),
 		eq(messages.read, false),
 		sql`rowid <= ${snapshot}`,

@@ -1,11 +1,9 @@
-import { pruneMailChanges } from "./src/lib/app-sync/prune";
-import { refreshPlannerStatistics } from "./src/lib/maintenance/planner-statistics";
-import { isRawSweepSlot, sweepOrphanedRawMail } from "./src/lib/email/raw-sweeper";
+import { runMaintenanceTask, workerTasks } from "./src/lib/maintenance/schedule";
 import { recordFinalQueueFailure } from "./src/lib/queues/failures";
-import { processDatabaseBackup, recoverDatabaseBackups } from "./src/lib/backups/runner";
+import { processDatabaseBackup } from "./src/lib/backups/runner";
 import { safeErrorCategory } from "./src/lib/security/logging";
-import { processPaperlessJob, recoverPaperlessJobs } from "./src/lib/paperless/jobs";
-import { processBulkJob, recoverBulkJobs } from "./src/lib/messages/bulk-jobs";
+import { processPaperlessJob } from "./src/lib/paperless/jobs";
+import { processBulkJob } from "./src/lib/messages/bulk-jobs";
 import { withStorage } from "./src/lib/storage";
 import { applyAppCachePolicy } from "./src/lib/http/cache-policy";
 import vinextHandler from "vinext/server/fetch-handler";
@@ -14,7 +12,7 @@ import {
 	storeRawToR2,
 	type InboundQueueMessage,
 } from "./src/lib/email/inbound";
-import { processOutboundQueue, recoverOutboundJobs, type OutboundQueueMessage } from "./src/lib/email/send";
+import { processOutboundQueue, type OutboundQueueMessage } from "./src/lib/email/send";
 import { isInboundQueueMessage, isWebhookRetryMessage } from "./worker-utils";
 import { processWebhookRetry, type WebhookRetryMessage } from "./src/lib/email/webhooks";
 import { resolveIncomingMail, forwardMessage } from "./src/lib/email/incoming";
@@ -27,16 +25,12 @@ import {
 	getAccountForwardingDestination,
 	isForwardedMarkerValid,
 } from "./src/lib/email/account-forwarding";
-import { runScheduledDatabaseBackup } from "./src/lib/backups/runner";
 import { processAgentDraftJob } from "./src/lib/agent/jobs/utils";
-import { runAgentMaintenance } from "./src/lib/agent/maintenance";
-import { runTrashRetention } from "./src/lib/email/trash-retention";
-import { runDriveTrashRetention } from "./src/lib/drive/retention";
 import { forwardMatchingMailboxRules } from "./src/lib/email/rule-forwarding";
-import { processMboxJob, recoverMboxJobs } from "./src/lib/import/mbox-jobs";
-import { processMboxSortingJob, recoverMboxSortingJobs } from "./src/lib/import/mbox-sorting";
-import { processContentAudit, recoverContentAudits } from "./src/lib/mail-sorting/audit-jobs";
-import { processGmailSentSync, recoverGmailSentSync } from "./src/lib/import/gmail-sent-sync";
+import { processMboxJob } from "./src/lib/import/mbox-jobs";
+import { processMboxSortingJob } from "./src/lib/import/mbox-sorting";
+import { processContentAudit } from "./src/lib/mail-sorting/audit-jobs";
+import { processGmailSentSync } from "./src/lib/import/gmail-sent-sync";
 export { RealtimeHub } from "./src/lib/realtime/hub";
 
 export default {
@@ -167,22 +161,9 @@ export default {
 
 	async scheduled(controller: ScheduledController, rawEnv: CloudflareEnv, ctx: ExecutionContext) {
 		const env = withStorage(rawEnv);
-		if (controller.cron === "0 2 * * *") ctx.waitUntil(runScheduledDatabaseBackup(env, new Date(controller.scheduledTime)));
-		ctx.waitUntil(runAgentMaintenance(env));
-		ctx.waitUntil(recoverOutboundJobs(env));
-		ctx.waitUntil(recoverMboxJobs(env));
-		ctx.waitUntil(recoverGmailSentSync(env));
-		ctx.waitUntil(recoverDatabaseBackups(env));
-		ctx.waitUntil(recoverBulkJobs(env));
-		ctx.waitUntil(recoverMboxSortingJobs(env));
-		ctx.waitUntil(recoverContentAudits(env));
-		ctx.waitUntil(recoverPaperlessJobs(env));
-		ctx.waitUntil(runTrashRetention(env, new Date(controller.scheduledTime)));
-		// Drive trash is emptied once a day, with the 02:00 UTC cron; the 5-minute cron is for queue-like upkeep.
-		if (controller.cron === "0 2 * * *") ctx.waitUntil(runDriveTrashRetention(env, new Date(controller.scheduledTime)));
-		if (controller.cron === "0 2 * * *") ctx.waitUntil(pruneMailChanges(env, new Date(controller.scheduledTime)));
-		if (controller.cron === "0 2 * * *") ctx.waitUntil(refreshPlannerStatistics(env));
 		const scheduledAt = new Date(controller.scheduledTime);
-		if (controller.cron === "*/5 * * * *" && isRawSweepSlot(scheduledAt)) ctx.waitUntil(sweepOrphanedRawMail(env, scheduledAt).catch((error) => console.error("Raw mail sweep failed", { error: safeErrorCategory(error) })));
+		for (const task of workerTasks(controller.cron, scheduledAt)) {
+			ctx.waitUntil(runMaintenanceTask(task, env, scheduledAt));
+		}
 	},
 } satisfies ExportedHandler<CloudflareEnv>;

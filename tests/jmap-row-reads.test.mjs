@@ -30,7 +30,7 @@ async function fixture(t) {
 	const insert = DB.db.prepare(`INSERT INTO messages(id,user_id,mailbox_id,direction,from_addr,to_addr,status,read,created_at) VALUES(?,'owner',?,'inbound','a@one.test','owner@one.test',?,?,1)`);
 	DB.db.transaction(() => { for (let i = 0; i < 3000; i++) insert.run('m' + i, i % 100 === 0 ? 'other' : 'box', i % 3 ? 'archived' : 'received', i % 7 ? 1 : 0); })();
 	const scans = [], prepare = DB.prepare.bind(DB);
-	DB.prepare = (sql) => { if (/group by "messages"\."mailbox_id"/i.test(sql)) scans.push(sql); return prepare(sql); };
+	DB.prepare = (sql) => { if (/from mail_count_groups|group by "messages"\."mailbox_id"/i.test(sql)) scans.push(sql); return prepare(sql); };
 	const env = { DB };
 	const ctx = { env, db: app.getDb(env), auth: { userId: 'owner', email: 'owner@one.test', scopes: ['jmap'], mailboxIds: null, user: { id: 'owner', email: 'owner@one.test', role: 'admin' } }, accountId: 'owner', origin: 'https://mail.test', createdIds: {} };
 	return { DB, ctx, scans };
@@ -41,21 +41,21 @@ const counts = (result) => Object.fromEntries(result.list.map((mailbox) => [mail
 test('an idle poll is answered without scanning messages; any write makes it fresh', async (t) => {
 	const f = await fixture(t);
 	const first = await app.mailboxGet(f.ctx, {});
-	assert.equal(f.scans.length, 2, 'the message scan and the label scan');
+	assert.equal(f.scans.length, 1, 'one summary lookup for messages and labels');
 	const again = await app.mailboxGet(f.ctx, {});
-	assert.equal(f.scans.length, 2, 'nothing was written: no new scan');
+	assert.equal(f.scans.length, 1, 'nothing was written: no new scan');
 	assert.deepEqual(counts(again), counts(first));
 	assert.equal(again.state, first.state);
 
 	f.DB.db.exec("UPDATE messages SET read=1 WHERE id='m7'");
 	const afterRead = await app.mailboxGet(f.ctx, {});
-	assert.equal(f.scans.length, 4);
+	assert.equal(f.scans.length, 2);
 	assert.notDeepEqual(counts(afterRead), counts(first));
 
 	// A label is not a message write and leaves the JMAP revision alone, but the change log sees it.
 	f.DB.db.exec("INSERT INTO message_labels(message_id,folder_id) VALUES('m1','work')");
 	const labelled = await app.mailboxGet(f.ctx, {});
-	assert.equal(f.scans.length, 6);
+	assert.equal(f.scans.length, 3);
 	const work = labelled.list.find((mailbox) => mailbox.id.endsWith('~f~work'));
 	assert.equal(work.totalEmails, 1);
 	// The cached answer equals a fresh one.
@@ -73,7 +73,7 @@ test('a snooze that ends shows in the inbox count without any write', async (t) 
 	const before = inbox(await app.mailboxGet(f.ctx, {}));
 	t.mock.timers.enable({ apis: ['Date'], now: (until + 5) * 1000 });
 	const later = inbox(await app.mailboxGet(f.ctx, {}));
-	assert.equal(f.scans.length, 2, 'served from memory');
+	assert.equal(f.scans.length, 1, 'served from memory');
 	assert.equal(later, before + 1, 'the rows are folded with the current time');
 });
 

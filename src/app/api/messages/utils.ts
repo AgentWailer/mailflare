@@ -1,4 +1,6 @@
-import { and, countDistinct, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
+import { inIdSet } from "@/lib/db/id-set";
+import { beforeCursor } from "@/lib/pagination";
+import { and, countDistinct, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { messages } from "@/db/schema";
 import type { SQL } from "drizzle-orm";
 import type { ConversationPage, ConversationPageInput, ListMessage, MessageListColumns } from "./types";
@@ -10,7 +12,7 @@ export function getMessageListColumns(): MessageListColumns {
 }
 
 /** Select one newest matching message per thread before applying pagination. */
-export async function loadConversationPage({ db, where, offset, limit, metadataOnlyScan = false }: ConversationPageInput): Promise<ConversationPage> {
+export async function loadConversationPage({ db, where, offset, limit, cursor, metadataOnlyScan = false }: ConversationPageInput): Promise<ConversationPage> {
 	const threadKey = sql<string>`coalesce(${messages.threadId}, ${messages.id})`;
 	// The ordered conversation index lacks starred. SQLite otherwise reads every
 	// large message row to count stars. Keep this scan inside the existing metadata index.
@@ -31,10 +33,10 @@ export async function loadConversationPage({ db, where, offset, limit, metadataO
 		db
 			.select({ id: ranked.id })
 			.from(ranked)
-			.where(eq(ranked.position, 1))
+			.where(and(eq(ranked.position, 1), beforeCursor(cursor, ranked.createdAt, ranked.id)))
 			.orderBy(desc(ranked.createdAt), desc(ranked.id))
 			.limit(limit)
-			.offset(offset),
+			.offset(cursor ? 0 : offset),
 	]);
 
 	return { ids: heads.map((head) => head.id), total: totals[0]?.total ?? 0 };
@@ -51,5 +53,5 @@ export async function loadConversationRows({ db, where, ids }: Pick<Conversation
 		[key, sql`${column}`.mapWith(column)])) as { [K in keyof MessageListColumns]: SQL<ListMessage[K]> };
 	return db.select(columns)
 		.from(sql`${messages} indexed by sqlite_autoindex_messages_1`)
-		.where(and(where, inArray(messages.id, ids)));
+		.where(and(where, inIdSet(messages.id, ids)));
 }

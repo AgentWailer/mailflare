@@ -221,8 +221,18 @@ actor FakeServer: MailAPI {
 		return readable.sorted().map { MailboxInfo(id: $0, userId: "owner", localPart: $0, hostname: "example.test") }
 	}
 
+	private(set) var maxConcurrentFolders = 0
+	private var concurrentFolders = 0
+	private var folderHook: (@Sendable (String) async throws -> Void)?
+
+	func onFolders(_ hook: @escaping @Sendable (String) async throws -> Void) { folderHook = hook }
+
 	func folders(mailboxId: String) async throws -> [FolderInfo] {
-		[FolderInfo(id: "folder-\(mailboxId)", mailboxId: mailboxId, name: "Work")]
+		concurrentFolders += 1
+		defer { concurrentFolders -= 1 }
+		maxConcurrentFolders = max(maxConcurrentFolders, concurrentFolders)
+		try await folderHook?(mailboxId)
+		return [FolderInfo(id: "folder-\(mailboxId)", mailboxId: mailboxId, name: "Work")]
 	}
 
 	private(set) var countsRequests = 0

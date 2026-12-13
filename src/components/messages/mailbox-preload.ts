@@ -1,5 +1,5 @@
 import { AUTH_SESSION_CHANGED_EVENT, getClientSessionToken } from "@/lib/auth/client";
-import { fetchMessageList, getCachedMessageList, getMessageClientGeneration, hasPendingMessageRequests } from "@/hooks/utils";
+import { canPreloadMessageList, fetchMessageList, getCachedMessageList, getMessageClientGeneration, hasPendingMessageRequests } from "@/hooks/utils";
 import { getMailboxPageParams } from "@/components/components-nav-utils";
 import { fetchMailboxFolders } from "./use-mailbox-folders";
 import { hasPendingMessageDetails } from "@/lib/messages/detail-cache";
@@ -43,6 +43,7 @@ export function startMailboxPreload({ mailboxId, href, grouped, prefetchRoute, p
 			finally { running = false; schedule(); }
 			return;
 		}
+		if (!canPreloadMessageList()) { stop(); return; }
 		while (index < targets.length) {
 			const target = targets[index++];
 			const params = getMailboxPageParams(target, mailboxId, grouped);

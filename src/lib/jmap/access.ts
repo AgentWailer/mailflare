@@ -1,4 +1,5 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { inIdSet } from "@/lib/db/id-set";
+import { and, eq } from "drizzle-orm";
 import { folders, mailboxes } from "@/db/schema";
 import { listAccessibleMailboxes } from "@/lib/mailboxes/access";
 import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
@@ -30,7 +31,7 @@ export async function listFoldersByMailbox(ctx: JmapContext, mailboxIds: string[
 	const rows = await ctx.db
 		.select({ id: folders.id, mailboxId: folders.mailboxId, name: folders.name })
 		.from(folders)
-		.where(inArray(folders.mailboxId, mailboxIds));
+		.where(inIdSet(folders.mailboxId, mailboxIds));
 	for (const row of rows) {
 		const list = result.get(row.mailboxId) ?? [];
 		list.push({ id: row.id, name: row.name });

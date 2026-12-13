@@ -1,3 +1,4 @@
+import type { MessageCursor } from "@/lib/pagination";
 import type { getTableColumns, SQL } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import type { messages } from "@/db/schema";
@@ -12,6 +13,7 @@ export type ConversationPageInput = {
 	offset: number;
 	limit: number;
 	metadataOnlyScan?: boolean;
+	cursor?: MessageCursor;
 };
 
 export type ConversationPage = {

@@ -1,3 +1,4 @@
+import { inIdSet } from "@/lib/db/id-set";
 import { labelCondition } from "@/lib/mail-sorting/labels";
 import { INBOX_CATEGORIES } from "@/lib/mail-sorting/categories";
 import { NextResponse } from "next/server";
@@ -43,7 +44,7 @@ export async function GET(request: Request) {
 	} else {
 		const accessibleIds = await listAccessibleMailboxIds(db, user);
 		conditions.push(accessibleIds.length > 0
-			? inArray(messages.mailboxId, accessibleIds)
+			? inIdSet(messages.mailboxId, accessibleIds)
 			: eq(messages.userId, user.id));
 	}
 

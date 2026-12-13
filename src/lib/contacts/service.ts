@@ -1,4 +1,5 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { inIdSet } from "@/lib/db/id-set";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { contacts, routingRules } from "@/db/schema";
 import { getFirstEmailAddressEntry, normalizeEmailAddress } from "@/lib/email/address";
@@ -58,32 +59,27 @@ export async function upsertContactFromAddress(env: CloudflareEnv, input: Contac
 /** Only user-chosen names override message headers. Automatically collected
  * contacts can share an address across many people (for example LinkedIn), so
  * their latest name must never rename previously received messages. */
-export async function getContactDisplayNameMap(env: CloudflareEnv, userId: string, addresses: string[]) {
-	const emails = Array.from(new Set(addresses.map(normalizeEmailAddress).filter(Boolean)));
-	if (emails.length === 0) return new Map<string, string>();
-
-	const db = getDb(env);
+export async function getContactMaps(env: CloudflareEnv, userId: string, addresses: string[]) {
+	const emails = [...new Set(addresses.map(normalizeEmailAddress).filter(Boolean))];
 	const names = new Map<string, string>();
-	for (let offset = 0; offset < emails.length; offset += 80) {
-		const rows = await db.select({ email: contacts.email, displayName: contacts.displayName }).from(contacts)
-			.where(and(eq(contacts.userId, userId), eq(contacts.source, "manual"), inArray(contacts.email, emails.slice(offset, offset + 80))));
-		for (const contact of rows) if (contact.displayName) names.set(contact.email, contact.displayName);
+	const avatars = new Map<string, boolean>();
+	const db = getDb(env);
+	// A full list page has at most 200 parties. Keep longer conversations bounded.
+	for (let offset = 0; offset < emails.length; offset += 200) {
+		const rows = await db.select({
+			email: contacts.email, displayName: contacts.displayName,
+			source: contacts.source, avatarKey: contacts.avatarKey,
+		}).from(contacts).where(and(eq(contacts.userId, userId), inIdSet(contacts.email, emails.slice(offset, offset + 200))));
+		for (const contact of rows) {
+			if (contact.source === "manual" && contact.displayName) names.set(contact.email, contact.displayName);
+			avatars.set(contact.email, !!contact.avatarKey);
+		}
 	}
-	return names;
+	return { names, avatars };
 }
 
-export async function getContactAvatarMap(env: CloudflareEnv, userId: string, addresses: string[]) {
-	const emails = Array.from(new Set(addresses.map(normalizeEmailAddress).filter(Boolean)));
-	if (emails.length === 0) return new Map<string, boolean>();
-
-	const db = getDb(env);
-	const avatars = new Map<string, boolean>();
-	for (let offset = 0; offset < emails.length; offset += 80) {
-		const rows = await db.select({ email: contacts.email, avatarKey: contacts.avatarKey }).from(contacts)
-			.where(and(eq(contacts.userId, userId), inArray(contacts.email, emails.slice(offset, offset + 80))));
-		for (const contact of rows) avatars.set(contact.email, !!contact.avatarKey);
-	}
-	return avatars;
+export async function getContactDisplayNameMap(env: CloudflareEnv, userId: string, addresses: string[]) {
+	return (await getContactMaps(env, userId, addresses)).names;
 }
 
 export async function getMessageContactNames(
@@ -96,19 +92,12 @@ export async function getMessageContactNames(
 	const firstTo = getFirstEmailAddressEntry(toAddr);
 	const fromEmail = normalizeEmailAddress(fromAddr);
 	const toEmail = normalizeEmailAddress(firstTo);
-	const emails = Array.from(new Set([fromEmail, toEmail].filter(Boolean)));
-	const rows = emails.length ? await getDb(env).select({
-		email: contacts.email, displayName: contacts.displayName,
-		source: contacts.source, avatarKey: contacts.avatarKey,
-	}).from(contacts).where(and(eq(contacts.userId, userId), inArray(contacts.email, emails))) : [];
-	const from = rows.find(contact => contact.email === fromEmail);
-	const to = rows.find(contact => contact.email === toEmail);
-
+	const { names, avatars } = await getContactMaps(env, userId, [fromAddr, firstTo]);
 	return {
-		fromContactName: from?.source === "manual" ? from.displayName || null : null,
-		toContactName: to?.source === "manual" ? to.displayName || null : null,
-		fromContactHasAvatar: !!from?.avatarKey,
-		toContactHasAvatar: !!to?.avatarKey,
+		fromContactName: names.get(fromEmail) ?? null,
+		toContactName: names.get(toEmail) ?? null,
+		fromContactHasAvatar: avatars.get(fromEmail) ?? false,
+		toContactHasAvatar: avatars.get(toEmail) ?? false,
 	};
 }
 

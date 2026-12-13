@@ -1,3 +1,4 @@
+import { parsePagination } from "@/lib/pagination";
 import { desc, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { NextResponse } from "next/server";
@@ -17,7 +18,9 @@ export async function GET(request: Request) {
 	}
 
 	const url = new URL(request.url);
-	const limit = Math.min(Number(url.searchParams.get("limit") ?? 100), 200);
+	const pagination = parsePagination(url.searchParams, 100, 200);
+	if (!pagination) return NextResponse.json({ error: "Invalid limit or offset" }, { status: 400 });
+	const { limit, offset } = pagination;
 	const db = getDb(env);
 	const targetUsers = alias(users, "target_users");
 	const rows = await db
@@ -37,8 +40,9 @@ export async function GET(request: Request) {
 		.leftJoin(mailboxes, eq(mailboxes.id, auditLogs.mailboxId))
 		.leftJoin(domains, eq(domains.id, mailboxes.domainId))
 		.where(inArray(auditLogs.action, ["auth.login", "auth.logout", "account.deleted"]))
-		.orderBy(desc(auditLogs.createdAt))
-		.limit(limit);
+		.orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+		.limit(limit)
+		.offset(offset);
 
 	return NextResponse.json({ auditLogs: rows });
 }

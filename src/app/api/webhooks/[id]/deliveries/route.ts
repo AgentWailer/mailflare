@@ -1,4 +1,5 @@
-import { desc, eq } from "drizzle-orm";
+import { parsePagination } from "@/lib/pagination";
+import { and, desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { webhookDeliveries } from "@/db/schema";
 import { loadOwnedWebhook } from "../utils";
@@ -12,20 +13,21 @@ export async function GET(request: Request, { params }: WebhookRouteParams) {
 	if (loaded.error) return loaded.error;
 
 	const url = new URL(request.url);
-	const limit = Math.min(Number(url.searchParams.get("limit") ?? 25), 100);
+	const pagination = parsePagination(url.searchParams, 25, 100);
+	if (!pagination) return NextResponse.json({ error: "Invalid limit or offset" }, { status: 400 });
+	const { limit, offset } = pagination;
 	const status = url.searchParams.get("status");
 
 	const rows = await loaded.db
 		.select()
 		.from(webhookDeliveries)
-		.where(eq(webhookDeliveries.webhookId, id))
-		.orderBy(desc(webhookDeliveries.createdAt))
-		.limit(Number.isFinite(limit) && limit > 0 ? limit : 25);
-
-	const filtered = status ? rows.filter((row) => row.status === status) : rows;
+		.where(and(eq(webhookDeliveries.webhookId, id), status ? eq(webhookDeliveries.status, status) : undefined))
+		.orderBy(desc(webhookDeliveries.createdAt), desc(webhookDeliveries.id))
+		.limit(limit)
+		.offset(offset);
 
 	return NextResponse.json({
-		deliveries: filtered.map((row) => ({
+		deliveries: rows.map((row) => ({
 			id: row.id,
 			eventType: row.eventType,
 			status: row.status,

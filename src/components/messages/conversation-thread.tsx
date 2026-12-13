@@ -4,11 +4,10 @@ import { useEffect, useState } from "react";
 import { formatUserDate } from "@/lib/time/utils";
 import { ChevronsUpDown, Paperclip } from "lucide-react";
 import { ContactAvatar } from "@/components/contacts/contact-avatar";
-import { QuotedEmailToggle } from "@/components/messages/quoted-email-toggle";
 import { runSingleMessageAction } from "@/components/message-actions/utils";
-import { EmailHtmlRenderer } from "./email-html-renderer";
+import { DeferredReaderHtml } from "./deferred-reader-html";
 import { SenderWarningBanner } from "@/components/messages/sender-warning-banner";
-import { getMessageBodyDisplay, resolveInlineAttachmentUrls } from "@/app/(dashboard)/inbox/[messageId]/utils";
+import { getMessageBodyDisplay } from "@/app/(dashboard)/inbox/[messageId]/utils";
 
 import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
@@ -158,9 +157,9 @@ export function ConversationMessageCard({
 	if (expanded && !needsBody) {
 		const display = getMessageBodyDisplay(message.textBody, message.htmlBody, message.snippet);
 		body = {
-			html: resolveInlineAttachmentUrls(display.htmlBody, message.id, message.attachments),
+			html: display.htmlBody,
 			text: display.latestContent,
-			quotedHtml: resolveInlineAttachmentUrls(display.quotedHtml, message.id, message.attachments),
+			quotedHtml: display.quotedHtml,
 		};
 	}
 
@@ -222,11 +221,11 @@ export function ConversationMessageCard({
 					<div className="pb-4 pt-2">
 						{!outbound && <SenderWarningBanner fromAddr={message.fromAddr} replyTo={message.replyTo} html={message.htmlBody} />}
 						{body.html ? (
-							<EmailHtmlRenderer html={body.html} />
+							<DeferredReaderHtml messageId={message.id} attachments={message.attachments} html={body.html} />
 						) : (
 							<pre className="max-w-[72ch] whitespace-pre-wrap break-words font-sans text-sm text-neutral-900">{body.text}</pre>
 						)}
-						{body.quotedHtml && <QuotedEmailToggle html={body.quotedHtml} />}
+						{body.quotedHtml && <DeferredReaderHtml quoted messageId={message.id} attachments={message.attachments} html={body.quotedHtml} />}
 						{attachments.length > 0 && (
 							<ul className="mt-4 flex flex-wrap gap-2">
 								{attachments.map((attachment) => (

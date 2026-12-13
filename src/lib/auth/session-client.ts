@@ -34,7 +34,7 @@ export function fetchSessionSnapshot(force = false): Promise<SessionSnapshot> {
 	const requestGeneration = generation;
 	const promise = (async () => {
 		// The first validation of a page load may be the one the page started before the scripts ran.
-		const response = await authFetch("/api/auth/me", { cache: "no-store", redirectOnUnauthorized: false, signal: AbortSignal.timeout(5_000), early: !startedOnce });
+		const response = await authFetch("/api/auth/me", { cache: "no-store", redirectOnUnauthorized: false, signal: AbortSignal.timeout(5_000), early: !startedOnce, priority: "high" });
 		startedOnce = true;
 		const value = { status: response.status, data: response.ok ? await response.json() as SessionSnapshot["data"] : null };
 		if (requestGeneration === generation && token === getClientSessionToken()) {

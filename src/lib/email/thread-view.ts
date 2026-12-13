@@ -1,7 +1,7 @@
 import { and, asc, eq, getTableColumns, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messageAttachments, messages } from "@/db/schema";
-import { getContactAvatarMap, getContactDisplayNameMap } from "@/lib/contacts/service";
+import { getContactMaps } from "@/lib/contacts/service";
 import { getFirstEmailAddressEntry, normalizeEmailAddress } from "@/lib/email/address";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { draftsVisibleTo, isOthersDraft } from "@/lib/email/draft-access";
@@ -85,15 +85,10 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 		attachmentsByMessage.set(attachment.messageId, list);
 	}
 
-	const contactMap = await getContactDisplayNameMap(
+	const { names: contactMap, avatars: contactAvatarMap } = await getContactMaps(
 		env,
 		message.userId,
 		rows.flatMap((row) => [row.fromAddr, getFirstEmailAddressEntry(row.toAddr)]),
-	);
-	const contactAvatarMap = await getContactAvatarMap(
-		env,
-		message.userId,
-		rows.map((row) => row.fromAddr),
 	);
 
 	return {

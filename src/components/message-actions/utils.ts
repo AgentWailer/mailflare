@@ -1,11 +1,8 @@
 import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
-import { authFetch } from "@/lib/auth/client";
+import { authFetch, getClientSessionToken } from "@/lib/auth/client";
 import { markMessagesReadInCaches } from "@/hooks/utils";
 import { getEmailAddress, normalizeEmailAddress, splitEmailAddressList } from "@/lib/email/address";
 import { getLatestEmailContent } from "@/lib/email/reply-content-utils";
-import { formatUserDate } from "@/lib/time/utils";
-import { sanitizeEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer";
-import { escapeHtml, htmlToPlainText, textToHtml, wrapQuotedHtml } from "@/components/compose/rich-text-utils";
 import { announceMessageAction } from "@/lib/status-announcer";
 import { invalidateMessageDetails } from "@/lib/messages/detail-cache";
 import type {
@@ -143,26 +140,6 @@ export function buildReplyQuote(
   return `\n\n${getEmailAddress(senderAddress)} wrote:\n${quoted}\n`;
 }
 
-const QUOTE_STYLE = "margin:0 0 0 0;border-left:1px solid #ccc;padding-left:1ex;opacity:0.6";
-
-/**
- * The folded quote under a reply: the "On <date>, <sender> wrote:" line every
- * client recognises, then the original as HTML (sanitised) or as text.
- */
-export function buildReplyQuoteHtml(
-  senderAddress: string,
-  sentAt: string | null | undefined,
-  bodyText: string | null | undefined,
-  bodyHtml: string | null | undefined,
-) {
-  const original = bodyHtml ? sanitizeEmailHtml(bodyHtml, { forOutgoing: true }) : textToHtml(bodyText);
-  if (!original) return null;
-  const when = sentAt ? formatUserDate(sentAt, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "an earlier date";
-  return wrapQuotedHtml(
-    `<div style="margin-top:1.4em">On ${escapeHtml(when)}, ${escapeHtml(senderAddress)} wrote:</div><blockquote style="${QUOTE_STYLE}">${original}</blockquote>`,
-  );
-}
-
 /**
  * Who a reply goes to. A plain reply answers the sender, or the Reply-To
  * addresses when the message names any (RFC 5322 §3.6.2); reply-all also keeps
@@ -226,22 +203,11 @@ export function buildForwardSubject(subject: string | null | undefined) {
   return /^fwd?:/i.test(trimmed) ? trimmed : `Fwd: ${trimmed}`;
 }
 
-/** The header block mail clients put above a forwarded message, as folded HTML. */
-export function buildForwardHtml(
-  message: ForwardDraftInput["message"],
-  bodyText: string | null | undefined,
-  bodyHtml: string | null | undefined,
-) {
-  const lines = [
-    `From: ${message.fromAddr}`,
-    `Date: ${formatUserDate(message.createdAt, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}`,
-    `Subject: ${message.subject ?? "(no subject)"}`,
-    `To: ${message.toAddr}`,
-  ];
-  if (message.ccAddr) lines.push(`Cc: ${message.ccAddr}`);
-  const header = `<div>---------- Forwarded message ---------<br>${lines.map(escapeHtml).join("<br>")}</div><br>`;
-  const original = bodyHtml ? sanitizeEmailHtml(bodyHtml, { forOutgoing: true }) : textToHtml(bodyText);
-  return wrapQuotedHtml(`${header}${original ?? ""}`);
+async function loadDraftHtml() {
+  const session = getClientSessionToken();
+  const draftHtml = await import("./draft-html");
+  if (getClientSessionToken() !== session) throw new Error("Account changed while preparing draft");
+  return draftHtml;
 }
 
 /**
@@ -249,6 +215,7 @@ export function buildForwardHtml(
  * and references its Message-ID so recipients who already have it see the link.
  */
 export async function createForwardDraft({ mailboxId, ownAddress, message, bodyText, bodyHtml }: ForwardDraftInput) {
+  const { buildForwardHtml, htmlToPlainText } = await loadDraftHtml();
   const html = buildForwardHtml(message, bodyText, bodyHtml);
   const response = await authFetch("/api/drafts", {
     method: "POST",
@@ -282,6 +249,7 @@ export async function createReplyDraft({
   threading,
 }: ReplyDraftInput) {
   if (recipients.to.length === 0) throw new Error("Sender address is required");
+  const { buildReplyQuoteHtml, htmlToPlainText } = await loadDraftHtml();
   const html = buildReplyQuoteHtml(senderAddress, sentAt, bodyText, bodyHtml) ?? "";
 
   const response = await authFetch("/api/drafts", {

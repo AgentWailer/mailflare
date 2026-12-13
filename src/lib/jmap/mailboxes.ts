@@ -1,3 +1,6 @@
+import { groupedCounts, missingSummary } from "@/lib/messages/mail-summaries";
+import { queryPage } from "./query-page";
+import { inIdSet } from "@/lib/db/id-set";
 import { isPrimaryInboxMail } from "@/lib/mail-sorting/categories";
 import { labelCondition } from "@/lib/mail-sorting/labels";
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -50,8 +53,7 @@ async function loadCounts(
 ): Promise<Map<string, Counts>> {
 	const result = new Map<string, Counts>();
 	if (mailboxIds.length === 0) return result;
-	// Both scans read every message of the mailboxes, and clients ask on every poll. The rows are kept while
-	// nothing is written (state-cache.ts); folding them stays per request because snoozes end with time.
+	// Cache raw groups across idle polls. Fold per request because snoozes end with time.
 	const { rows, labelCounts } = await cachedForState(ctx, `mailbox-counts\n${[...mailboxIds].sort().join(",")}`, () => scanCounts(ctx, mailboxIds));
 
 	const add = (key: string, row: { total: number; unread: number }) => {
@@ -101,8 +103,28 @@ async function loadCounts(
 	return result;
 }
 
-/** The two grouped scans behind the counts, as raw rows. */
+const labelledStatuses = new Set(["received", "archived", "sent", "draft", "queued", "failed"]);
+
 async function scanCounts(ctx: JmapContext, mailboxIds: string[]) {
+	try {
+		const groups = await groupedCounts(ctx.db, mailboxIds, ctx.auth.userId);
+		const labelCounts: (Counts & { mailboxId: string; folderId: string })[] = [];
+		const rows = groups.map(({ read, labels, ...group }) => {
+			const unread = group.direction === "inbound" && !read ? group.total : 0;
+			// Folder keys include the owning mailbox. Only keys returned by
+			// listFoldersByMailbox for that mailbox are exposed in Mailbox/get.
+			if (labelledStatuses.has(group.status)) {
+				for (const folderId of JSON.parse(labels) as string[]) {
+					labelCounts.push({ mailboxId: group.mailboxId, folderId, total: group.total, unread });
+				}
+			}
+			return { ...group, unread };
+		});
+		return { rows, labelCounts };
+	} catch (error) {
+		if (!missingSummary(error)) throw error;
+	}
+	// Before 0090, read the source records directly.
 	const [rows, labelCounts] = await Promise.all([ctx.db
 		.select({
 			mailboxId: messages.mailboxId,
@@ -116,7 +138,7 @@ async function scanCounts(ctx: JmapContext, mailboxIds: string[]) {
 		})
 		.from(messages)
 		// Other users' drafts stay out of the counts too (draft-access.ts); the cache key carries the user.
-		.where(and(inArray(messages.mailboxId, mailboxIds), draftsVisibleTo(ctx.auth.userId)))
+		.where(and(inIdSet(messages.mailboxId, mailboxIds), draftsVisibleTo(ctx.auth.userId)))
 		.groupBy(
 			messages.mailboxId,
 			messages.direction,
@@ -137,7 +159,7 @@ async function scanCounts(ctx: JmapContext, mailboxIds: string[]) {
 		.innerJoin(folders, eq(folders.id, messageLabels.folderId))
 		.where(
 			and(
-				inArray(messages.mailboxId, mailboxIds),
+				inIdSet(messages.mailboxId, mailboxIds),
 				draftsVisibleTo(ctx.auth.userId),
 				eq(folders.mailboxId, messages.mailboxId),
 				inArray(messages.status, [
@@ -318,16 +340,20 @@ export const mailboxQuery: JmapMethodHandler = async (ctx, args) => {
 	if (filter.hasAnyRole !== undefined)
 		rows = rows.filter((item) => (item.role !== null) === filter.hasAnyRole);
 	rows = [...rows].sort((a, b) => Number(a.sortOrder) - Number(b.sortOrder));
-	const position = Math.max(Number(args.position ?? 0), 0);
-	const limit =
-		args.limit == null ? rows.length : Math.max(Number(args.limit), 0);
+	const { anchor, anchorOffset, position: requested, limit } = queryPage(args, rows.length);
+	let position = requested < 0 ? Math.max(0, rows.length + requested) : requested;
+	if (anchor != null) {
+		const index = rows.findIndex(row => row.id === anchor);
+		if (index < 0) return { type: "anchorNotFound" };
+		position = Math.max(0, index + anchorOffset);
+	}
 	return {
 		accountId: ctx.accountId,
 		queryState: await getMailboxState(ctx),
 		canCalculateChanges: false,
 		position,
 		ids: rows.slice(position, position + limit).map((item) => item.id),
-		total: rows.length,
+		...(args.calculateTotal === true ? { total: rows.length } : {}),
 	};
 };
 

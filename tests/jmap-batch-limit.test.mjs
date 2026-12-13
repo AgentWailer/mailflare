@@ -26,7 +26,8 @@ await build({
 			export { SqliteDatabase } from "./server/runtime/sqlite-database.ts";
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { getDb } from "./src/db/index.ts";
-			export { emailGet, loadMessages, threadGet } from "./src/lib/jmap/emails.ts";
+			export { mailboxQuery } from "./src/lib/jmap/mailboxes.ts";
+			export { emailQuery, emailGet, loadMessages, threadGet } from "./src/lib/jmap/emails.ts";
 			export { loadAttachmentsByMessage } from "./src/lib/jmap/email-objects.ts";
 			export { processRequest } from "./src/lib/jmap/processor.ts";
 		`,
@@ -44,7 +45,7 @@ await build({
 	logLevel: "silent",
 });
 
-const { SqliteDatabase, applyMigrations, getDb, emailGet, loadMessages, threadGet, loadAttachmentsByMessage, processRequest } = await import(
+const { SqliteDatabase, applyMigrations, getDb, mailboxQuery, emailQuery, emailGet, loadMessages, threadGet, loadAttachmentsByMessage, processRequest } = await import(
 	pathToFileURL(join(outDir, "entry.mjs")).href
 );
 
@@ -155,4 +156,87 @@ test("many mailbox grants do not exhaust D1 parameters or expose other owners", 
  database.db.exec("INSERT INTO users(id,email,password_hash,name,created_at) VALUES('other','other@example.test','x','Other',1); INSERT INTO domains(id,user_id,hostname,zone_id,created_at) VALUES('other-domain','other','other.test','z',1); INSERT INTO mailboxes(id,user_id,domain_id,local_part,created_at) VALUES('other-box','other','other-domain','other',1); INSERT INTO messages(id,user_id,mailbox_id,direction,from_addr,to_addr,status,created_at) VALUES('secret','other','other-box','inbound','private@example.test','other@example.test','received',1)");
  const result=await emailGet(ctx,{ids:[...ids(120),'secret'],properties:['subject']});
  assert.equal(result.list.length,120);assert.deepEqual(result.notFound,['secret']);
+ const page = await emailQuery(ctx, { calculateTotal: true, limit: 100 });
+ assert.equal(page.total, 120);
+ assert.equal(page.ids.length, 100);
+ assert.ok(!page.ids.includes('secret'));
+});
+
+test("Email/query pages the complete result and resolves deep anchors before and after collapsing", async t => {
+	const { database, ctx } = await fixture(t);
+	const all = Array.from({ length: 10_005 }, (_, i) => `m${String(i).padStart(5, "0")}`);
+	seedMessages(database, all);
+	database.db.exec("UPDATE messages SET thread_id = 'pair' WHERE id IN ('m00002', 'm00003')");
+	const deep = await emailQuery(ctx, { calculateTotal: true, position: 10001, limit: 2 });
+	assert.equal(deep.total, all.length);
+	assert.deepEqual(deep.ids, ["m00003", "m00002"]);
+	const tail = await emailQuery(ctx, { position: -2 });
+	assert.equal(tail.position, 10003);
+	assert.deepEqual(tail.ids, ["m00001", "m00000"]);
+	assert.equal("total" in tail, false);
+	const anchor = await emailQuery(ctx, { anchor: "m00002", anchorOffset: -1, limit: 2 });
+	assert.equal(anchor.position, 10001);
+	assert.deepEqual(anchor.ids, deep.ids);
+	const collapsed = await emailQuery(ctx, { collapseThreads: true, calculateTotal: true, anchor: "m00003", anchorOffset: 1 });
+	assert.equal(collapsed.total, all.length - 1);
+	assert.equal(collapsed.position, 10002);
+	assert.deepEqual(collapsed.ids, tail.ids);
+	assert.deepEqual(await emailQuery(ctx, { anchor: "m00002", collapseThreads: true }), { type: "anchorNotFound" });
+});
+
+test("Email/query orders thread heads by the requested sort and bounds numeric arguments", async t => {
+	const { database, ctx } = await fixture(t);
+	seedMessages(database, ["a", "b", "c"]);
+	database.db.exec("UPDATE messages SET thread_id = 'pair' WHERE id IN ('a', 'b'); UPDATE messages SET subject = id");
+	const sorted = await emailQuery(ctx, { sort: [{ property: "subject" }], collapseThreads: true, anchor: "a", anchorOffset: -1 });
+	assert.equal(sorted.position, 0);
+	assert.deepEqual(sorted.ids, ["a", "c"]);
+	const collapsed = await emailQuery(ctx, { collapseThreads: true, calculateTotal: true, limit: 1 });
+	assert.equal(collapsed.total, 2);
+	assert.deepEqual(collapsed.ids, ["c"]);
+	assert.deepEqual((await emailQuery(ctx, { limit: 0 })).ids, []);
+	for (const args of [{ limit: -1 }, { limit: "25" }, { position: 2.5 }, { anchor: "a", anchorOffset: Infinity }])
+		await assert.rejects(emailQuery(ctx, args), { type: "invalidArguments" });
+});
+
+test("query arguments follow anchor precedence and report only requested totals and enforced limits", async t => {
+	const { database, ctx } = await fixture(t);
+	seedMessages(database, ["a", "b", "c"]);
+	for (const limit of [undefined, null, 300]) {
+		const result = await emailQuery(ctx, { limit, anchor: "b", position: 99 });
+		assert.equal(result.limit, 250);
+		assert.deepEqual(result.ids, ["b", "a"]);
+		assert.equal("total" in result, false);
+	}
+	const page = await emailQuery(ctx, { limit: 1, position: 1, anchorOffset: "ignored" });
+	assert.deepEqual(page.ids, ["b"]);
+	assert.equal("limit" in page, false);
+	for (const args of [{anchor: "b", anchorOffset: 5}, {position: -1, limit: 0}]) {
+		const result = await emailQuery(ctx, {...args, calculateTotal: true});
+		assert.deepEqual(result.ids, []);
+		assert.equal(result.total, 3);
+	}
+	const boxes = await mailboxQuery(ctx, {});
+	assert.equal("total" in boxes, false);
+	const last = await mailboxQuery(ctx, {position: -1, calculateTotal: true});
+	assert.deepEqual(last.ids, boxes.ids.slice(-1));
+	assert.equal(last.total, boxes.ids.length);
+});
+
+test("relative position, total and IDs are selected from one message snapshot", async t => {
+	const { database, ctx } = await fixture(t);
+	seedMessages(database, ["a", "b", "c"]);
+	const prepare = database.prepare.bind(database);
+	let reads = 0;
+	database.prepare = query => {
+		if (/from "messages"/i.test(query)) reads++;
+		return prepare(query);
+	};
+	for (const args of [{anchor: "b"}, {position: -2}, {anchor: "b", collapseThreads: true}]) {
+		reads = 0;
+		const page = await emailQuery(ctx, {...args, calculateTotal: true});
+		assert.deepEqual(page.ids, ["b", "a"]);
+		assert.equal(page.total, 3);
+		assert.equal(reads, 1);
+	}
 });

@@ -21,6 +21,7 @@ public actor SyncEngine {
 
 	private static let bodyBatch = 20
 	private static let bodyConcurrency = 4
+	private static let folderConcurrency = 3
 	/// More pages than any mailbox needs; a server that never stops saying "more" ends here.
 	private static let pageCap = 5_000
 	/// Counts that old are asked for again even when nothing changed that this device saw.
@@ -283,9 +284,27 @@ public actor SyncEngine {
 	}
 
 	private func refreshMailboxes() async throws {
+		let api = self.api
 		let mailboxes = try await api.mailboxes()
-		var folders: [FolderInfo] = []
-		for mailbox in mailboxes { folders += try await api.folders(mailboxId: mailbox.id) }
+		// Keep the server's mailbox order even if the responses arrive out of order.
+		// Only replace the cached tree after every request has succeeded.
+		let folders = try await withThrowingTaskGroup(of: (Int, [FolderInfo]).self) { group in
+			var results = Array(repeating: [FolderInfo](), count: mailboxes.count)
+			var next = mailboxes.enumerated().makeIterator()
+			func add() {
+				guard let (index, mailbox) = next.next() else { return }
+				group.addTask {
+					try Task.checkCancellation()
+					return (index, try await api.folders(mailboxId: mailbox.id))
+				}
+			}
+			for _ in 0..<Self.folderConcurrency { add() }
+			while let (index, folders) = try await group.next() {
+				results[index] = folders
+				add()
+			}
+			return results.flatMap { $0 }
+		}
 		let counts: MailCounts
 		if countsOutdated || countsFetchedAt.map({ now().timeIntervalSince($0) >= Self.countsMaxAge }) ?? true {
 			counts = try await api.counts(mailboxId: nil)

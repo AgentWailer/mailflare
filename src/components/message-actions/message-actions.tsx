@@ -56,7 +56,7 @@ export function MessageActions({
 	message,
 	messageMeta,
 	bodyHtml,
-	printHtml,
+	attachments,
 }: MessageActionsProps) {
 	const { t } = useLanguage();
 	const router = useRouter();
@@ -117,7 +117,7 @@ export function MessageActions({
 	const onTrashClick = () => (canDeleteForever ? void deleteForever() : void runAction("trash"));
 	const trashLabel = canDeleteForever ? t("common.deleteForever") : t("actions.moveToTrash");
 	// Loaded when asked for: printing brings the mail sanitiser with it.
-	const onPrint = () => void import("@/components/messages/print-message").then(({ printMessage }) => printMessage({
+	const onPrint = () => void import("@/components/messages/print-message").then(({ printMessage, resolveInlineAttachmentUrls }) => printMessage({
 		subject: subject || t("list.noSubject"),
 		headers: [
 			{ label: t("compose.from"), value: message?.fromAddr ?? senderAddress },
@@ -126,7 +126,7 @@ export function MessageActions({
 			{ label: t("message.printDate"), value: messageMeta?.createdAt ? formatUserDate(messageMeta.createdAt, { dateStyle: "full", timeStyle: "short" }) : "" },
 		],
 		tooWide: t("message.printTooWide"),
-		html: printHtml ?? bodyHtml,
+		html: resolveInlineAttachmentUrls(bodyHtml ?? null, messageId, attachments ?? []),
 		text: bodyText,
 	})).catch(() => setError(t("actions.error.update")));
 

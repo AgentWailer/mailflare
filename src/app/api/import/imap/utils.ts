@@ -1,3 +1,4 @@
+import { parsePagination } from "@/lib/pagination";
 import type { ImapImportInput } from "@/lib/import/imap-types";
 import { parseImportDestination } from "@/lib/import/destination";
 import type { ImportDestination } from "@/lib/import/destination-types";
@@ -12,8 +13,9 @@ export function parseImapImportRequest(input: ImapImportRequest): ImapImportInpu
 	const username = input.username?.trim() ?? "";
 	const password = input.password ?? "";
 	const folder = input.folder?.trim() || "INBOX";
-	const limit = Math.min(Math.max(Number(input.limit ?? 100), 1), 100);
-	const offset = Math.max(Math.floor(Number(input.offset ?? 0)) || 0, 0);
+	const pagination = parsePagination(input, 100);
+	if (!pagination) throw new Error("Invalid limit or offset");
+	const { limit, offset } = pagination;
 	const destination = parseImportDestination(input.destination);
 
 	if (!input.mailboxId) throw new Error("Mailbox is required");

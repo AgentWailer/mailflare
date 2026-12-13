@@ -1,3 +1,4 @@
+// 0090 mail_count_members, mail_count_groups mail_inbox_heads and mail_inbox_sizes are derived on restore.
 export type BackupScheduleType = "daily" | "weekly" | "monthly";
 // backup_snapshot_objects/backup_snapshot_links are operational state, absent from DatabaseBackupTable.
 export type BackupTableGroupId = "accounts" | "mail" | "automation" | "assistant" | "system";

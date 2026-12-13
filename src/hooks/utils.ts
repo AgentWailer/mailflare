@@ -51,6 +51,9 @@ const messageCountsCache = new Map<string, MessageCounts>();
 const messageCountsRequests = new Map<string, { promise: Promise<MessageCounts | undefined>; generation: number; started: boolean }>();
 /** When the last counts request of a key ended and how long it took, for the gap before the next. */
 const messageCountsTiming = new Map<string, { finishedAt: number; durationMs: number }>();
+// Enough for the system folders and recent searches/pages, even on a long-lived tab.
+const MAX_LIST_PAGES = 32;
+const PREFETCH_TTL_MS = 120_000;
 const messageListCache = new Map<string, MessageListResponse>();
 const prefetchedMessageListAt = new Map<string, number>();
 const messageListRequests = new Map<string, { promise: Promise<MessageListResponse>; generation: number }>();
@@ -58,6 +61,19 @@ let messageCacheGeneration = 0;
 let messageCountsGeneration = 0;
 let messageClientGeneration = 0;
 let messageClientToken: string | null = null;
+
+/** Leave eight slots for visible pages. A long label tree must not evict the inbox
+ * or endlessly replace useful entries with other speculative pages. */
+export function canPreloadMessageList() {
+	ensureMessageClientSession();
+	const now = Date.now();
+	for (const [key, at] of prefetchedMessageListAt) {
+		if (now - at < PREFETCH_TTL_MS) continue;
+		prefetchedMessageListAt.delete(key);
+		messageListCache.delete(key);
+	}
+	return messageListCache.size < MAX_LIST_PAGES - 8;
+}
 
 export function clearMessageCountsCache() {
 	messageCountsGeneration += 1;
@@ -192,7 +208,7 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 		const query = params.toString();
 		let res: Response;
 		try {
-			res = await authFetch(`/api/messages/counts${query ? `?${query}` : ""}`, { cache: force ? "no-store" : "default" });
+			res = await authFetch(`/api/messages/counts${query ? `?${query}` : ""}`, { cache: force ? "no-store" : "default", priority: "low" });
 		} finally {
 			if (clientGeneration === messageClientGeneration) messageCountsTiming.set(key, { finishedAt: Date.now(), durationMs: Date.now() - startedAt });
 		}
@@ -219,6 +235,22 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	return request;
 }
 
+// Keep cache and navigation keys offset-based. A cursor only accelerates a
+// sequential request within exactly the same mailbox, filters and page size.
+function listRequestQuery(params: URLSearchParams) {
+	const offset = Number(params.get("offset"));
+	const limit = Number(params.get("limit"));
+	if (!limit || offset < limit || params.has("cursor")) return params.toString();
+	const previous = new URLSearchParams(params);
+	if (offset === limit) previous.delete("offset");
+	else previous.set("offset", String(offset - limit));
+	const cursor = getCachedMessageList(previous)?.nextCursor;
+	if (!cursor) return params.toString();
+	const query = new URLSearchParams(params);
+	query.set("cursor", cursor);
+	return query.toString();
+}
+
 export async function fetchMessageList(params: URLSearchParams, force = false, background = false): Promise<MessageListResponse> {
 	ensureMessageClientSession();
 	const requestToken = getClientSessionToken();
@@ -235,13 +267,13 @@ export async function fetchMessageList(params: URLSearchParams, force = false, b
 	}
 
 	const requestGeneration = messageCacheGeneration;
-	const request = authFetch(`/api/messages?${key}`, {
+	const request = authFetch(`/api/messages?${force ? key : listRequestQuery(params)}`, {
 		cache: force ? "no-store" : "default",
 		early: !force && !background,
 		// An ended sign-in is said in the list's own notice ("reload the page"). Leaving for the login page
 		// from a background read would throw away a message being written.
 		redirectOnUnauthorized: false,
-		...(background ? { priority: "low", headers: { "X-Mailflare-Preload": "1" } } : {}),
+		...(background ? { priority: "low", headers: { "X-Mailflare-Preload": "1" } } : { priority: "high" }),
 	})
 		.then((res) => {
 			if (!res.ok) throw listRequestError(res.status);
@@ -250,7 +282,13 @@ export async function fetchMessageList(params: URLSearchParams, force = false, b
 		.then((data) => {
 			const response = data as MessageListResponse;
 			if (requestGeneration === messageCacheGeneration && requestToken === getClientSessionToken()) {
+				messageListCache.delete(key);
 				messageListCache.set(key, response);
+				if (messageListCache.size > MAX_LIST_PAGES) {
+					const oldest = messageListCache.keys().next().value!;
+					messageListCache.delete(oldest);
+					prefetchedMessageListAt.delete(oldest);
+				}
 				if (background) prefetchedMessageListAt.set(key, Date.now());
 				else prefetchedMessageListAt.delete(key);
 			}
@@ -270,9 +308,14 @@ export function getCachedMessageList(params: URLSearchParams): MessageListRespon
 	ensureMessageClientSession();
 	const key = params.toString();
 	const prefetchedAt = prefetchedMessageListAt.get(key);
-	if (prefetchedAt !== undefined && Date.now() - prefetchedAt >= 120_000) {
+	if (prefetchedAt !== undefined && Date.now() - prefetchedAt >= PREFETCH_TTL_MS) {
 		messageListCache.delete(key);
 		prefetchedMessageListAt.delete(key);
 	}
-	return messageListCache.get(key);
+	const response = messageListCache.get(key);
+	if (response) {
+		messageListCache.delete(key);
+		messageListCache.set(key, response);
+	}
+	return response;
 }

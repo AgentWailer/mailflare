@@ -214,8 +214,13 @@ def recover(store, private_key, fingerprint, output, descriptor=None):
     if total != manifest["objects"]["count"] or total_bytes != manifest["objects"]["bytes"]:
         raise ValueError("Rescue file inventory does not match")
     for item in schema:
-        if item["type"] in ("index", "trigger"):
+        if item["type"] in ("index", "trigger", "view"):
             database.execute(item["sql"])
+    # Data was imported before triggers. Rebuild 0090 summaries from restored rows.
+    # Inserting members fires mail_count_add, populating the grouped totals.
+    if any(item["name"] == "mail_count_members" for item in schema):
+        database.execute("INSERT INTO mail_count_members SELECT * FROM mail_count_input")
+        database.execute("INSERT INTO mail_inbox_heads SELECT * FROM mail_inbox_initial")
     if any(item["name"] == "messages_fts" for item in schema):
         database.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
     if database.execute("PRAGMA foreign_key_check").fetchone():

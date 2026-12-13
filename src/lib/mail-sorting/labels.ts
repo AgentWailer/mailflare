@@ -1,3 +1,4 @@
+import { inIdSet } from "@/lib/db/id-set";
 import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import { folders, messageLabels, messages } from "@/db/schema";
 import type { AppDatabase } from "@/db";
@@ -38,19 +39,16 @@ export async function getMessageLabels(db: AppDatabase, ids: string[]) {
 /** Aggregate labels of the messages represented by each visible conversation row. */
 export async function getConversationLabels(db: AppDatabase, keys: string[], scope: SQL | undefined) {
 	const threadKey = sql<string>`coalesce(${messages.threadId}, ${messages.id})`;
-	const rows: Array<{ threadKey: string; id: string; name: string; color: string }> = [];
-	for (let offset = 0; offset < keys.length; offset += 80) {
-		rows.push(...await db.selectDistinct({
-			threadKey,
-			id: folders.id,
-			name: folders.name,
-			color: folders.color,
-		}).from(messageLabels)
-			.innerJoin(folders, eq(messageLabels.folderId, folders.id))
-			.innerJoin(messages, eq(messageLabels.messageId, messages.id))
-			.where(and(scope, inArray(threadKey, keys.slice(offset, offset + 80)), eq(folders.mailboxId, messages.mailboxId))));
-	}
-	return rows;
+	if (!keys.length) return [];
+	return db.selectDistinct({
+		threadKey,
+		id: folders.id,
+		name: folders.name,
+		color: folders.color,
+	}).from(messageLabels)
+		.innerJoin(folders, eq(messageLabels.folderId, folders.id))
+		.innerJoin(messages, eq(messageLabels.messageId, messages.id))
+		.where(and(scope, inIdSet(threadKey, keys), eq(folders.mailboxId, messages.mailboxId)));
 }
 
 export async function validLabelIds(

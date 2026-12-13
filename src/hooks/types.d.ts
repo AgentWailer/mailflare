@@ -90,6 +90,7 @@ export type MessageFilterOptions = {
 };
 
 export type MessageListResponse = {
+	nextCursor?: string | null;
 	messages?: Message[];
 	total?: number;
 	limit?: number;

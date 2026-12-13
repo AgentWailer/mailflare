@@ -2,7 +2,7 @@ import { authFetch } from "@/lib/auth/client";
 import type { ShortcutsSettingsResponse } from "./types";
 
 export async function loadShortcutsEnabled(): Promise<boolean> {
-	const response = await authFetch("/api/settings/shortcuts");
+	const response = await authFetch("/api/settings/shortcuts", { priority: "low" });
 	const data = (await response.json()) as ShortcutsSettingsResponse;
 	if (!response.ok || typeof data.enabled !== "boolean") {
 		throw new Error(typeof data.error === "string" ? data.error : "Failed to load shortcut settings");

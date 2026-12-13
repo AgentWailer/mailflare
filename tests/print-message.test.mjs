@@ -95,3 +95,11 @@ test("pictures sent inside the message are waited for, and a missing one does no
 	assert.equal(printed, before + 2, "a picture that never answers is given three seconds");
 	dom.window.dispatchEvent(new dom.window.Event("afterprint"));
 });
+
+test("returning from print synchronously does not retain the message for a minute", t => {
+	const timers = t.mock.method(globalThis, "setTimeout");
+	t.mock.method(window, "print", () => window.dispatchEvent(new dom.window.Event("afterprint")));
+	printMessage({ subject: "Done", headers, text: "Done" });
+	assert.equal(root(), null);
+	assert.ok(!timers.mock.calls.some(call => call.arguments[1] === 60_000));
+});

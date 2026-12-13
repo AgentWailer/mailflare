@@ -11,6 +11,7 @@ import { authFetch } from "@/lib/auth/client";
 import type { MessageNavigationResponse } from "@/app/api/messages/navigation/types";
 import type { MessageDetailNavigationContextValue, MessageDetailNavigationProps, MessageDetailNavigationProviderProps, MessageDetailNavigationSnapshot } from "./message-detail-navigation-types";
 import { getMessageDetailNavigationState } from "./message-detail-navigation-utils";
+import { useMailDisplayOptions } from "./use-mail-display-options";
 import { useConversationView } from "./use-conversation-view";
 import { useMailSearch } from "@/components/mail-search/mail-search-context";
 import { getCachedMessageList, getMessageQueryParams } from "@/hooks/utils";
@@ -27,8 +28,9 @@ export function MessageDetailNavigationProvider({ children, config, messageId }:
 	const offset = selection?.offset ?? 0, unreadOnly = selection?.unreadOnly ?? false;
 	const grouped = conversationView && config.folder !== "drafts";
 	const mailboxId = selectedMailbox?.id;
-	const key = JSON.stringify([config.folder, config.folderId, mailboxId, grouped, query, messageId, offset, unreadOnly]);
-	const pageParams = getMessageQueryParams(config.folder, mailboxId, { query, read: unreadOnly ? "unread" : "all", offset, limit: 25, group: grouped ? "thread" : undefined }, config.folderId);
+	const [{ pageSize }] = useMailDisplayOptions();
+	const key = JSON.stringify([config.folder, config.folderId, mailboxId, grouped, query, messageId, offset, unreadOnly, pageSize]);
+	const pageParams = getMessageQueryParams(config.folder, mailboxId, { query, read: unreadOnly ? "unread" : "all", offset, limit: pageSize, group: grouped ? "thread" : undefined }, config.folderId);
 	const pageKey = pageParams.toString();
 	function cachedWindow() {
 		if (!messageId || mailboxesLoading) return undefined;

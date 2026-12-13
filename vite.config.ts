@@ -58,6 +58,12 @@ export default defineConfig({
 				return { build: { rolldownOptions: { output: { codeSplitting: { groups: [
 					// The language picker is used by deferred settings/auth screens, not inbox startup.
 					{ name: "language-select", test: /node_modules[\\/]+@radix-ui[\\/]+react-select[\\/]/, priority: 30, includeDependenciesRecursively: false },
+					// Consolidate small shared imports, keeping mail-only modules out of login/settings.
+					{ name: "query", test: /node_modules[\\/]@tanstack[\\/]/, priority: 25, includeDependenciesRecursively: false },
+					{ name: "shared-ui", test: /src[\\/]components[\\/]ui[\\/](?:button|tooltip|tooltip-utils|use-return-focus|dialog|checkbox|input|label|skeleton|resize-handle)\./, includeDependenciesRecursively: false },
+					{ name: "sidebar", test: /src[\\/]components[\\/](?:sidebar-|dashboard-nav|components-nav|use-label-order|reorderable-list|header-search)/, includeDependenciesRecursively: false },
+					{ name: "mail-shell", test: /src[\\/](?:components[\\/](?:mailbox-provider(?:-utils)?|mail-search[\\/]mail-search-(?:context|input)|column-width-preferences)|hooks[\\/](?:use-message-counts|message-realtime-utils))\./, includeDependenciesRecursively: false },
+					{ name: "mail-list", test: /src[\\/]components[\\/]messages[\\/](?:message-detail-navigation|message-detail-navigation-utils|message-split-layout|message-folder-page|message-list-visibility-utils|use-mail-display-options|use-message-density|use-reading-layout|use-conversation-view|use-label-visibility|use-mailbox-folders|read-all-task|message-opening-preview|message-reading-header-button|sender-avatar|use-mailbox-preload)\./, includeDependenciesRecursively: false },
 					{ name: "ui-primitives", test: /node_modules[\\/](?:@radix-ui[\\/]|lucide-react[\\/]|react-remove-scroll|react-style-singleton|use-sidecar|use-callback-ref|aria-hidden)/, priority: 20 },
 				] } } } } };
 			},

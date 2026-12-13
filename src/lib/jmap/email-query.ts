@@ -305,7 +305,7 @@ export function sortToSql(sort: Comparator[] | null | undefined): SQL[] {
 			? sort
 			: [{ property: "receivedAt", isAscending: false }];
 	return comparators.map((item) => {
-		const direction = item.isAscending ? asc : desc;
+		const direction = item.isAscending === false ? desc : asc;
 		switch (item.property) {
 			case "receivedAt":
 			case "sentAt":

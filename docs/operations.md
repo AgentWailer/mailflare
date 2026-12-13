@@ -71,8 +71,18 @@ recovering data to replacement resources.
    `login_challenges.failed_attempts` and `api_keys.key_sha256` with its unique index;
    every signed-in request reads the `users` columns, so apply it with
    `npx wrangler d1 migrations apply DB --remote` **before** the code that contains it deploys.
-   The previous release keeps working on the migrated schema. A code-only release with no pending migrations
-   needs no D1 change.
+   A code-only release with no pending migrations needs no D1 change.
+
+   **0090_mail_summaries has a different rollout order.** Finish any running backup and
+   verify a recent rescue point. Deploy the updated backup code and recovery scripts
+   before applying 0090. Mail reads fall back to the original queries on the older
+   schema. An older Worker will reject the new internal tables in its backup coverage
+   check. Keep the updated backup support if rolling back other code.
+
+   Allow space and a quiet window for the initial grouping and index build. Writes now
+   also maintain mailbox totals, label groups and one head per primary inbox thread.
+   Check the [summary validation procedure](mail-summaries.md) after migration.
+   No changes to existing mail or credentials are required.
 
    ```sh
    npx wrangler d1 migrations list DB --remote
@@ -178,12 +188,18 @@ credential exposure and does not make arbitrary injected scripts safe.
 - For a failed or uncertain send, inspect its recorded outcome before retrying.
   Provider confirmation and internal follow-up work are separate facts. A timeout
   is not proof of non-delivery. Keep the draft and its attachments until resolved.
-  The five-minute cron recovers up to 20 due queued sends per run. A send left in
+  The five-minute cron recovers up to 20 due queued sends per run. Node runs
+  recovery when consumers start and every minute thereafter. Both use the same
+  five-minute grace period for stale queue entries. A send left in
   `sending` for 15 minutes becomes `unknown` and is never automatically resent.
   Verify the recipient/provider outcome before a manual resend. A pre-provider
   failure can be returned to Drafts from Scheduled. Confirmed send receipts are
   saved atomically before audit/webhook follow-up; recovery finishes bookkeeping
   without calling the transport again. These changes need no schema migration.
+- The daily backup starts at 02:00 UTC. Drive trash cleanup, sync-log pruning
+  and planner statistics follow at 02:10, 02:20 and 02:30 UTC respectively.
+  The five-minute Worker trigger owns recurring work at 02:00 as well.
+  Slow maintenance tasks log their name and elapsed milliseconds.
 - Check persisted job progress after leaving/reopening the app. Review final
   queue failures and blocked jobs deliberately; do not blindly replay messages
   that could already have been sent or uploaded.

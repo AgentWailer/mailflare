@@ -180,6 +180,16 @@ To send a reply that threads correctly in the recipient's client, pass the paren
 }
 ```
 
+Both `GET /api/messages` and `GET /api/v1/messages` accept a positive integer `limit`
+(default 50, capped at 100) and a nonnegative integer `offset` (default 0).
+Invalid pagination returns HTTP 400. Ties in descending creation time use descending message ID.
+
+For sequential paging, the session endpoint returns `nextCursor`. Pass it unchanged as
+`cursor` on the next request with the same mailbox, filters, grouping and page size.
+A null cursor means the last page. When both parameters are supplied, the cursor determines
+the starting row and the offset remains the list position for display. Refresh from the
+first page after changing filters. Direct page jumps can still use offsets.
+
 `GET /api/messages/{id}/thread` (session auth) returns every stored message in the same conversation, oldest first, excluding drafts and trash. `GET /api/messages?group=thread` collapses a list to one row per conversation (its newest message matching the filter) and adds `threadCount`, `threadUnread` and `threadMessageIds`, the ids that row stands for within the current filter, so bulk actions can act on the whole conversation.
 
 `POST /api/messages/bulk` (session auth) with `action: "delete"` permanently removes the given messages, including their raw MIME and attachment objects, but only those already in Trash or Spam; others are skipped and counted in `skipped`. `POST /api/messages/empty` with `{ mailboxId, folder: "trash" | "spam" }` permanently deletes that folder's messages in batches of 100 and returns `{ deleted, remaining }`; call it again until `remaining` is 0. Both write an `email.delete` audit entry per message with `permanent: true`.

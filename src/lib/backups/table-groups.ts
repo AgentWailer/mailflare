@@ -1,3 +1,4 @@
+// 0090 mail_count_members, mail_count_groups mail_inbox_heads and mail_inbox_sizes are derived on restore.
 import type { BackupTableGroupId, DatabaseBackupTable } from "./types";
 
 // backup_snapshot_objects/backup_snapshot_links are operational rescue indexes; see INTERNAL_TABLES in export.ts.

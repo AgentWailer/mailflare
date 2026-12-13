@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { build } from "esbuild";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { and, count, eq, inArray } from "drizzle-orm";
@@ -17,6 +17,8 @@ writeFileSync(join(directory, "headers.mjs"), "export async function cookies() {
 await build({
 	stdin: {
 		contents: `
+			export { exportDatabaseRecords, restoreDatabaseRecords } from "./src/lib/backups/export.ts";
+			export { inboxPage } from "./src/lib/messages/mail-summaries.ts";
 			export { SqliteDatabase } from "./server/runtime/sqlite-database.ts";
 			export { applyMigrations } from "./server/runtime/migrate.ts";
 			export { getDb } from "./src/db/index.ts";
@@ -48,10 +50,13 @@ const OLD_LABEL_SQL = (scope) => `select "message_labels"."folder_id" as id, cou
 // The folder counts query before this change (without the label set column).
 const OLD_ROWS_SQL = (scope) => `select "mailbox_id", "folder_id", "category", "direction", "status", "read", "starred", "snoozed_until", count(*) from "messages" where (${scope} and ("messages"."status" NOT IN ('draft', 'template') OR EXISTS (SELECT 1 FROM "messages" "own" WHERE "own"."id" = "messages"."id" AND "own"."user_id" = ?))) group by "messages"."mailbox_id", "messages"."folder_id", "messages"."category", "messages"."direction", "messages"."status", "messages"."read", "messages"."starred", "messages"."snoozed_until"`;
 
-async function database(t) {
+const previous = join(directory, "before-summaries");
+cpSync(join(root, "drizzle/migrations"), previous, { recursive: true, filter: path => !path.endsWith("0090_mail_summaries.sql") });
+
+async function database(t, migrations = join(root, "drizzle/migrations")) {
 	const DB = new app.SqliteDatabase(":memory:");
 	t.after(() => { DB.db.close(); delete globalThis.__mailflareNodeEnv; });
-	await app.applyMigrations(DB, join(root, "drizzle/migrations"));
+	await app.applyMigrations(DB, migrations);
 	const env = { DB, MAILFLARE_RUNTIME: "node" };
 	globalThis.__mailflareNodeEnv = env;
 	const statements = [];
@@ -190,8 +195,9 @@ const LIVE_SHAPE_SQL = `
 	UNION ALL SELECT printf('message-%06d', i), printf('label-%02d', (i % 23 + 11) % 23) FROM n WHERE i % 8 < 1;
 `;
 
+// Exercise the pre-migration fallback independently of the materialized path.
 async function liveShapedCall(t) {
-	const f = await database(t);
+	const f = await database(t, previous);
 	f.DB.db.exec("PRAGMA foreign_keys = OFF");
 	f.DB.db.exec(LIVE_SHAPE_SQL);
 	f.DB.db.exec("PRAGMA foreign_keys = ON");
@@ -273,4 +279,115 @@ test("rows read per call, measured with Miniflare's D1, drop to the folder pass 
 	// that ends its range, and the sort of the grouped rows; the folders and the scheduled count are tiny.
 	assert.ok(newTotal <= 2.05 * messages + labels + labelled, `after: ${newTotal}`);
 	assert.ok(newTotal < 0.6 * oldTotal, `before ${oldTotal}, after ${newTotal}`);
+	// Apply the same bundled statements on D1 after seeding the old schema.
+	const migration = JSON.parse(readFileSync(join(root, "src/lib/migrations/bundle.json"), "utf8"))
+		.migrations.find(entry => entry.name === "0090_mail_summaries.sql");
+	await d1.batch(migration.statements.map(statement => d1.prepare(statement)));
+	await app.applyMigrations(f.DB, join(root, "drizzle/migrations"));
+	f.statements.length = 0;
+	await compareWithReference(f, "owner", "box");
+	const summaries = f.statements.find(({sql}) => sql.includes("from mail_count_groups"));
+	assert.ok(summaries);
+	const afterMigration = await read([summaries, scheduled, ...counted.filter(({sql}) => sql.includes('from "folders"'))]);
+	t.diagnostic(`0090 reads ${afterMigration} rows including scheduled mail and labels`);
+	assert.ok(afterMigration < newTotal / 10);
+	f.statements.length = 0;
+	const params = new URLSearchParams("mailboxId=box&direction=inbound&status=received&group=thread");
+	const page = await app.inboxPage(f.db, params, 25, 0);
+	assert.equal(page.ids.length, 25);
+	const expectedHeads = f.DB.db.prepare("SELECT id FROM mail_inbox_initial ORDER BY created_at DESC,id DESC").all();
+	assert.deepEqual(page.ids, expectedHeads.slice(0, 25).map(row => row.id));
+	assert.equal(page.total, expectedHeads.length);
+	const firstReads = await read(f.statements);
+	t.diagnostic(`D1 reads ${firstReads} rows to select 25 of ${page.total} inbox threads including the exact total`);
+	assert.ok(firstReads < 120, f.statements.map(statement => plan(f.DB,statement)).join("\n"));
+	f.statements.length = 0;
+	const last = expectedHeads[300].id;
+	const createdAt = f.DB.db.prepare("SELECT created_at FROM messages WHERE id=?").get(last).created_at;
+	const next = await app.inboxPage(f.db, params, 25, 301, {createdAt,id:last});
+	assert.deepEqual(next.ids, expectedHeads.slice(301,326).map(row => row.id));
+	const nextReads = await read(f.statements);
+	t.diagnostic(`D1 reads ${nextReads} rows using the cursor after 301 threads`);
+	assert.ok(nextReads < 120, f.statements.map(statement => plan(f.DB,statement)).join("\n"));
+	await d1.prepare("UPDATE messages SET read=1 WHERE id='message-000005'").run();
+	assert.equal((await d1.prepare("SELECT sum(total) n FROM mail_count_groups").first()).n, messages);
+	// Moving a long archived thread must not scan it once per member.
+	await d1.prepare("UPDATE messages SET thread_id='long', status='archived' WHERE rowid <= 1000").run();
+	const moved = await d1.prepare("UPDATE messages SET status='trash' WHERE rowid <= 1000").run();
+	t.diagnostic(`D1 reads ${moved.meta.rows_read} rows for a 1,000-message archive-to-trash change`);
+	assert.ok(moved.meta.rows_read < 100_000);
+
+
+});
+
+test("0090 backfills existing mail and rebuilds summaries after legacy restore and subsequent writes", async t => {
+	const f = await database(t, previous);
+	const sql = f.DB.db;
+	sql.exec(`
+		INSERT INTO users (id,email,password_hash,name,role,created_at) VALUES ('owner','owner@example.test','hash','Owner','admin',1);
+		INSERT INTO domains (id,user_id,hostname,zone_id,status,created_at) VALUES ('dom','owner','example.test','manual','active',1);
+		INSERT INTO mailboxes (id,user_id,domain_id,local_part,type,created_at) VALUES
+			('box','owner','dom','owner','personal',1),('other','owner','dom','other','personal',1);
+		INSERT INTO folders (id,user_id,mailbox_id,name,created_at) VALUES
+			('work','owner','box','Work',1), ('home','owner','box','Home',1);
+		INSERT INTO messages (id,user_id,mailbox_id,direction,from_addr,to_addr,status,category,thread_id,created_at) VALUES
+			('a','owner','box','inbound','a','b','received','primary','t',9),
+			('b','owner','box','inbound','a','b','received','orders','t',9),
+			('c','owner','box','inbound','a','b','received','social',NULL,8),
+			('d','owner','box','inbound','a','b','received','promotions',NULL,11);
+		INSERT INTO message_labels (message_id,folder_id) VALUES ('b','work');
+	`);
+	const params = new URLSearchParams("mailboxId=box&direction=inbound&status=received&category=primary&group=thread");
+	const page = (cursor, offset = 0) => app.inboxPage(f.db, params, 25, offset, cursor);
+	assert.equal(await page(), null);
+	const before = await app.exportDatabaseRecords(f.DB);
+	await app.restoreDatabaseRecords(f.DB, before.buffer);
+	await app.applyMigrations(f.DB, join(root, "drizzle/migrations"));
+	const check = async () => {
+		const actual = sql.prepare("SELECT * FROM mail_count_groups ORDER BY mailbox_id,bucket").all();
+		const expected = sql.prepare("SELECT mailbox_id,bucket,count(*) total FROM mail_count_input GROUP BY mailbox_id,bucket ORDER BY mailbox_id,bucket").all();
+		assert.deepEqual(actual, expected);
+		assert.deepEqual(sql.prepare("SELECT * FROM mail_inbox_heads ORDER BY mailbox_id,thread_key").all(),
+			sql.prepare("SELECT * FROM mail_inbox_initial ORDER BY mailbox_id,thread_key").all());
+		assert.deepEqual(sql.prepare("SELECT * FROM mail_inbox_sizes ORDER BY mailbox_id").all(),
+			sql.prepare("SELECT mailbox_id,count(*) total FROM mail_inbox_initial GROUP BY mailbox_id ORDER BY mailbox_id").all());
+		await compareWithReference(f, "owner", "box");
+	};
+	await check();
+	assert.deepEqual(await page(), { ids: ["b", "c"], total: 2 });
+	assert.deepEqual(await page({ createdAt: 9, id: "b" }), { ids: ["c"], total: 2 });
+	assert.deepEqual(await page(undefined, 1), { ids: ["c"], total: 2 });
+	for (const filter of ["q=x","category=orders","inboxPolicy=primary_only","starred=true","read=read","folderId=work"]) {
+		const query = new URLSearchParams(params);
+		for (const [key, value] of new URLSearchParams(filter)) query.set(key, value);
+		assert.equal(await app.inboxPage(f.db, query, 25, 0), null);
+	}
+	for (const change of [
+		"UPDATE messages SET read=1,starred=1 WHERE id='b'",
+		"UPDATE message_labels SET folder_id='home' WHERE message_id='b'",
+		"DELETE FROM folders WHERE id='home'",
+		"UPDATE messages SET mailbox_id='other' WHERE id='b'",
+		"UPDATE messages SET status='archived' WHERE id='a'",
+		"UPDATE messages SET category='invoices',thread_id='t' WHERE id='d'",
+		"UPDATE messages SET status='received',created_at=20 WHERE id='a'",
+		"DELETE FROM messages WHERE id='a'",
+		"UPDATE messages SET snoozed_until=1 WHERE id='d'",
+	]) {
+		sql.exec(change);
+		await check();
+	}
+	assert.deepEqual(await page(), { ids: ["d","c"], total: 2 });
+	sql.exec("UPDATE messages SET thread_id='t' WHERE id='c'");
+	assert.deepEqual(await page(), { ids: ["d"], total: 1 });
+	sql.exec("UPDATE messages SET created_at=100 WHERE id='c'");
+	assert.deepEqual(await page(), { ids: ["c"], total: 1 });
+	sql.exec("UPDATE messages SET snoozed_until=unixepoch()+3600 WHERE id='c'");
+	assert.deepEqual(await page(), { ids: ["d"], total: 1 });
+	await app.restoreDatabaseRecords(f.DB, before.buffer);
+	await check();
+	assert.deepEqual(await page(), { ids: ["b", "c"], total: 2 });
+	const backup = await app.exportDatabaseRecords(f.DB);
+	assert.ok(!Object.keys(JSON.parse(new TextDecoder().decode(backup)).tables).some(key => /^mail_(count|inbox)_/.test(key)));
+	await app.restoreDatabaseRecords(f.DB, backup.buffer);
+	await check();
 });

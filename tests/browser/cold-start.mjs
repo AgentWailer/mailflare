@@ -17,6 +17,7 @@ function response(path){
  if(path==='/api/auth/me')return {user,hasMailboxes:true,isSetup:true};
  if(path==='/api/mailboxes')return {mailboxes:[{id:'cold-box',domainId:'domain',localPart:'owner',hostname:'example.test',displayName:'Test User',isPrimary:true,type:'personal',permission:'full_access',senderAddresses:['owner@example.test']}]};
  if(path==='/api/messages/bulk-jobs')return {job:{id:'previous-job',requestId:'previous-request',scope:{folder:'all',mailboxId:'cold-box',query:'',unreadOnly:false,title:'All mail'},action:'read',status:'done',processed:60000,total:60000}};
+ if(path==='/api/messages/cold-6')return {message:messages[6],body:{textBody:null,htmlBody:'<p onclick="window.unsafe=true">Rich message</p><img src="cid:test"><script>window.unsafe=true</script>'},attachments:[{id:'picture',messageId:'cold-6',filename:'inline.png',type:'image/png',size:10,contentId:'test',disposition:'inline'}]};
  if(path==='/api/messages')return {messages,total:25,offset:0,limit:25};
  if(/^\/api\/messages\/cold-\d+\/star$/.test(path))return {starred:true};
  if(/^\/api\/messages\/cold-\d+$/.test(path)){const id=path.split('/').at(-1);return {message:messages.find(message=>message.id===id),body:{textBody:'Message content '+id,htmlBody:null},attachments:[]};}
@@ -62,7 +63,17 @@ try{
   await page.waitForFunction(()=>true);for(let i=0;i<100&&!state.release;i++)await pause(20);assert(state.held&&state.release,'real router navigation is pending');
   assert(events.some(event=>event.path==='/api/messages/cold-0'),'body starts before the route response returns');assert.equal(await page.getByText('Message content cold-0',{exact:true}).count(),0);
   state.release();await page.getByText('Message content cold-0',{exact:true}).waitFor({timeout:15000});assert.equal(await page.locator('[data-message-opening]').count(),0);assert.equal(new URL(page.url()).pathname,'/inbox/cold-0');
-  assert.deepEqual(errors,[]);const metrics={width,listMs:listAt-start,readerAfterClickMs:Date.now()-clicked,requestCount:events.length,acknowledgementMs,initialJsBytes:beforeClick.reduce((total,entry)=>total+entry.bytes,0),firstClickAcknowledged:true,parallelDetail:true,noEagerRoutePrefetch:true};results.push(metrics);console.log(JSON.stringify(metrics));if(width===1440){await page.getByRole('button',{name:'AI summary',exact:true}).click();const prompt=page.getByPlaceholder('Enter a prompt here');await prompt.waitFor();await page.waitForFunction(()=>document.querySelector('textarea[name=message]')?.value.includes('cold-0'));assert((await prompt.inputValue()).includes('cold-0'),'the first request survives deferred assistant loading');console.log(JSON.stringify({firstDeferredAssistantRequestPreserved:true}));}await page.close();
+  assert(!events.some(event=>/\/(?:reader-html|email-html-renderer|html)-[^/]+\.js$/.test(event.path)),'plain text does not load the HTML renderer');
+  const readerAfterClickMs=Date.now()-clicked,requestCount=events.length;
+  if(width===390){
+   await page.locator('[data-message-back]').click();
+   await page.locator('[data-message-row="cold-6"] a').first().click();
+   const reader=page.locator('[data-email-reader]');
+   await reader.getByText('Rich message',{exact:true}).waitFor();
+   assert.equal(await reader.locator('script,[onclick]').count(),0);
+   assert.equal(await reader.locator('img').getAttribute('src'),'/api/messages/cold-6/attachments/picture?preview=1');
+  }
+  assert.deepEqual(errors,[]);const metrics={width,listMs:listAt-start,readerAfterClickMs,requestCount,acknowledgementMs,initialJsBytes:beforeClick.reduce((total,entry)=>total+entry.bytes,0),firstClickAcknowledged:true,parallelDetail:true,noEagerRoutePrefetch:true};results.push(metrics);console.log(JSON.stringify(metrics));if(width===1440){await page.getByRole('button',{name:'AI summary',exact:true}).click();const prompt=page.getByPlaceholder('Enter a prompt here');await prompt.waitFor();await page.waitForFunction(()=>document.querySelector('textarea[name=message]')?.value.includes('cold-0'));assert((await prompt.inputValue()).includes('cold-0'),'the first request survives deferred assistant loading');console.log(JSON.stringify({firstDeferredAssistantRequestPreserved:true}));}await page.close();
  }
  // Slow optional counts never gate the menu, list or first message interaction.
  {
