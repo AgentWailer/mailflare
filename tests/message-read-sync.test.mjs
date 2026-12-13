@@ -61,13 +61,14 @@ test('quiet read actions refresh all counters without requiring a browser reload
   if(url==='/api/messages/bulk'){unread=JSON.parse(init.body).action==='unread'?7:0;return Response.json({ok:true});}
   return countResponse(unread);
  });
- assert.equal(counter.counts.folders.inbox.unread,7);
- await act(async()=>{await app.runBulkMessageAction(entries.map(row=>row.id),'read',false);await delay();});
- assert.equal(counter.counts.folders.inbox.unread,0);
+ await waitFor(()=>counter.counts.folders.inbox.unread===7);
+ await act(async()=>app.runBulkMessageAction(entries.map(row=>row.id),'read',false));
+ await waitFor(()=>counter.counts.folders.inbox.unread===0);
  assert.equal(counter.counts.folders.all.unread,2);assert.equal(counter.counts.customFolders.work.unread,0);assert.equal(counter.counts.mailboxes[0].unread,2);
  assert.equal(listEvents,0,'quiet reads do not reset the list');assert.equal(requested.at(-1)[1],'no-store');
- await act(async()=>{await app.runBulkMessageAction(entries.map(row=>row.id),'unread',false);await delay();});
- assert.equal(counter.counts.folders.inbox.unread,7);assert.equal(counter.counts.folders.all.unread,9);assert.equal(listEvents,0);
+ await act(async()=>app.runBulkMessageAction(entries.map(row=>row.id),'unread',false));
+ await waitFor(()=>counter.counts.folders.inbox.unread===7);
+ assert.equal(counter.counts.folders.all.unread,9);assert.equal(listEvents,0);
 });
 
 test('reading while no counters are mounted invalidates their cached values; failures retain the last known count',async t=>{
