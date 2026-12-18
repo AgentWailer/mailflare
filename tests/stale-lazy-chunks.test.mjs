@@ -88,6 +88,7 @@ test('a password confirmation whose dialog chunk is gone says so, and closing it
 	const dialog=document.querySelector('[role="dialog"]');
 	assert.match(dialog?.textContent??'',/could not be loaded/);
 	assert.equal(outcome,undefined,'the change waits while the notice is open');
+	assert.notEqual(document.activeElement?.textContent,'Reload page','a held Enter must not land on Reload');
 	const close=[...dialog.querySelectorAll('button')].find(button=>button.textContent==='Close');
 	await act(async()=>close.click());
 	await settle();

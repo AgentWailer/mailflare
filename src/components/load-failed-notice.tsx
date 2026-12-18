@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLanguage } from "@/components/language-provider";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { TranslationKey } from "@/lib/i18n/types";
@@ -24,9 +24,11 @@ export function LoadFailedNotice({ messageKey = "nav.partLoadFailed", className 
 export function LoadFailedDialog({ onClose }: { onClose?: () => void }) {
 	const { t } = useLanguage();
 	const [open, setOpen] = useState(true);
+	const titleRef = useRef<HTMLHeadingElement>(null);
 	return <Dialog open={open} onOpenChange={next => { if (next) return; setOpen(false); onClose?.(); }}>
-		<DialogContent aria-describedby={undefined} className="space-y-4">
-			<DialogTitle className="pr-8 text-sm font-normal text-neutral-600">{t("nav.partLoadFailed")}</DialogTitle>
+		{/* Focus the message, not Reload: a held Enter that opened this must not reload the page. */}
+		<DialogContent aria-describedby={undefined} className="space-y-4" onOpenAutoFocus={event => { event.preventDefault(); titleRef.current?.focus(); }}>
+			<DialogTitle ref={titleRef} tabIndex={-1} className="pr-8 text-sm font-normal text-neutral-600 outline-none">{t("nav.partLoadFailed")}</DialogTitle>
 			<ReloadButton />
 		</DialogContent>
 	</Dialog>;
