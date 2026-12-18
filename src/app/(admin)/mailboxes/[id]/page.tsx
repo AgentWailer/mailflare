@@ -406,52 +406,6 @@ export default function MailboxSettingsPage() {
           </Button>
         </CardContent>
       </Card>
-
-{/* 
-      <Card className="rounded-3xl border-0 bg-white p-6">
-        <CardHeader className="py-0">
-          <CardTitle>Address</CardTitle>
-          <CardDescription>
-            The email address, username, and domain are managed as routing
-            resources.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 pt-5">
-          <div className="space-y-1">
-            <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">
-              Email
-            </p>
-            <p className="truncate no-font-mono text-sm text-neutral-900">
-              {address || "-"}
-            </p>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">
-              Username
-            </p>
-            <p className="truncate no-font-mono text-sm text-neutral-900">
-              {mailbox.data?.localPart ?? "-"}
-            </p>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">
-              Domain
-            </p>
-            <p className="truncate no-font-mono text-sm text-neutral-900">
-              {mailbox.data?.hostname ?? "-"}
-            </p>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">
-              Routing
-            </p>
-            <p className="flex items-center gap-2 text-sm text-neutral-900">
-              <Mail className="h-4 w-4 text-neutral-400" />
-              Cloudflare Email Routing
-            </p>
-          </div>
-        </CardContent>
-      </Card> */}
     </div>
   );
 }

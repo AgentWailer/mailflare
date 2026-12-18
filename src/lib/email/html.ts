@@ -377,6 +377,8 @@ export function prepareEmailHtml(source: string, options: Options = {}) {
 		ALLOW_DATA_ATTR: false,
 		RETURN_DOM_FRAGMENT: true,
 	});
+	// DOMPurify declares null for input it cannot parse; a fragment input never gets there.
+	if (!cleaned) return { html: "", hasRemote, rootTag, bodyTag };
 	const result = document.createElement("template");
 	result.content.append(cleaned);
 	// Stable serialization keeps the editor from replacing its DOM just for attribute order.

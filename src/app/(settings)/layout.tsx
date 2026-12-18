@@ -35,12 +35,6 @@ export default function DashboardLayout({
                     <header className="flex h-16 w-full shrink-0 items-center gap-4 pr-4 text-sm max-md:gap-1 max-md:pr-2">
                       <MobileMenuButton className="ml-2" />
                       <MailSearchInput />
-                      {/* <Link
-                    href="/settings/account"
-                    className="flex h-10 w-10 items-center justify-center rounded-full text-neutral-600 hover:bg-neutral-200"
-                  >
-                    <HelpCircle className="h-5 w-5" />
-                  </Link> */}
                       {/* Same order as the mail header: theme, then the account avatar at the edge. Phones change the theme on the settings page itself. */}
                       <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-2">
                         <div className="hidden md:block"><ThemeToggle /></div>

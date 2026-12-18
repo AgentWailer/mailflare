@@ -44,22 +44,10 @@ export const sendEmailSchema = z.object({
 		.optional(),
 });
 
-export const registerSchema = z.object({
-	email: z.string().email(),
-	password: z.string().min(8),
-	name: z.string().min(1),
-});
-
 export const firstRunRegisterSchema = z.object({
 	domain: z.string().min(3),
 	enableSending: z.boolean().optional(),
 	replaceMxRecords: z.boolean().optional(),
-	username: z.string().min(1).max(64).regex(/^[a-zA-Z0-9._%+-]+$/),
-	password: z.string().min(8),
-	resetEmail: z.string().email(),
-});
-
-export const primaryDomainRegisterSchema = z.object({
 	username: z.string().min(1).max(64).regex(/^[a-zA-Z0-9._%+-]+$/),
 	password: z.string().min(8),
 	resetEmail: z.string().email(),
@@ -130,10 +118,6 @@ export const mfaRecoveryCodesSchema = z.object({
 	code: z.string().trim().min(6).max(32),
 });
 
-export const domainSchema = z.object({
-	hostname: z.string().min(3),
-});
-
 export const mailboxSchema = z.object({
 	domainId: z.string().min(1),
 	ownerUserId: z.string().min(1).optional(),
@@ -160,17 +144,6 @@ export const updateManagedAccountSchema = z.object({
 	),
 });
 
-export const createAccountSchema = z.object({
-	domainId: z.string().min(1),
-	username: z.string().min(1).max(64).regex(/^[a-zA-Z0-9._%+-]+$/),
-	password: z.string().min(8),
-	name: z.string().trim().min(1).max(100).optional(),
-	resetEmail: z.preprocess(
-		(value) => (typeof value === "string" ? value.trim() : value),
-		z.string().email().or(z.literal("")).optional().transform((value) => value || null),
-	),
-});
-
 export const createMailboxAliasSchema = z.object({
 	domainId: z.string().min(1),
 	localPart: z.string().trim().min(1).max(64).regex(/^[a-zA-Z0-9._%+-]+$/)
@@ -187,30 +160,9 @@ export const createUserAccountSchema = z.object({
 	aliases: z.array(createMailboxAliasSchema).default([]),
 });
 
-export const updateAccountSchema = z.object({
-	email: z.string().email().optional(),
-	name: z.string().trim().min(1).max(100),
-	disabled: z.boolean().optional(),
-	password: z.preprocess(
-		(value) => (typeof value === "string" ? value.trim() : value),
-		z.string().min(8).or(z.literal("")).optional().transform((value) => value || null),
-	),
-});
-
 export const mailboxAccessSchema = z.object({
 	userId: z.string().min(1),
 	permission: z.enum(["read_only", "send_as", "send_on_behalf", "full_access"]),
-});
-
-export const accountMailboxAccessSchema = z.object({
-	mailboxId: z.string().min(1),
-	permission: z.enum(["read_only", "send_as", "send_on_behalf", "full_access"]),
-});
-
-export const accountMailboxSchema = z.object({
-	domainId: z.string().min(1),
-	localPart: z.string().min(1).max(64).regex(/^[a-zA-Z0-9._%+-]+$/),
-	displayName: z.string().trim().max(100).optional(),
 });
 
 export const updateMailboxSchema = z.object({

@@ -1,4 +1,3 @@
-import { defaultTranslator, type Translator } from "@/lib/i18n/utils";
 import { getAuthHeaders } from "@/lib/auth/client";
 import type { ImportMessagesResult, ImportProgressHandler } from "./import-messages-types";
 import { MAX_IMPORT_REQUEST_SIZE } from "@/lib/import/file-limits";
@@ -40,9 +39,4 @@ export async function importMessageFiles(
 		};
 		request.send(form);
 	});
-}
-
-export function getImportSummary(result: ImportMessagesResult | null, t: Translator = defaultTranslator): string {
-	if (!result) return "";
-	return t("import.summary", { imported: result.imported ?? 0, skipped: result.skipped ?? 0 });
 }

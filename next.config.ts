@@ -1,7 +1,13 @@
 import type { NextConfig } from "next";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { getSecurityHeaders } from "./src/lib/security/headers";
 
+const { version } = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")) as { version: string };
+
 const nextConfig: NextConfig = {
+	// Inlined by both builds (Next and vinext), so the browser gets the version without bundling package.json.
+	env: { MAILFLARE_VERSION: version },
 	distDir: process.env.MAILFLARE_RUNTIME === "node" ? ".next-node" : undefined,
 	turbopack: {
 		root: import.meta.dirname,
