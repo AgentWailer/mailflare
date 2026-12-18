@@ -983,6 +983,7 @@
 	"agent.assistant.open": "Open email assistant",
 	"message.notFound": "Message not found",
 	"message.loadFailed": "This email could not be loaded. Please try again.",
+	"nav.partLoadFailed": "This part of the page could not be loaded, probably because a new version was installed. Reload the page to continue.",
 	"message.retry": "Try again",
 	"message.cloudFiles": "Cloud files ({count})",
 	"message.openFrom": "Open from {provider}",

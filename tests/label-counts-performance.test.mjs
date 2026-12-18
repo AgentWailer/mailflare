@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { build } from "esbuild";
 import { readFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { and, count, eq, inArray } from "drizzle-orm";
 
@@ -51,7 +51,7 @@ const OLD_LABEL_SQL = (scope) => `select "message_labels"."folder_id" as id, cou
 const OLD_ROWS_SQL = (scope) => `select "mailbox_id", "folder_id", "category", "direction", "status", "read", "starred", "snoozed_until", count(*) from "messages" where (${scope} and ("messages"."status" NOT IN ('draft', 'template') OR EXISTS (SELECT 1 FROM "messages" "own" WHERE "own"."id" = "messages"."id" AND "own"."user_id" = ?))) group by "messages"."mailbox_id", "messages"."folder_id", "messages"."category", "messages"."direction", "messages"."status", "messages"."read", "messages"."starred", "messages"."snoozed_until"`;
 
 const previous = join(directory, "before-summaries");
-cpSync(join(root, "drizzle/migrations"), previous, { recursive: true, filter: path => !path.endsWith("0090_mail_summaries.sql") });
+cpSync(join(root, "drizzle/migrations"), previous, { recursive: true, filter: path => !path.endsWith(".sql") || basename(path) < "0090" });
 
 async function database(t, migrations = join(root, "drizzle/migrations")) {
 	const DB = new app.SqliteDatabase(":memory:");
@@ -390,4 +390,56 @@ test("0090 backfills existing mail and rebuilds summaries after legacy restore a
 	assert.ok(!Object.keys(JSON.parse(new TextDecoder().decode(backup)).tables).some(key => /^mail_(count|inbox)_/.test(key)));
 	await app.restoreDatabaseRecords(f.DB, backup.buffer);
 	await check();
+});
+
+test("mail snoozed long ago that has since left the inbox adds no rows to an inbox page", async t => {
+	const f = await database(t);
+	const { Miniflare, convertV4MiniflareOptions } = await import("miniflare");
+	const options = { name: "expired-snoozes", modules: true, script: "export default { fetch() { return new Response('ok'); } };", d1Databases: ["DB"], compatibilityDate: "2026-05-20" };
+	const mf = new Miniflare(convertV4MiniflareOptions ? convertV4MiniflareOptions(options) : options);
+	t.after(() => mf.dispose());
+	const d1 = await mf.getD1Database("DB");
+	for (const migration of JSON.parse(readFileSync(join(root, "src/lib/migrations/bundle.json"), "utf8")).migrations) {
+		await d1.batch(migration.statements.map(statement => d1.prepare(statement)));
+	}
+	const exec = async sql => { f.DB.db.exec(sql); await d1.prepare(sql).run(); };
+	for (const sql of [
+		"INSERT INTO users (id,email,password_hash,name,role,created_at) VALUES ('owner','owner@example.test','hash','Owner','admin',1)",
+		"INSERT INTO domains (id,user_id,hostname,zone_id,status,created_at) VALUES ('dom','owner','example.test','manual','active',1)",
+		"INSERT INTO mailboxes (id,user_id,domain_id,local_part,type,created_at) VALUES ('box','owner','dom','owner','personal',1)",
+		"INSERT INTO folders (id,user_id,mailbox_id,name,created_at) VALUES ('kept','owner','box','Kept',1)",
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+		INSERT INTO messages (id,user_id,mailbox_id,direction,from_addr,to_addr,status,category,thread_id,created_at,read)
+		SELECT printf('inbox-%04d', i),'owner','box','inbound','a@x.test','b@x.test','received','primary',printf('thread-%03d', i % 150),1700000000 + i,1 FROM n`,
+	]) await exec(sql);
+	const params = new URLSearchParams("mailboxId=box&direction=inbound&status=received&category=primary&group=thread");
+	const measure = async () => {
+		f.statements.length = 0;
+		const page = await app.inboxPage(f.db, params, 25, 0);
+		let rows = 0;
+		for (const { sql, values } of f.statements) rows += (await d1.prepare(sql).bind(...values).all()).meta.rows_read;
+		return { page, rows };
+	};
+	const fresh = await measure();
+	assert.equal(fresh.page.total, 150);
+
+	// Snoozes that ran out long ago keep their time. Since then the mail was archived, deleted,
+	// marked as spam, filed in a folder or sorted out of the inbox; none of it can return without a write.
+	await exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+		INSERT INTO messages (id,user_id,mailbox_id,direction,from_addr,to_addr,status,category,folder_id,thread_id,created_at,read,snoozed_until)
+		SELECT printf('old-%04d', i),'owner','box','inbound','a@x.test','b@x.test',
+			CASE i % 4 WHEN 0 THEN 'archived' WHEN 1 THEN 'trash' WHEN 2 THEN 'spam' ELSE 'received' END,
+			CASE WHEN i % 8 = 3 THEN 'promotions' ELSE 'primary' END, CASE WHEN i % 8 = 7 THEN 'kept' END,
+			printf('old-%04d', i),1600000000 + i,1,1650000000 + i FROM n`);
+	const aged = await measure();
+	t.diagnostic(`D1 rows read for the first inbox page: ${fresh.rows} without old snoozes, ${aged.rows} with 1,000 that left the inbox`);
+	assert.deepEqual(aged.page, fresh.page);
+	assert.equal(aged.rows, fresh.rows);
+
+	// A snooze that ran out on mail still in the inbox brings it back.
+	await exec(`INSERT INTO messages (id,user_id,mailbox_id,direction,from_addr,to_addr,status,category,thread_id,created_at,read,snoozed_until)
+		VALUES ('returned','owner','box','inbound','a@x.test','b@x.test','received','primary','returned',1700000601,0,1650000000)`);
+	const returned = await measure();
+	assert.equal(returned.page.total, 151);
+	assert.equal(returned.page.ids[0], "returned");
 });

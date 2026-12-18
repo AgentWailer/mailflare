@@ -1,14 +1,15 @@
 "use client";
 
-import { lazy, Suspense, type ComponentProps } from "react";
+import { Suspense, type ComponentProps } from "react";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const ProfileForm = lazy(() => import("./profile-form").then(module => ({ default: module.ProfileForm })));
-const ForwardingEmailForm = lazy(() => import("./forwarding-email-form").then(module => ({ default: module.ForwardingEmailForm })));
-const MailboxSignatureForm = lazy(() => import("./mailbox-signature-form").then(module => ({ default: module.MailboxSignatureForm })));
-const TimeZoneForm = lazy(() => import("./time-zone-form").then(module => ({ default: module.TimeZoneForm })));
-const MailLinkSettings = lazy(() => import("./mail-link-settings").then(module => ({ default: module.MailLinkSettings })));
-const UndoSendSettings = lazy(() => import("./undo-send-settings").then(module => ({ default: module.UndoSendSettings })));
-const WritingPreferencesSettings = lazy(() => import("./writing-preferences-settings").then(module => ({ default: module.WritingPreferencesSettings })));
+const ProfileForm = lazyWithReload(() => import("./profile-form").then(module => module.ProfileForm));
+const ForwardingEmailForm = lazyWithReload(() => import("./forwarding-email-form").then(module => module.ForwardingEmailForm));
+const MailboxSignatureForm = lazyWithReload(() => import("./mailbox-signature-form").then(module => module.MailboxSignatureForm));
+const TimeZoneForm = lazyWithReload(() => import("./time-zone-form").then(module => module.TimeZoneForm));
+const MailLinkSettings = lazyWithReload(() => import("./mail-link-settings").then(module => module.MailLinkSettings));
+const UndoSendSettings = lazyWithReload(() => import("./undo-send-settings").then(module => module.UndoSendSettings));
+const WritingPreferencesSettings = lazyWithReload(() => import("./writing-preferences-settings").then(module => module.WritingPreferencesSettings));
 
 export function DeferredProfileForm(props: ComponentProps<typeof ProfileForm>) {
 	return <Suspense fallback={null}><ProfileForm {...props} /></Suspense>;

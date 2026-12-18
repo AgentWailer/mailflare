@@ -976,6 +976,7 @@
 	"agent.assistant.open": "E-Mail-Assistenten öffnen",
 	"message.notFound": "Nachricht nicht gefunden",
 	"message.loadFailed": "Diese E-Mail konnte nicht geladen werden. Bitte erneut versuchen.",
+	"nav.partLoadFailed": "Dieser Teil der Seite konnte nicht geladen werden, wahrscheinlich weil eine neue Version installiert wurde. Laden Sie die Seite neu, um fortzufahren.",
 	"message.retry": "Erneut versuchen",
 	"message.cloudFiles": "Cloud-Dateien ({count})",
 	"message.openFrom": "Öffnen über {provider}",

@@ -1,6 +1,6 @@
 "use client";
 
-import { createElement, useEffect, useState, useRef, lazy, Suspense } from "react";
+import { createElement, useEffect, useState, useRef, Suspense } from "react";
 import { Ban, FileCode2, Forward, ListFilter, Mail, MailOpen, MoreVertical, Reply, ReplyAll, Star } from "lucide-react";
 import { useCompose } from "@/components/compose/compose-context";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
@@ -23,9 +23,11 @@ import {
 import { toggleMessageStar } from "./message-list-row-actions-utils";
 import type { ThreadMessageActionsProps } from "./thread-message-actions-types";
 import type { ReplyMode } from "@/components/message-actions/types";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const MessageSourceDialog = lazy(() => import("./message-source-dialog").then(module => ({ default: module.MessageSourceDialog })));
-const InboxRules = lazy(() => import("@/components/settings/inbox-rules").then(module => ({ default: module.InboxRules })));
+const MessageSourceDialog = lazyWithReload(() => import("./message-source-dialog").then(module => module.MessageSourceDialog), ({ onOpenChange }) => <LoadFailedDialog onClose={() => onOpenChange(false)} />);
+const InboxRules = lazyWithReload(() => import("@/components/settings/inbox-rules").then(module => module.InboxRules), props => <LoadFailedDialog onClose={props?.onClose} />);
 
 export function ThreadMessageActions({
 	message,
