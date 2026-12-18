@@ -378,7 +378,8 @@ export function prepareEmailHtml(source: string, options: Options = {}) {
 		RETURN_DOM_FRAGMENT: true,
 	});
 	const result = document.createElement("template");
-	result.content.append(cleaned);
+	// DOMPurify declares null for input it cannot parse; a fragment input never gets there.
+	if (cleaned) result.content.append(cleaned);
 	// Stable serialization keeps the editor from replacing its DOM just for attribute order.
 	for (const element of result.content.querySelectorAll("*")) {
 		const attributes = Array.from(element.attributes).sort((a, b) => a.name.localeCompare(b.name));
