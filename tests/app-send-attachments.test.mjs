@@ -97,3 +97,17 @@ test('a file the server cannot read is refused as a bad request, nothing goes ou
 	assert.equal(f.provider.length, 0);
 	assert.equal(f.row('SELECT status FROM messages WHERE id=?', draftId).status, 'draft');
 });
+
+test('files up to the 25 MB total still fit once the app encodes them as base64, and more is refused by that limit', async t => {
+	const f = await fixture(t);
+	// The app takes up to ten files of 10 MB each; base64 makes them a third larger on the way.
+	const files = (count, bytes) => Array.from({ length: count }, (_, index) => ({ filename: `Scan-${index}.pdf`, type: 'application/pdf', contentBase64: Buffer.alloc(bytes, index + 1).toString('base64') }));
+	const draft = async requestId => (await (await app.createDraft(post('/api/drafts', { ...fields, requestId }))).json()).draft.id;
+	const within = await app.sendRoute(post('/api/send', { ...sendBody(await draft('c0ffee00-0000-4000-8000-000000000003')), attachments: files(3, 8_000_000) }));
+	assert.equal(within.status, 200, JSON.stringify(await within.clone().json()));
+	assert.deepEqual(f.provider[0].attachments.map(file => file.content.byteLength), [8_000_000, 8_000_000, 8_000_000]);
+	const beyond = await app.sendRoute(post('/api/send', { ...sendBody(await draft('c0ffee00-0000-4000-8000-000000000004')), attachments: files(3, 9_000_000) }));
+	assert.equal(beyond.status, 400);
+	assert.match((await beyond.json()).error, /25 MB total limit/, 'the app can tell the user which limit the message passed');
+	assert.equal(f.provider.length, 1);
+});
