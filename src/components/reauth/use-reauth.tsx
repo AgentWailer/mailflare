@@ -1,12 +1,14 @@
 "use client";
 
-import { lazy, Suspense, useCallback, useRef, useState } from "react";
+import { Suspense, useCallback, useRef, useState } from "react";
 import { ReauthCancelledError, ReauthRequiredError } from "@/lib/auth/reauth-client";
 import type { ReauthProof } from "@/lib/auth/step-up-types";
 import type { ReauthPrompt } from "./reauth-types";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
 // Loaded only when a change asks for confirmation, so the settings screens stay as light as before.
-const ReauthDialog = lazy(() => import("./reauth-dialog").then((module) => ({ default: module.ReauthDialog })));
+const ReauthDialog = lazyWithReload(() => import("./reauth-dialog").then(module => module.ReauthDialog), ({ onCancel }) => <LoadFailedDialog onClose={onCancel} />);
 
 /**
  * Runs a request that may ask for the password first. `action` is called without proof; when its

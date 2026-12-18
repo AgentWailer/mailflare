@@ -1,10 +1,12 @@
 "use client";
 
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
 import { ConversationSkeleton } from "./conversation-skeleton";
 import type { AgentPanelProps } from "./types";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const AgentPanel = lazy(() => import("./agent-panel").then(module => ({ default: module.AgentPanel })));
+const AgentPanel = lazyWithReload(() => import("./agent-panel").then(module => module.AgentPanel), ({ open, onClose }) => open && <LoadFailedDialog onClose={onClose} />);
 
 /** Do not download Markdown/chat code for a closed assistant; retain its state after first use. */
 export function DeferredAgentPanel(props: AgentPanelProps) {

@@ -1,9 +1,11 @@
 "use client";
 
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
 import { useLanguage } from "@/components/language-provider";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const MailQuickSettings = lazy(() => import("./mail-quick-settings"));
+const MailQuickSettings = lazyWithReload(() => import("./mail-quick-settings").then(module => module.default), ({ open, onClose }) => open && <LoadFailedDialog onClose={onClose} />);
 
 /** Keep the animation shell mounted, and load the controls only on first use. */
 export function DeferredMailQuickSettings({ open, onClose }: { open: boolean; onClose: () => void }) {

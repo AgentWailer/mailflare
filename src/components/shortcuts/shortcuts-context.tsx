@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useMemo, lazy, Suspense } from "react";
+import React, { createContext, useContext, useState, useMemo, Suspense } from "react";
 import { useRouter } from "next/navigation";
 import {
   Inbox,
@@ -25,9 +25,11 @@ import { useCompose } from "@/components/compose/compose-context";
 import type { ShortcutDefinition, CommandItem } from "./types";
 import { useHotkeys } from "./use-hotkeys";
 import { useShortcutsEnabled } from "./use-shortcuts-enabled";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const CommandPalette = lazy(() => import("./command-palette").then(module => ({ default: module.CommandPalette })));
-const ShortcutsHelpDialog = lazy(() => import("./shortcuts-help-dialog").then(module => ({ default: module.ShortcutsHelpDialog })));
+const CommandPalette = lazyWithReload(() => import("./command-palette").then(module => module.CommandPalette), ({ onClose }) => <LoadFailedDialog onClose={onClose} />);
+const ShortcutsHelpDialog = lazyWithReload(() => import("./shortcuts-help-dialog").then(module => module.ShortcutsHelpDialog), ({ onClose }) => <LoadFailedDialog onClose={onClose} />);
 
 interface ShortcutsContextValue {
   shortcutsEnabled: boolean;

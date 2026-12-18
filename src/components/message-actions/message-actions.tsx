@@ -3,7 +3,7 @@
 import { confirmDialog } from "@/components/confirm-dialog";
 import { questionParts } from "@/components/confirm-dialog-utils";
 
-import { createElement, useState, useMemo, useCallback, lazy, Suspense } from "react";
+import { createElement, useState, useMemo, useCallback, Suspense } from "react";
 import { useRouter } from "next/navigation";
 import { Archive, Ban, BellOff, Clock, FileCode2, Forward, ListFilter, Mail, MailOpen, MoreVertical, Printer, Reply, ReplyAll, ShieldAlert, Trash2 } from "lucide-react";
 import { formatUserDate } from "@/lib/time/utils";
@@ -20,6 +20,8 @@ import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
 import type { MessageActionsProps, ReplyMode } from "./types";
 import { getPermanentDeleteConfirmText, supportsPermanentDelete } from "@/lib/messages/permanent-delete-utils";
 import { announceMessageAction } from "@/lib/status-announcer";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 import {
 	blockMessageContact,
 	createForwardDraft,
@@ -35,9 +37,9 @@ import {
 	runSingleMessageAction,
 } from "./utils";
 
-const MessageSourceDialog = lazy(() => import("@/components/messages/message-source-dialog").then(module => ({ default: module.MessageSourceDialog })));
-const MessageSnoozeDialog = lazy(() => import("./message-snooze-dialog").then(module => ({ default: module.MessageSnoozeDialog })));
-const InboxRules = lazy(() => import("@/components/settings/inbox-rules").then(module => ({ default: module.InboxRules })));
+const MessageSourceDialog = lazyWithReload(() => import("@/components/messages/message-source-dialog").then(module => module.MessageSourceDialog), ({ onOpenChange }) => <LoadFailedDialog onClose={() => onOpenChange(false)} />);
+const MessageSnoozeDialog = lazyWithReload(() => import("./message-snooze-dialog").then(module => module.MessageSnoozeDialog), ({ onOpenChange }) => <LoadFailedDialog onClose={() => onOpenChange(false)} />);
+const InboxRules = lazyWithReload(() => import("@/components/settings/inbox-rules").then(module => module.InboxRules), props => <LoadFailedDialog onClose={props?.onClose} />);
 
 export function MessageActions({
 	messageId,

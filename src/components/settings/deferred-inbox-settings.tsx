@@ -1,19 +1,20 @@
 "use client";
 
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const InboxThreadingSettings = lazy(() => import("./inbox-threading-settings").then(module => ({ default: module.InboxThreadingSettings })));
-const LabelVisibilitySettings = lazy(() => import("./label-visibility-settings").then(module => ({ default: module.LabelVisibilitySettings })));
-const PushNotificationSettings = lazy(() => import("./push-notification-settings").then(module => ({ default: module.PushNotificationSettings })));
-const BrowserNotificationSettings = lazy(() => import("./browser-notification-settings").then(module => ({ default: module.BrowserNotificationSettings })));
-const RecipientAddressSettings = lazy(() => import("./recipient-address-settings").then(module => ({ default: module.RecipientAddressSettings })));
-const InboxShortcutsSettings = lazy(() => import("./inbox-shortcuts-settings").then(module => ({ default: module.InboxShortcutsSettings })));
-const ExternalContentSettings = lazy(() => import("./external-content-settings").then(module => ({ default: module.ExternalContentSettings })));
-const MailSortingSettings = lazy(() => import("./mail-sorting-settings").then(module => ({ default: module.MailSortingSettings })));
-const SpamFilterSettings = lazy(() => import("./spam-filter-settings").then(module => ({ default: module.SpamFilterSettings })));
-const PaperlessSettings = lazy(() => import("./paperless-settings").then(module => ({ default: module.PaperlessSettings })));
-const TrashRetentionSettings = lazy(() => import("./trash-retention-settings").then(module => ({ default: module.TrashRetentionSettings })));
-const MailboxAutoReplyForm = lazy(() => import("./mailbox-auto-reply-form").then(module => ({ default: module.MailboxAutoReplyForm })));
+const InboxThreadingSettings = lazyWithReload(() => import("./inbox-threading-settings").then(module => module.InboxThreadingSettings));
+const LabelVisibilitySettings = lazyWithReload(() => import("./label-visibility-settings").then(module => module.LabelVisibilitySettings));
+const PushNotificationSettings = lazyWithReload(() => import("./push-notification-settings").then(module => module.PushNotificationSettings));
+const BrowserNotificationSettings = lazyWithReload(() => import("./browser-notification-settings").then(module => module.BrowserNotificationSettings));
+const RecipientAddressSettings = lazyWithReload(() => import("./recipient-address-settings").then(module => module.RecipientAddressSettings));
+const InboxShortcutsSettings = lazyWithReload(() => import("./inbox-shortcuts-settings").then(module => module.InboxShortcutsSettings));
+const ExternalContentSettings = lazyWithReload(() => import("./external-content-settings").then(module => module.ExternalContentSettings));
+const MailSortingSettings = lazyWithReload(() => import("./mail-sorting-settings").then(module => module.MailSortingSettings));
+const SpamFilterSettings = lazyWithReload(() => import("./spam-filter-settings").then(module => module.SpamFilterSettings));
+const PaperlessSettings = lazyWithReload(() => import("./paperless-settings").then(module => module.PaperlessSettings));
+const TrashRetentionSettings = lazyWithReload(() => import("./trash-retention-settings").then(module => module.TrashRetentionSettings));
+const MailboxAutoReplyForm = lazyWithReload(() => import("./mailbox-auto-reply-form").then(module => module.MailboxAutoReplyForm));
 
 const sections = {
 	threading: <InboxThreadingSettings />,
