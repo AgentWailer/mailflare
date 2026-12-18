@@ -94,6 +94,27 @@ test('a message with an attachment written in the app is delivered with the file
 	assert.equal(f.provider.length, 1);
 });
 
+test('a request reads the same however the network splits it, with slashes escaped or not', async t => {
+	const f = await fixture(t);
+	// Escaped slashes and backslashes next to each other, in the subject and in a file's base64.
+	const subject = 'Rechnung 3/4 \\/ C:\\Ablage\\ "neu" \u00e9/';
+	const file = Uint8Array.from({ length: 3000 }, (_, index) => [0xff, 0xff, 0xff, 0xfb, 0xef, 0xbe, 0x00][index % 7]);
+	// The app escapes every "/"; other JSON clients write "\\/" for a backslash and a slash.
+	for (const [index, encode] of [appJson, JSON.stringify].entries()) {
+		const draftId = (await (await app.createDraft(post('/api/drafts', { ...fields, requestId: `c0ffee00-0000-4000-8000-00000000001${index}` }))).json()).draft.id;
+		const json = Buffer.from(encode({ ...sendBody(draftId), subject, attachments: [{ filename: 'Scan.bin', type: 'application/octet-stream', contentBase64: Buffer.from(file).toString('base64') }] }));
+		// Pieces of 1 to 7 bytes, so every kind of escape is cut at every place somewhere.
+		const pieces = [];
+		for (let start = 0, size = 1; start < json.length; start += size, size = size % 7 + 1) pieces.push(Uint8Array.from(json.subarray(start, start + size)));
+		const body = new ReadableStream({ pull(controller) { const piece = pieces.shift(); if (piece) controller.enqueue(piece); else controller.close(); } });
+		const sent = await app.sendRoute(new Request('https://mailflare.test/api/send', { method: 'POST', duplex: 'half', body,
+			headers: { 'Content-Type': 'application/json', 'Content-Length': String(json.length), 'X-Mailflare-Session': 'dev_synthetic' } }));
+		assert.equal(sent.status, 200, JSON.stringify(await sent.clone().json()));
+		assert.equal(f.provider[index].subject, subject, encode.name);
+		assert.deepEqual(new Uint8Array(f.provider[index].attachments[0].content), file, encode.name);
+	}
+});
+
 test('a file the server cannot read is refused as a bad request, nothing goes out and the draft stays', async t => {
 	const f = await fixture(t);
 	const draftId = (await (await app.createDraft(post('/api/drafts', { ...fields, requestId: 'c0ffee00-0000-4000-8000-000000000002' }))).json()).draft.id;

@@ -1,10 +1,43 @@
 import { RequestBodyTooLargeError } from "./errors";
 
 export async function readJsonBody<T>(request: Request, maxBytes: number): Promise<T> {
-	return consumeBody(request, maxBytes, async response => {
-		const text = await response.text();
-		return text ? JSON.parse(text) as T : {} as T;
-	});
+	return consumeBody(request, maxBytes, parseJson<T>);
+}
+
+/**
+ * JSON as Apple's JSONSerialization writes it, with every "/" as "\/": the base64 of a file can be
+ * twice as long on the way as once read. Each "\/" is read as the "/" it stands for and counts as one
+ * byte, so `maxBytes` bounds what the server holds whatever the file contains.
+ */
+export async function readJsonBodyUnescapingSlashes<T>(request: Request, maxBytes: number): Promise<T> {
+	return consumeBody(request, maxBytes, parseJson<T>, unescapeSlashes());
+}
+
+async function parseJson<T>(response: Response): Promise<T> {
+	const text = await response.text();
+	return text ? JSON.parse(text) as T : {} as T;
+}
+
+const BACKSLASH = 0x5c, SLASH = 0x2f;
+
+/** Writes each "\/" of a JSON byte stream as "/", which means the same, one chunk at a time. */
+function unescapeSlashes(): (chunk: Uint8Array) => Uint8Array {
+	// The byte after a backslash is escaped, also when the backslash ended the previous chunk.
+	let escaping = false;
+	return chunk => {
+		let length = 0;
+		for (let index = 0; index < chunk.length; index += 1) {
+			const byte = chunk[index];
+			if (escaping) escaping = false;
+			else if (byte === BACKSLASH) {
+				if (chunk[index + 1] === SLASH) continue;
+				escaping = true;
+			}
+			chunk[length++] = byte;
+		}
+		// A copy, so that what reads the stream does not keep the longer chunk alive.
+		return length === chunk.length ? chunk : chunk.slice(0, length);
+	};
 }
 
 /** Text of a request or a fetched response, refused once it passes `maxBytes`, before it is buffered whole. */
@@ -32,8 +65,9 @@ export async function readArrayBufferBody(request: Request | Response, maxBytes:
  * Multipart parsing consumes the stream directly instead of retaining a second
  * full request ArrayBuffer alongside the parsed files.
  */
-async function consumeBody<T>(request: Request | Response, maxBytes: number, consume: (response: Response) => Promise<T>): Promise<T> {
-	assertRequestSize(request, maxBytes);
+async function consumeBody<T>(request: Request | Response, maxBytes: number, consume: (response: Response) => Promise<T>, unescape?: (chunk: Uint8Array) => Uint8Array): Promise<T> {
+	// Each "\/" is two bytes on the way for one that is held, so such a body may be twice the limit.
+	assertRequestSize(request, unescape ? 2 * maxBytes : maxBytes);
 	const reader = request.body?.getReader();
 	let bytes = 0, exceeded = false;
 	const body = reader ? new ReadableStream<Uint8Array>({
@@ -41,14 +75,15 @@ async function consumeBody<T>(request: Request | Response, maxBytes: number, con
 			try {
 				const part = await reader.read();
 				if (part.done) { controller.close(); return; }
-				bytes += part.value.byteLength;
+				const chunk = unescape ? unescape(part.value) : part.value;
+				bytes += chunk.byteLength;
 				if (bytes > maxBytes) {
 					exceeded = true;
 					void reader.cancel().catch(() => {});
 					controller.error(new RequestBodyTooLargeError("Request body is too large"));
 					return;
 				}
-				controller.enqueue(part.value);
+				controller.enqueue(chunk);
 			} catch (error) { controller.error(error); }
 		},
 		cancel(reason) { return reader.cancel(reason); },
