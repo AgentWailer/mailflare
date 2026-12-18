@@ -84,8 +84,9 @@ test('reading while no counters are mounted invalidates their cached values; fai
 test('a late counts request cannot overwrite an optimistic read during the refresh debounce',async t=>{
  const stale=deferred();let requests=0,unread=7;
  await mount(t,async url=>{if(url==='/api/messages/bulk'){unread=0;return Response.json({ok:true});}requests++;return requests===2?stale.promise:countResponse(unread);});
- await act(async()=>{window.dispatchEvent(new Event('focus'));await delay();});
- assert.equal(requests,2);
+ await act(async()=>window.dispatchEvent(new Event('focus')));
+ // The refresh waits for the debounce and then the counts gap, which grows with the first request's duration.
+ await waitFor(()=>requests===2);
  await act(async()=>window.dispatchEvent(new CustomEvent('mailflare:message-counts-delta',{detail:{mailboxId:'box',inboxUnreadDelta:-1}})));
  assert.equal(counter.counts.folders.inbox.unread,6);
  await act(async()=>stale.resolve(countResponse(7)));
@@ -122,8 +123,8 @@ test('counts and reader navigation reconcile on returning to a backgrounded app'
  await act(async()=>{window.dispatchEvent(new Event('mailflare:message-counts-changed'));await delay();});
  assert.equal(counter.counts.folders.inbox.unread,7);
  visibility='visible';
- await act(async()=>{document.dispatchEvent(new Event('visibilitychange'));await delay();});
- assert.equal(counter.counts.folders.inbox.unread,0);assert.equal(document.querySelector('[aria-live]').textContent,'2 of 6');
+ await act(async()=>document.dispatchEvent(new Event('visibilitychange')));
+ await waitFor(()=>counter.counts.folders.inbox.unread===0);assert.equal(document.querySelector('[aria-live]').textContent,'2 of 6');
  assert.equal(document.querySelector('button[aria-label="Newer email"]').disabled,false);
  await act(async()=>document.querySelector('button[aria-label="Newer email"]').click());assert.equal(window.__navigated,'/inbox/mail-1');
 });

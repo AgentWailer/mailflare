@@ -175,6 +175,7 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	const requestToken = getClientSessionToken();
 	const key = mailboxId ?? "all";
 	if (!force && messageCountsCache.has(key)) return messageCountsCache.get(key);
+	const clientGeneration = messageClientGeneration;
 	const pending = messageCountsRequests.get(key);
 	if (pending) {
 		// A request still waiting for its turn answers for every change made meanwhile.
@@ -182,10 +183,11 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 			pending.generation = messageCountsGeneration;
 			return pending.promise;
 		}
-		return pending.promise.catch(() => undefined).then(() => fetchMessageCounts(mailboxId, true));
+		return pending.promise.catch(() => undefined).then(() =>
+			clientGeneration === getMessageClientGeneration() ? fetchMessageCounts(mailboxId, true) : undefined,
+		);
 	}
 
-	const clientGeneration = messageClientGeneration;
 	const timing = messageCountsTiming.get(key);
 	const waitMs = timing ? timing.finishedAt + messageCountsGapMs(timing.durationMs) - Date.now() : 0;
 	const entry: { promise: Promise<MessageCounts | undefined>; generation: number; started: boolean } = {
@@ -196,6 +198,7 @@ export async function fetchMessageCounts(mailboxId?: string | null, force = fals
 	const request = (async () => {
 		if (waitMs > 0) {
 			await new Promise((resolve) => setTimeout(resolve, waitMs));
+			if (clientGeneration !== getMessageClientGeneration()) return undefined;
 			entry.started = true;
 		}
 		// Taken when the request leaves, so it stands for every change made before that.
