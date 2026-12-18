@@ -58,7 +58,14 @@ async function fixture(t) {
 	return { DB, provider, row: (sql, ...args) => DB.db.prepare(sql).get(...args) };
 }
 
-const post = (path, body) => new Request(`https://mailflare.test${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mailflare-Session': 'dev_synthetic' }, body: JSON.stringify(body) });
+// The app writes JSON with JSONSerialization, which puts every "/" as "\/". Base64 of a file can be all
+// slashes (bytes of 0xFF, a white area of a scan), so the request can be twice what JSON.stringify makes.
+// Apart from key order these are APIClient's bytes; URLSession sends their length as Content-Length.
+const appJson = body => JSON.stringify(body).replaceAll('/', '\\/');
+const post = (path, body) => {
+	const json = appJson(body);
+	return new Request(`https://mailflare.test${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(json)), 'X-Mailflare-Session': 'dev_synthetic' }, body: json });
+};
 // APIClient.fields(_:) for the draft, then send(_:draftId:attachments:) on top of it.
 const fields = { mailboxId: 'box', from: 'owner@example.test', to: 'maya@partner.test', cc: '', bcc: '', subject: 'Unterlagen', html: '<p>Anbei.</p>', text: 'Anbei.' };
 const pdf = new TextEncoder().encode('%PDF-1.4 synthetic attachment');
@@ -90,7 +97,8 @@ test('a message with an attachment written in the app is delivered with the file
 test('a file the server cannot read is refused as a bad request, nothing goes out and the draft stays', async t => {
 	const f = await fixture(t);
 	const draftId = (await (await app.createDraft(post('/api/drafts', { ...fields, requestId: 'c0ffee00-0000-4000-8000-000000000002' }))).json()).draft.id;
-	for (const attachments of [[{ filename: 'Unterlagen.pdf', type: 'application/pdf' }], [{ filename: 'Unterlagen.pdf', type: 'application/pdf', contentBase64: '%%%' }]]) {
+	for (const contentBase64 of [undefined, '%%%', ' \r\n ']) {
+		const attachments = [{ filename: 'Unterlagen.pdf', type: 'application/pdf', contentBase64 }];
 		const sent = await app.sendRoute(post('/api/send', { ...sendBody(draftId), attachments }));
 		assert.equal(sent.status, 400, JSON.stringify(attachments));
 	}
@@ -98,16 +106,28 @@ test('a file the server cannot read is refused as a bad request, nothing goes ou
 	assert.equal(f.row('SELECT status FROM messages WHERE id=?', draftId).status, 'draft');
 });
 
-test('files up to the 25 MB total still fit once the app encodes them as base64, and more is refused by that limit', async t => {
+test('files up to the 25 MB total arrive whatever they contain, and more is refused by that limit', async t => {
 	const f = await fixture(t);
-	// The app takes up to ten files of 10 MB each; base64 makes them a third larger on the way.
-	const files = (count, bytes) => Array.from({ length: count }, (_, index) => ({ filename: `Scan-${index}.pdf`, type: 'application/pdf', contentBase64: Buffer.alloc(bytes, index + 1).toString('base64') }));
+	// The app takes up to ten files of 10 MB each. Bytes of 0xFF are the worst case: their base64 is all
+	// slashes, so the app's request is 2.7 times the size of the files.
+	const files = (...sizes) => sizes.map((bytes, index) => ({ filename: `Scan-${index}.pdf`, type: 'application/pdf', contentBase64: Buffer.alloc(bytes, 0xff).toString('base64') }));
 	const draft = async requestId => (await (await app.createDraft(post('/api/drafts', { ...fields, requestId }))).json()).draft.id;
-	const within = await app.sendRoute(post('/api/send', { ...sendBody(await draft('c0ffee00-0000-4000-8000-000000000003')), attachments: files(3, 8_000_000) }));
+	const within = await app.sendRoute(post('/api/send', { ...sendBody(await draft('c0ffee00-0000-4000-8000-000000000003')), attachments: files(10_000_000, 10_000_000, 5_000_000) }));
 	assert.equal(within.status, 200, JSON.stringify(await within.clone().json()));
-	assert.deepEqual(f.provider[0].attachments.map(file => file.content.byteLength), [8_000_000, 8_000_000, 8_000_000]);
-	const beyond = await app.sendRoute(post('/api/send', { ...sendBody(await draft('c0ffee00-0000-4000-8000-000000000004')), attachments: files(3, 9_000_000) }));
+	assert.deepEqual(f.provider[0].attachments.map(file => file.content.byteLength), [10_000_000, 10_000_000, 5_000_000]);
+	assert.ok(f.provider[0].attachments.every(file => new Uint8Array(file.content).every(byte => byte === 0xff)), 'the provider gets the bytes of the files');
+	const beyond = await app.sendRoute(post('/api/send', { ...sendBody(await draft('c0ffee00-0000-4000-8000-000000000004')), attachments: files(9_000_000, 9_000_000, 9_000_000) }));
 	assert.equal(beyond.status, 400);
 	assert.match((await beyond.json()).error, /25 MB total limit/, 'the app can tell the user which limit the message passed');
 	assert.equal(f.provider.length, 1);
+});
+
+test('a request larger than the server holds is refused as too large before it is read whole', async t => {
+	const f = await fixture(t);
+	const draftId = (await (await app.createDraft(post('/api/drafts', { ...fields, requestId: 'c0ffee00-0000-4000-8000-000000000005' }))).json()).draft.id;
+	// Four files of 10 MB without a slash in their base64: 53 MB of JSON, more than the 40 MiB the server reads.
+	const attachments = Array.from({ length: 4 }, (_, index) => ({ filename: `Scan-${index}.pdf`, type: 'application/pdf', contentBase64: Buffer.alloc(10_000_000, index + 1).toString('base64') }));
+	const sent = await app.sendRoute(post('/api/send', { ...sendBody(draftId), attachments }));
+	assert.equal(sent.status, 413);
+	assert.equal(f.provider.length, 0);
 });
