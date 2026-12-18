@@ -12,7 +12,7 @@ import { moveMessagesToCustomFolder } from "./dashboard-nav-utils";
 import { useLabelOrder } from "./use-label-order";
 import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const LabelActions = lazyWithReload(() => import("./label-actions").then(module => module.LabelActions));
+const LabelActions = lazyWithReload(() => import("./label-actions").then(module => module.LabelActions), () => null);
 
 const memoryPreferences = new Map<string, string>();
 const EVENT = "mailflare:label-groups-changed";

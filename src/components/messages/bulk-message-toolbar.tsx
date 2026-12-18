@@ -13,7 +13,7 @@ import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
 import type { BulkMessageToolbarProps } from "./types";
 import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const MailOrganizationButton = lazyWithReload(() => import("./mail-organization-button").then(module => module.MailOrganizationButton));
+const MailOrganizationButton = lazyWithReload(() => import("./mail-organization-button").then(module => module.MailOrganizationButton), () => null);
 
 const menuItemClass = "flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm text-neutral-700 outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-neutral-100";
 const menuLabelClass = "mt-1 px-3 pb-1 pt-2 text-sm font-medium text-neutral-500";

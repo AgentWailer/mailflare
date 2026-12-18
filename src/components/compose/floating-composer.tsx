@@ -5,9 +5,10 @@ import { Suspense } from "react";
 import { X } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { useCompose } from "@/components/compose/compose-context";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
 import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const ComposeForm = lazyWithReload(() => import("./compose-form").then(module => module.ComposeForm));
+const ComposeForm = lazyWithReload(() => import("./compose-form").then(module => module.ComposeForm), ({ onClose }) => <LoadFailedDialog onClose={onClose} />);
 
 export function FloatingComposer() {
 	const { open, draftId, prefill, composeId, freshReply, closeComposer } = useCompose();

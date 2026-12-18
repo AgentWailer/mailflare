@@ -62,9 +62,10 @@ import { SidebarFooter } from "./sidebar-footer";
 import { SidebarHeader } from "./sidebar-header";
 import { SidebarScaffold } from "./sidebar-scaffold";
 import { useSidebar } from "./sidebar-state";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
 import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const LabelRenameDialog = lazyWithReload(() => import("./label-rename-dialog").then(module => module.LabelRenameDialog));
+const LabelRenameDialog = lazyWithReload(() => import("./label-rename-dialog").then(module => module.LabelRenameDialog), ({ onClose }) => <LoadFailedDialog onClose={onClose} />);
 
 const links = [
   { href: "/compose", labelKey: "navigation.compose", icon: MailPlus, primary: true },

@@ -20,6 +20,7 @@ import type { BulkMessageAction } from "@/app/api/messages/bulk/types";
 import type { MessageActionsProps, ReplyMode } from "./types";
 import { getPermanentDeleteConfirmText, supportsPermanentDelete } from "@/lib/messages/permanent-delete-utils";
 import { announceMessageAction } from "@/lib/status-announcer";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
 import { lazyWithReload } from "@/lib/lazy-with-reload";
 import {
 	blockMessageContact,
@@ -36,9 +37,9 @@ import {
 	runSingleMessageAction,
 } from "./utils";
 
-const MessageSourceDialog = lazyWithReload(() => import("@/components/messages/message-source-dialog").then(module => module.MessageSourceDialog));
-const MessageSnoozeDialog = lazyWithReload(() => import("./message-snooze-dialog").then(module => module.MessageSnoozeDialog));
-const InboxRules = lazyWithReload(() => import("@/components/settings/inbox-rules").then(module => module.InboxRules));
+const MessageSourceDialog = lazyWithReload(() => import("@/components/messages/message-source-dialog").then(module => module.MessageSourceDialog), ({ onOpenChange }) => <LoadFailedDialog onClose={() => onOpenChange(false)} />);
+const MessageSnoozeDialog = lazyWithReload(() => import("./message-snooze-dialog").then(module => module.MessageSnoozeDialog), ({ onOpenChange }) => <LoadFailedDialog onClose={() => onOpenChange(false)} />);
+const InboxRules = lazyWithReload(() => import("@/components/settings/inbox-rules").then(module => module.InboxRules), props => <LoadFailedDialog onClose={props?.onClose} />);
 
 export function MessageActions({
 	messageId,

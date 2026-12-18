@@ -25,10 +25,11 @@ import { useCompose } from "@/components/compose/compose-context";
 import type { ShortcutDefinition, CommandItem } from "./types";
 import { useHotkeys } from "./use-hotkeys";
 import { useShortcutsEnabled } from "./use-shortcuts-enabled";
+import { LoadFailedDialog } from "@/components/load-failed-notice";
 import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const CommandPalette = lazyWithReload(() => import("./command-palette").then(module => module.CommandPalette));
-const ShortcutsHelpDialog = lazyWithReload(() => import("./shortcuts-help-dialog").then(module => module.ShortcutsHelpDialog));
+const CommandPalette = lazyWithReload(() => import("./command-palette").then(module => module.CommandPalette), ({ onClose }) => <LoadFailedDialog onClose={onClose} />);
+const ShortcutsHelpDialog = lazyWithReload(() => import("./shortcuts-help-dialog").then(module => module.ShortcutsHelpDialog), ({ onClose }) => <LoadFailedDialog onClose={onClose} />);
 
 interface ShortcutsContextValue {
   shortcutsEnabled: boolean;
