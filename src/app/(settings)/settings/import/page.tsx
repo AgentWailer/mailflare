@@ -276,10 +276,6 @@ export default function SettingsImportPage() {
                   </div>
                 )}
               </div>
-              {/* <p className="text-xs leading-5 text-neutral-500">
-            Select Folders to import every source IMAP folder into matching
-            Mailflare folders.
-          </p> */}
             </div>
 
             {activeTab === "file" ? (

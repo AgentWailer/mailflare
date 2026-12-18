@@ -422,9 +422,6 @@ export default function DomainsPage() {
         </Dialog>
       </div>
       <section className="space-y-3">
-        {/* <div className="flex items-center justify-between">
-					<span className="text-sm text-neutral-500">{(data?.domains ?? []).length} total</span>
-				</div> */}
         {isLoading && (
           <SectionRowSkeleton />
         )}

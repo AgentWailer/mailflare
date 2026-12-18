@@ -227,11 +227,6 @@ export default function MailboxesPage() {
 				</Dialog>
 			</div>
 			<section className="space-y-3">
-				{/* <div className="flex items-center justify-between">
-					<span className="text-sm text-neutral-500">
-						{(mailboxes.data?.mailboxes ?? []).length} total
-					</span>
-				</div> */}
 				{mailboxes.isLoading && (
 					<SectionRowSkeleton />
 				)}
