@@ -112,7 +112,7 @@ async function consumeBody<T>(request: Request | Response, maxBytes: number, con
 					return;
 				}
 				// An unescaped chunk is a view of a longer one; copy it once it is known to fit, so the longer one can go.
-				controller.enqueue(unescape && chunk.byteLength !== chunk.buffer.byteLength ? chunk.slice() : chunk);
+				controller.enqueue(unescape && chunk.byteLength !== chunk.buffer.byteLength ? Uint8Array.from(chunk) : chunk);
 				if (part.done) controller.close();
 			} catch (error) { controller.error(error); }
 		},
