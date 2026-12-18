@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useLanguage } from "./language-provider";
 import { folderColorKeys } from "@/lib/folders/color-keys";
 import type { TranslationKey } from "@/lib/i18n/types";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Archive,
@@ -62,8 +62,9 @@ import { SidebarFooter } from "./sidebar-footer";
 import { SidebarHeader } from "./sidebar-header";
 import { SidebarScaffold } from "./sidebar-scaffold";
 import { useSidebar } from "./sidebar-state";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const LabelRenameDialog = lazy(() => import("./label-rename-dialog").then(module => ({ default: module.LabelRenameDialog })));
+const LabelRenameDialog = lazyWithReload(() => import("./label-rename-dialog").then(module => module.LabelRenameDialog));
 
 const links = [
   { href: "/compose", labelKey: "navigation.compose", icon: MailPlus, primary: true },

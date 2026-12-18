@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useSyncExternalStore } from "react";
+import { Suspense, useSyncExternalStore } from "react";
 import { ChevronDown, ChevronRight, Folder } from "lucide-react";
 import type { CustomFolder } from "./dashboard-nav-types";
 import { useLanguage } from "./language-provider";
@@ -10,8 +10,9 @@ import { ReorderableList } from "./reorderable-list";
 import { getLabelPath, visibleLabelGroups } from "@/lib/folders/hierarchy";
 import { moveMessagesToCustomFolder } from "./dashboard-nav-utils";
 import { useLabelOrder } from "./use-label-order";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const LabelActions = lazy(() => import("./label-actions").then(module => ({ default: module.LabelActions })));
+const LabelActions = lazyWithReload(() => import("./label-actions").then(module => module.LabelActions));
 
 const memoryPreferences = new Map<string, string>();
 const EVENT = "mailflare:label-groups-changed";

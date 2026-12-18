@@ -1,12 +1,13 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
 import { X } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { useCompose } from "@/components/compose/compose-context";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const ComposeForm = lazy(() => import("./compose-form").then(module => ({ default: module.ComposeForm })));
+const ComposeForm = lazyWithReload(() => import("./compose-form").then(module => module.ComposeForm));
 
 export function FloatingComposer() {
 	const { open, draftId, prefill, composeId, freshReply, closeComposer } = useCompose();

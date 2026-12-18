@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { ArrowDownToLine, FileWarning, WalletCards } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -20,9 +20,10 @@ import {
 	getAttachmentFileUrl,
 	getAttachmentPreviewKind,
 } from "./message-attachment-viewer-utils";
+import { lazyWithReload } from "@/lib/lazy-with-reload";
 
-const PdfAttachmentPreview = lazy(() => import("./pdf-attachment-preview"));
-const AttachmentRiskNotice = lazy(() => import("./attachment-risk-notice"));
+const PdfAttachmentPreview = lazyWithReload(() => import("./pdf-attachment-preview").then(module => module.default));
+const AttachmentRiskNotice = lazyWithReload(() => import("./attachment-risk-notice").then(module => module.default));
 
 /** A download link, or a disabled button while a flagged file waits for the user's agreement. */
 function DownloadLink({ href, filename, children, className, label, variant }: { href: string | null; filename: string; children: ReactNode; className?: string; label?: string; variant?: "ghost" }) {
