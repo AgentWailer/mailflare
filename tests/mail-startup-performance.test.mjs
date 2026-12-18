@@ -45,9 +45,51 @@ test('simultaneous forced counter refreshes share one in-flight query',async t=>
 });
 
 test('invalidations during a counter query schedule exactly one fresh follow-up without stale cache',async t=>{
- const resolvers=[];let calls=0;reset(t,()=>{calls++;return new Promise(resolve=>resolvers.push(resolve));});const old=app.fetchMessageCounts('box');app.clearMessageCountsCache();const a=app.fetchMessageCounts('box',true),b=app.fetchMessageCounts('box',true);assert.equal(calls,1);
- resolvers[0](Response.json({counts:{version:1}}));await old;await pause(0);assert.equal(calls,2);resolvers[1](Response.json({counts:{version:2}}));assert.deepEqual(await Promise.all([a,b]),[{version:2},{version:2}]);assert.deepEqual(await app.fetchMessageCounts('box'),{version:2});assert.equal(calls,2);
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+ const resolvers=[];
+ reset(t,()=>new Promise(resolve=>resolvers.push(resolve)));
+ const old=app.fetchMessageCounts('box');
+ app.clearMessageCountsCache();
+ const a=app.fetchMessageCounts('box',true),b=app.fetchMessageCounts('box',true);
+ assert.equal(resolvers.length,1);
+ // A 10 ms request schedules an 80 ms gap. Let the promise continuations arm the timer.
+ t.mock.timers.tick(10);
+ resolvers[0](Response.json({counts:{version:1}}));
+ await old;
+ await new Promise(resolve=>setImmediate(resolve));
+ t.mock.timers.tick(79);
+ assert.equal(resolvers.length,1);
+ t.mock.timers.tick(1);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(resolvers.length,2);
+ resolvers[1](Response.json({counts:{version:2}}));
+ assert.deepEqual(await Promise.all([a,b]),[{version:2},{version:2}]);
+ assert.deepEqual(await app.fetchMessageCounts('box'),{version:2});
+ assert.equal(resolvers.length,2);
 });
+
+for(const phase of ['in flight','waiting for the gap']){
+ test('switching accounts discards a counter follow-up '+phase,async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+  let calls=0;
+  reset(t,async()=>Response.json({counts:{version:++calls}}));
+  const old=app.fetchMessageCounts('box');
+  app.clearMessageCountsCache();
+  const followUp=app.fetchMessageCounts('box',true);
+  t.mock.timers.tick(10);
+  if(phase==='waiting for the gap'){
+   await old;
+   await new Promise(resolve=>setImmediate(resolve));
+  }
+  localStorage.setItem('mailflare-session-token','new-account');
+  app.clearMessageClientState();
+  await old;
+  t.mock.timers.tick(80);
+  assert.equal(await followUp,undefined);
+  assert.equal(calls,1);
+  assert.deepEqual(await app.fetchMessageCounts('box'),{version:2});
+ });
+}
 
 test('an account change starts its own counters without waiting for the old account query',async t=>{
  const resolvers=[];let calls=0;reset(t,()=>{calls++;return new Promise(resolve=>resolvers.push(resolve));});const old=app.fetchMessageCounts('box');app.clearMessageClientState();localStorage.setItem('mailflare-session-token','new-account');const current=app.fetchMessageCounts('box');assert.equal(calls,2);
