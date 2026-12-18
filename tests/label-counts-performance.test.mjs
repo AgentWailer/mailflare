@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { build } from "esbuild";
 import { readFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { and, count, eq, inArray } from "drizzle-orm";
 
@@ -51,7 +51,7 @@ const OLD_LABEL_SQL = (scope) => `select "message_labels"."folder_id" as id, cou
 const OLD_ROWS_SQL = (scope) => `select "mailbox_id", "folder_id", "category", "direction", "status", "read", "starred", "snoozed_until", count(*) from "messages" where (${scope} and ("messages"."status" NOT IN ('draft', 'template') OR EXISTS (SELECT 1 FROM "messages" "own" WHERE "own"."id" = "messages"."id" AND "own"."user_id" = ?))) group by "messages"."mailbox_id", "messages"."folder_id", "messages"."category", "messages"."direction", "messages"."status", "messages"."read", "messages"."starred", "messages"."snoozed_until"`;
 
 const previous = join(directory, "before-summaries");
-cpSync(join(root, "drizzle/migrations"), previous, { recursive: true, filter: path => !path.endsWith("0090_mail_summaries.sql") });
+cpSync(join(root, "drizzle/migrations"), previous, { recursive: true, filter: path => !path.endsWith(".sql") || basename(path) < "0090" });
 
 async function database(t, migrations = join(root, "drizzle/migrations")) {
 	const DB = new app.SqliteDatabase(":memory:");

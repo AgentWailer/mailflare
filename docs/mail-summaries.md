@@ -9,13 +9,18 @@ mailbox grants still uses the source rows.
   labels. This lets cascading label removal subtract the old contribution.
 - `mail_count_groups` stores the multiplicity of each combination. Private drafts
   and templates include the author in the key. Snooze times remain timestamps
-  so counts change when the clock advances.
+  so counts change when the clock advances. Each distinct snooze time therefore
+  keeps its own group, also after the snooze has run out.
 - `mail_inbox_heads` and `mail_inbox_sizes` store the newest unsnoozed member per
   thread and the exact number of those threads per mailbox. The query merges
-  elapsed snoozes at read time. Other categories, combined mailboxes, search and
-  additional filters use the general query. Page hydration rechecks the full scope.
+  elapsed snoozes at read time from `mail_expired_snoozes`, which 0091 limits to
+  snoozed mail that the primary inbox policy still shows. A returned snooze costs
+  every page until it leaves the inbox or is unsnoozed. Other categories, combined
+  mailboxes, search and additional filters use the general query. Page hydration
+  rechecks the full scope.
 
-The migration, triggers and query must agree with the inbox policy in
+The migrations (including the `mail_expired_snoozes` predicate of 0091), triggers
+and query must agree with the inbox policy in
 `src/lib/mail-sorting/categories.ts`. If that policy changes, migrate the derived
 data and test both directions of membership changes.
 

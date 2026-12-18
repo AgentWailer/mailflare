@@ -84,6 +84,10 @@ recovering data to replacement resources.
    Check the [summary validation procedure](mail-summaries.md) after migration.
    No changes to existing mail or credentials are required.
 
+   `0091_inbox_expired_snoozes` only rebuilds the `mail_expired_snoozes` index, so
+   apply it before or after the code deploys. It reads `messages` once and writes no
+   mail rows. An inbox request that finds no index uses the general query.
+
    ```sh
    npx wrangler d1 migrations list DB --remote
    npm run db:migrate:remote
