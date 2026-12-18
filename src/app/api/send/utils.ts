@@ -5,6 +5,8 @@ import { sendEmailSchema } from "@/lib/validators";
 import type { SendRequestPayload } from "./types";
 
 const MAX_SEND_REQUEST_SIZE = 30 * 1024 * 1024;
+// Base64 makes files a third larger: room for the 25 MB attachment total and the body, as /api/v1/send allows.
+const MAX_JSON_SEND_REQUEST_SIZE = 40 * 1024 * 1024;
 
 function getOptionalFormValue(form: FormData, key: string): string | undefined {
 	const value = form.get(key);
@@ -13,7 +15,7 @@ function getOptionalFormValue(form: FormData, key: string): string | undefined {
 
 export async function parseSendRequest(request: Request): Promise<SendRequestPayload> {
 	if (!request.headers.get("content-type")?.includes("multipart/form-data")) {
-		const { attachments, ...fields } = await readJsonBody<Omit<SendRequestPayload, "attachments"> & { attachments?: unknown }>(request, MAX_SEND_REQUEST_SIZE);
+		const { attachments, ...fields } = await readJsonBody<Omit<SendRequestPayload, "attachments"> & { attachments?: unknown }>(request, MAX_JSON_SEND_REQUEST_SIZE);
 		// JSON carries files as base64, as the iPhone app and /api/v1/send send them.
 		const files = sendEmailSchema.shape.attachments.parse(attachments) ?? [];
 		return { ...fields, attachments: files.map(file => ({ filename: file.filename, type: file.type, content: decodeBase64Content(file.contentBase64), disposition: "attachment" })) };
