@@ -94,12 +94,6 @@ export type MessageSelectionControl = {
 	setSelectedMessages: Dispatch<SetStateAction<SelectedMessage[]>>;
 };
 
-export type BulkMessageSelectionPaneProps = {
-	folder?: MessageFolder;
-	selectedMessages: SelectedMessage[];
-	onClearSelection: () => void;
-};
-
 export type PageRange = {
 	start: number;
 	end: number;

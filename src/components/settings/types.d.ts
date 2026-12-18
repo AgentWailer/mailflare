@@ -104,17 +104,3 @@ export type ProfileAvatarFormProps = {
 	name?: string;
 	colorSeed?: string;
 };
-
-export type CurrentMailboxFormResponse = {
-	mailbox?: {
-		id: string;
-		domainId: string;
-		localPart: string;
-		hostname: string;
-		displayName: string | null;
-		signature?: string | null;
-		hasAvatar?: boolean;
-		isPrimary?: boolean;
-	};
-	error?: unknown;
-};
