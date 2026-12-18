@@ -1,0 +1,99 @@
+// The iPhone app sends a written message as JSON: a server draft first (POST /api/drafts with the
+// message id as requestId), then POST /api/send with draftId and its files as base64
+// (ios/MailflareKit/Sources/MailflareKit/API/APIClient.swift). Real routes, real sendEmail and
+// storage over local SQLite with the actual migrations; only the provider is a probe.
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+const root = process.cwd(), dir = mkdtempSync(join(root, 'node_modules', 'app-send-attachments-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
+const auth = join(dir, 'auth.ts');
+writeFileSync(auth, 'export const requireUser=async()=>globalThis.__appSendUser;export const getCurrentUser=requireUser;export const resolveCurrentUser=async()=>({user:globalThis.__appSendUser});');
+const mocks = {
+	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>({provider:"resend"});export const sendThroughProvider=async(_env,_provider,message)=>{globalThis.__appSendProvider.push(message);return {messageId:"<provider-1@example.test>"};};',
+	'@/lib/email/webhooks': 'export const dispatchWebhooks=async()=>{};',
+	'@/lib/mailboxes/audit': 'export const createAuditLog=async()=>{};',
+	'@/lib/contacts/gravatar': 'export const importGravatarAvatar=async()=>null;',
+};
+await build({
+	stdin: { contents: `
+		export {SqliteDatabase} from './server/runtime/sqlite-database';
+		export {applyMigrations} from './server/runtime/migrate';
+		export {POST as createDraft} from './src/app/api/drafts/route';
+		export {POST as sendRoute} from './src/app/api/send/route';
+	`, resolveDir: root },
+	outfile: join(dir, 'entry.mjs'), bundle: true, format: 'esm', platform: 'node', packages: 'external', tsconfig: 'tsconfig.json',
+	alias: { '@/lib/auth/cookies': auth, 'cloudflare:workers': './server/runtime/cloudflare-workers.ts', 'next/headers': 'next/headers.js', 'next/server': 'next/server.js' },
+	plugins: [{ name: 'no-external-delivery', setup(b) {
+		b.onResolve({ filter: /^@\/lib\/(email\/(outbound-provider|webhooks)|mailboxes\/audit|contacts\/gravatar)$/ }, args => ({ path: args.path, namespace: 'mock' }));
+		b.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ contents: mocks[args.path], loader: 'js' }));
+	} }],
+	logLevel: 'silent',
+});
+const app = await import(pathToFileURL(join(dir, 'entry.mjs')).href);
+
+async function fixture(t) {
+	const DB = new app.SqliteDatabase(':memory:');
+	t.after(() => DB.db.close());
+	await app.applyMigrations(DB, join(root, 'drizzle/migrations'));
+	DB.db.exec(`INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES('owner','owner@example.test','x','Owner','user',1);
+	INSERT INTO domains(id,user_id,hostname,zone_id,status,created_at) VALUES('domain','owner','example.test','zone','active',1);
+	INSERT INTO mailboxes(id,user_id,domain_id,local_part,type,created_at) VALUES('box','owner','domain','owner','personal',1);`);
+	const objects = new Map(), provider = [];
+	const env = { DB, BUCKET: {
+		get: async key => objects.has(key) ? { body: new Response(objects.get(key)).body, arrayBuffer: async () => objects.get(key).slice(0) } : null,
+		head: async key => objects.has(key) ? { size: objects.get(key).byteLength } : null,
+		put: async (key, value) => { objects.set(key, value instanceof Blob ? await value.arrayBuffer() : value); },
+		delete: async keys => { for (const key of [keys].flat()) objects.delete(key); },
+		list: async () => ({ objects: [], truncated: false }),
+	} };
+	globalThis.__mailflareNodeEnv = env;
+	globalThis.__appSendUser = { id: 'owner', role: 'user', email: 'owner@example.test' };
+	globalThis.__appSendProvider = provider;
+	t.after(() => { delete globalThis.__mailflareNodeEnv; delete globalThis.__appSendUser; delete globalThis.__appSendProvider; });
+	return { DB, provider, row: (sql, ...args) => DB.db.prepare(sql).get(...args) };
+}
+
+const post = (path, body) => new Request(`https://mailflare.test${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mailflare-Session': 'dev_synthetic' }, body: JSON.stringify(body) });
+// APIClient.fields(_:) for the draft, then send(_:draftId:attachments:) on top of it.
+const fields = { mailboxId: 'box', from: 'owner@example.test', to: 'maya@partner.test', cc: '', bcc: '', subject: 'Unterlagen', html: '<p>Anbei.</p>', text: 'Anbei.' };
+const pdf = new TextEncoder().encode('%PDF-1.4 synthetic attachment');
+const sendBody = draftId => ({ ...fields, to: ['maya@partner.test'], cc: undefined, bcc: undefined, draftId,
+	attachments: [{ filename: 'Unterlagen.pdf', type: 'application/pdf', contentBase64: Buffer.from(pdf).toString('base64') }] });
+
+test('a message with an attachment written in the app is delivered with the file, once', async t => {
+	const f = await fixture(t);
+	const created = await app.createDraft(post('/api/drafts', { ...fields, requestId: 'c0ffee00-0000-4000-8000-000000000001' }));
+	assert.equal(created.status, 200, JSON.stringify(await created.clone().json()));
+	const draftId = (await created.json()).draft.id;
+
+	const sent = await app.sendRoute(post('/api/send', sendBody(draftId)));
+	assert.equal(sent.status, 200, JSON.stringify(await sent.clone().json()));
+	assert.equal(f.provider.length, 1);
+	const [file] = f.provider[0].attachments;
+	assert.deepEqual([file.filename, file.type], ['Unterlagen.pdf', 'application/pdf']);
+	assert.deepEqual(new Uint8Array(file.content), pdf, 'the provider gets the bytes the app read from the file');
+	const { messageId } = await sent.json();
+	assert.equal(f.row('SELECT status FROM messages WHERE id=?', messageId).status, 'sent');
+	assert.deepEqual({ ...f.row('SELECT filename, size FROM message_attachments WHERE message_id=?', messageId) }, { filename: 'Unterlagen.pdf', size: pdf.byteLength }, 'Sent shows the file');
+
+	// The answer was lost and the app tries again: the draft went with the send, so nothing goes twice.
+	const retry = await app.sendRoute(post('/api/send', sendBody(draftId)));
+	assert.equal(retry.status, 404);
+	assert.equal(f.provider.length, 1);
+});
+
+test('a file the server cannot read is refused as a bad request, nothing goes out and the draft stays', async t => {
+	const f = await fixture(t);
+	const draftId = (await (await app.createDraft(post('/api/drafts', { ...fields, requestId: 'c0ffee00-0000-4000-8000-000000000002' }))).json()).draft.id;
+	for (const attachments of [[{ filename: 'Unterlagen.pdf', type: 'application/pdf' }], [{ filename: 'Unterlagen.pdf', type: 'application/pdf', contentBase64: '%%%' }]]) {
+		const sent = await app.sendRoute(post('/api/send', { ...sendBody(draftId), attachments }));
+		assert.equal(sent.status, 400, JSON.stringify(attachments));
+	}
+	assert.equal(f.provider.length, 0);
+	assert.equal(f.row('SELECT status FROM messages WHERE id=?', draftId).status, 'draft');
+});
