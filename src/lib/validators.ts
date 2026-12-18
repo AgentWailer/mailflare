@@ -37,7 +37,8 @@ export const sendEmailSchema = z.object({
 			z.object({
 					filename: z.string().min(1).max(255),
 					type: z.string().min(1).max(255).default("application/octet-stream"),
-					contentBase64: z.string().min(1).max(14 * 1024 * 1024),
+					// Whitespace is dropped when the file is decoded, so only whitespace would be an empty file.
+					contentBase64: z.string().max(14 * 1024 * 1024).regex(/\S/, "Attachment content is empty"),
 			}),
 		)
 		.max(10)
