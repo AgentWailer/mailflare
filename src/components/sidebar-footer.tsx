@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import packageJson from "../../package.json";
 import { useSidebar } from "./sidebar-state";
 import { useShortcuts } from "./shortcuts";
 import { Keyboard, Settings } from "lucide-react";
@@ -43,12 +42,12 @@ export function PoweredBy({ className = "px-1" }: { className?: string }) {
       <p className={`${className} text-[11px] text-neutral-400`}>
         {t("navigation.poweredBy")}{" "}
         <a
-          href={`https://mailflare.co/?ref=${typeof window !== "undefined" ? location.hostname : ""}&v=${packageJson.version}`}
+          href={`https://mailflare.co/?ref=${typeof window !== "undefined" ? location.hostname : ""}&v=${process.env.MAILFLARE_VERSION}`}
           target="_blank"
           className="hover:underline text-neutral-500"
           rel="noreferrer"
         >
-          Mailflare v{packageJson.version}
+          Mailflare v{process.env.MAILFLARE_VERSION}
         </a>
       </p>
 	);
