@@ -17,7 +17,7 @@ writeFileSync(auth, 'export const requireUser=async()=>globalThis.__linkUser;exp
 const headersMock = join(dir, 'headers.ts');
 writeFileSync(headersMock, 'export const cookies=async()=>({get:name=>globalThis.__linkCookies?.[name]===undefined?undefined:{name,value:globalThis.__linkCookies[name]}});export const headers=async()=>new Headers(globalThis.__linkHeaders??{});');
 const mocks = {
-	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>{if(globalThis.__linkProviderFailures>0){globalThis.__linkProviderFailures--;throw new Error("Synthetic provider setup failure");}return {provider:globalThis.__linkProviderName};};export const sendThroughProvider=async(_env,provider,message)=>{if(globalThis.__linkSendFailures>0){globalThis.__linkSendFailures--;throw new Error("Synthetic provider timeout");}globalThis.__linkProvider.push({provider:provider.provider,...message});return {messageId:"<provider-1@example.test>"};};',
+	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>{if(globalThis.__linkProviderFailures>0){globalThis.__linkProviderFailures--;throw new Error("Synthetic provider setup failure");}return {provider:globalThis.__linkProviderName};};export const sendThroughProvider=async(_env,provider,message)=>{if(globalThis.__linkSendFailures>0){globalThis.__linkSendFailures--;globalThis.__linkOnSendFailure?.();throw new Error("Synthetic provider timeout");}globalThis.__linkProvider.push({provider:provider.provider,...message});return {messageId:"<provider-1@example.test>"};};',
 	'@/lib/email/webhooks': 'export const dispatchWebhooks=async()=>{};',
 	'@/lib/mailboxes/audit': 'export const createAuditLog=async()=>{};',
 	'@/lib/contacts/gravatar': 'export const importGravatarAvatar=async()=>null;',
@@ -78,7 +78,7 @@ async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = 
 	globalThis.__linkProvider = sent;
 	globalThis.__linkProviderName = provider;
 	globalThis.__linkCookies = {};
-	t.after(() => { for (const key of ['__linkProviderFailures', '__linkSendFailures', '__mailflareNodeEnv', '__linkUser', '__linkProvider', '__linkProviderName', '__linkCookies']) delete globalThis[key]; });
+	t.after(() => { for (const key of ['__linkProviderFailures', '__linkSendFailures', '__linkOnSendFailure', '__mailflareNodeEnv', '__linkUser', '__linkProvider', '__linkProviderName', '__linkCookies']) delete globalThis[key]; });
 	const row = (sql, ...args) => DB.db.prepare(sql).get(...args);
 	let requests = 0;
 	const draft = async () => {
@@ -103,6 +103,7 @@ const post = (path, body) => new Request(`https://mailflare.test${path}`, { meth
 const send = (draftId, extra = {}) => app.sendRoute(post('/api/send', { ...fields, to: ['maya@partner.test'], cc: undefined, bcc: undefined, draftId, ...extra }));
 const ok = async response => { assert.equal(response.status, 200, JSON.stringify(await response.clone().json())); return response.json(); };
 const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 60_000, `${label}: ${new Date(actual).toISOString()} vs ${new Date(expected).toISOString()}`);
+const reopen = async draftId => (await ok(await app.getDraft(new Request(`https://mailflare.test/api/drafts/${draftId}`), { params: Promise.resolve({ id: draftId }) }))).draft;
 
 test('a 60 MB draft file is linked and never read', async t => {
 	const f = await fixture(t);
@@ -311,6 +312,7 @@ test('the draft is gone after send and the linked object still exists', async t 
 	assert.equal(f.row('SELECT count(*) n FROM messages WHERE id=?', draftId).n, 0, 'the draft is gone');
 	assert.ok(f.objects.has(key), 'the linked object survives the draft removal');
 	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, messageId);
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files').n, 0, 'the draft\'s reference went with it, and the message owns, not references, its file');
 });
 
 test('a send that fails before the provider gives the linked file back to the draft, and the next send carries it', async t => {
@@ -324,6 +326,8 @@ test('a send that fails before the provider gives the linked file back to the dr
 	assert.deepEqual({ ...f.row('SELECT message_id, delivery FROM message_attachments WHERE id=?', 'att_big') }, { message_id: draftId, delivery: 'attached' }, 'the draft holds the file again');
 	assert.equal(f.row("SELECT count(*) n FROM messages WHERE status='failed'").n, 1);
 	assert.equal(f.DB.db.prepare('SELECT count(*) n FROM shared_links').get().n, 0);
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files').n, 0, 'the draft owns the file again and does not also reference it');
+	assert.deepEqual((await reopen(draftId)).attachments.map(file => [file.id, !!file.linked]), [['att_big', false]], 'the draft lists the file once, as its own');
 	const { messageId } = await ok(await send(draftId));
 	assert.equal(f.sent.length, 1);
 	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
@@ -517,7 +521,6 @@ test('removing a reference from a forward draft leaves the original untouched', 
 });
 
 // The provider call began and broke off: the mail may be out, with its link, so that message keeps the files.
-const reopen = async draftId => (await ok(await app.getDraft(new Request(`https://mailflare.test/api/drafts/${draftId}`), { params: Promise.resolve({ id: draftId }) }))).draft;
 
 test('a send whose outcome is unknown leaves the draft referencing its linked file, and sending it again carries the link', async t => {
 	const f = await fixture(t);
@@ -558,6 +561,78 @@ test('a forward whose send outcome is unknown keeps its references on the draft'
 	const { messageId } = await ok(await send(draft.id));
 	assert.match(f.sent[0].text, new RegExp(`/d/${linkToken(f, messageId)}`));
 	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
+});
+
+// Every write fails from the moment the provider call breaks off (a D1 outage at the worst time); reads still work.
+function failWritesAfterProviderFailure(f) {
+	const state = { down: false };
+	globalThis.__linkOnSendFailure = () => { state.down = true; };
+	const writes = /^\s*(insert|update|delete|replace)\b/i;
+	const refuse = sql => { if (state.down && writes.test(sql)) throw new Error('Synthetic D1 outage'); };
+	const DB = f.env.DB;
+	const wrap = (statement, sql) => new Proxy(statement, { get(target, name) {
+		const value = target[name];
+		if (name === 'bind') return (...args) => wrap(value.apply(target, args), sql);
+		if (['first', 'run', 'all', 'raw'].includes(name)) return async (...args) => { refuse(sql); return value.apply(target, args); };
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	f.env.DB = new Proxy(DB, { get(target, name) {
+		if (name === 'prepare') return sql => wrap(target.prepare(sql), sql);
+		if (name === 'batch') return async statements => { if (state.down) throw new Error('Synthetic D1 outage'); return target.batch(statements); };
+		const value = target[name];
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	return state;
+}
+
+test('when every write after a broken-off provider call fails, the draft still links its file on the next send', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	const key = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, bytes: 32, linkedRead: true });
+	const outage = failWritesAfterProviderFailure(f);
+	globalThis.__linkSendFailures = 1;
+	const failed = await send(draftId);
+	assert.equal(failed.status, 500, JSON.stringify(await failed.clone().json()));
+	assert.ok(outage.down, 'the outage began with the provider failure');
+	outage.down = false;
+	const first = f.row("SELECT id FROM messages WHERE id<>? AND direction='outbound'", draftId).id;
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, first, 'the message that may be out keeps the file');
+	assert.deepEqual((await reopen(draftId)).attachments.map(file => [file.id, file.linked, file.sourceMessageId]), [['att_big', true, first]], 'the draft references it without any write after the provider call');
+	const { messageId } = await ok(await send(draftId));
+	const token = linkToken(f, messageId);
+	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
+	assert.match(f.sent[0].text, new RegExp(`/d/${token}`));
+	f.unreadable.delete(key);
+	assert.equal((await filesGet(f.env, `/d/${token}/att_big`)).status, 200, 'the resend\'s link serves the file');
+});
+
+test('a forward that fails before the provider keeps exactly its one reference, and the failed message keeps none', async t => {
+	const f = await fixture(t, { provider: 'cloudflare' });
+	const original = await sentOriginal(f);
+	const { draft } = await forward(original.messageId);
+	globalThis.__linkProviderFailures = 1;
+	const failed = await send(draft.id);
+	assert.equal(failed.status, 500, JSON.stringify(await failed.clone().json()));
+	const refused = f.row("SELECT id FROM messages WHERE status='failed'").id;
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE message_id=?', refused).n, 0, 'the failed message gives its copy back');
+	assert.deepEqual(f.DB.db.prepare('SELECT attachment_id FROM message_linked_files WHERE message_id=?').all(draft.id).map(row => row.attachment_id), ['att_big']);
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, original.messageId, 'the original keeps its file');
+	const { messageId } = await ok(await send(draft.id));
+	assert.match(f.sent[0].text, new RegExp(`/d/${linkToken(f, messageId)}`));
+});
+
+test('deleting the draft after a send whose outcome is unknown never removes the file that message took', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	const key = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, bytes: 32, linkedRead: true });
+	globalThis.__linkSendFailures = 1;
+	assert.equal((await send(draftId)).status, 500);
+	const unknown = f.row("SELECT m.id FROM messages m JOIN outbound_jobs j ON j.message_id=m.id WHERE j.status='unknown'").id;
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), draftId, null);
+	assert.equal(f.row('SELECT count(*) n FROM messages WHERE id=?', draftId).n, 0, 'the draft is gone');
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, unknown, 'its reference was not an owned row');
+	assert.ok(f.objects.has(key), 'the object stays with the message that may be out');
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files').n, 0);
 });
 
 // Runs `step` once, right after the first statement on message_attachments has run: a concurrent send's batch

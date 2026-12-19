@@ -13,7 +13,7 @@ import { cleanupUnpublishedAttachments, loadMessageAttachmentContents, storeMess
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
-import { LinksUnavailableError, prepareLinkedAttachments, returnLinkedFilesToDraft, shareLinkedFilesWithDraft } from "@/lib/email/linked-attachments";
+import { LinksUnavailableError, prepareLinkedAttachments, returnLinkedFilesToDraft } from "@/lib/email/linked-attachments";
 import { getFilesOrigin } from "@/lib/email/large-file-policy";
 import type { LinkLocale } from "@/lib/email/link-block-utils";
 import { DeliveryOutcomeError } from "@/lib/email/send-errors";
@@ -162,7 +162,11 @@ export async function sendEmail(
 	// together. A failed publication must not leave queued mail with no job.
 	// Linked files are not copied: their rows move from the draft to the message in the same batch, so the
 	// draft's removal afterwards no longer finds them, and the cleanup below only ever sees the new copies.
+	// In that batch the draft references each file it gave away, and keeps the references it had (the message
+	// gets its own): once the provider call begins, no further write is needed for a resend of the draft to link
+	// the same objects. References are not owned rows, so deleting the draft never deletes these objects.
 	const stored = await storeMessageAttachments(env, messageId, attachments, { persist: false });
+	const linkedAt = sql<Date>`${Math.floor(Date.now() / 1000)}`;
 	stored.forEach((attachment, index) => { attachments[index].storageId = attachment.id; });
 	const undoUntil = !chosenTime && input.undoSeconds && input.undoSeconds > 0 ? new Date(Date.now() + input.undoSeconds * 1000) : null;
 	const scheduledAt = chosenTime ?? undoUntil;
@@ -189,10 +193,15 @@ export async function sendEmail(
 			}),
 			...stored.map(file => db.insert(messageAttachments).values({ id: file.id, messageId, filename: file.filename,
 				contentType: file.type, size: file.size, disposition: file.disposition, contentId: file.contentId, r2Key: file.r2Key })),
-			...(linkedAttachmentIds.length ? [db.update(messageAttachments).set({ messageId, delivery: "link" })
-				.where(and(inArray(messageAttachments.id, linkedAttachmentIds), eq(messageAttachments.messageId, input.sourceDraftId!)))] : []),
-			...(linkedReferenceIds.length ? [db.update(messageLinkedFiles).set({ messageId })
-				.where(and(inArray(messageLinkedFiles.attachmentId, linkedReferenceIds), eq(messageLinkedFiles.messageId, input.sourceDraftId!)))] : []),
+			...(linkedAttachmentIds.length ? [
+				db.update(messageAttachments).set({ messageId, delivery: "link" })
+					.where(and(inArray(messageAttachments.id, linkedAttachmentIds), eq(messageAttachments.messageId, input.sourceDraftId!))),
+				// Only the rows that did move, so a draft another send emptied first gets no reference.
+				db.insert(messageLinkedFiles).select(db.select({ messageId: sql<string>`${input.sourceDraftId!}`.as("message_id"), attachmentId: messageAttachments.id, createdAt: linkedAt.as("created_at") })
+					.from(messageAttachments).where(and(inArray(messageAttachments.id, linkedAttachmentIds), eq(messageAttachments.messageId, messageId)))).onConflictDoNothing(),
+			] : []),
+			...(linkedReferenceIds.length ? [db.insert(messageLinkedFiles).select(db.select({ messageId: sql<string>`${messageId}`.as("message_id"), attachmentId: messageLinkedFiles.attachmentId, createdAt: linkedAt.as("created_at") })
+				.from(messageLinkedFiles).where(and(inArray(messageLinkedFiles.attachmentId, linkedReferenceIds), eq(messageLinkedFiles.messageId, input.sourceDraftId!)))).onConflictDoNothing()] : []),
 			db.insert(outboundJobs).values({
 				id: jobId,
 				userId: input.userId,
@@ -325,15 +334,11 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 				]);
 			} catch { console.error("Outbound status persistence needs recovery"); }
 			// Nothing went out: the draft (if the sender still has it) gets its linked files back, so
-			// sending it again carries them instead of going out without file or link.
+			// sending it again carries them instead of going out without file or link. When the message may have
+			// gone out, it keeps its files, and the draft already references them since the publish batch.
 			if (!providerStarted) await returnLinkedFilesToDraft(env, { messageId, sourceDraftId: input.sourceDraftId,
 				linkedAttachmentIds: input.linkedAttachmentIds, linkedReferenceIds: input.linkedReferenceIds })
 				.catch(() => console.error("Linked files of a failed send could not be given back to its draft"));
-			// It may have gone out: the message keeps its files, and the draft references them, so sending it
-			// again links the same objects.
-			else await shareLinkedFilesWithDraft(env, { sourceDraftId: input.sourceDraftId,
-				linkedAttachmentIds: input.linkedAttachmentIds, linkedReferenceIds: input.linkedReferenceIds })
-				.catch(() => console.error("Linked files of an uncertain send could not be shared with its draft"));
 			if (providerStarted) throw new DeliveryOutcomeError(
 				acceptedId ? "delivery_status_pending" : "delivery_unknown",
 				acceptedId

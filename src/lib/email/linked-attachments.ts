@@ -94,8 +94,9 @@ export async function prepareLinkedAttachments(
 
 /**
  * Gives a send's linked files back to its draft after the send failed before any provider call: the rows the
- * publish batch moved (as "attached" again, so the next send decides afresh), the draft's references, and no
- * link for the failed message. Nothing happens once the draft is gone. Returns whether anything was given back.
+ * publish batch moved (as "attached" again, so the next send decides afresh), and no link for the failed message.
+ * The references that batch wrote go too: the draft's to the rows it owns again, and the failed message's copies
+ * of the references the draft kept. Nothing happens once the draft is gone. Returns whether anything was given back.
  */
 export async function returnLinkedFilesToDraft(env: CloudflareEnv, input: { messageId: string; sourceDraftId?: string; linkedAttachmentIds?: string[]; linkedReferenceIds?: string[] }): Promise<boolean> {
 	const attachmentIds = input.linkedAttachmentIds ?? [];
@@ -104,28 +105,15 @@ export async function returnLinkedFilesToDraft(env: CloudflareEnv, input: { mess
 	const db = getDb(env);
 	const [draft] = await db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, input.sourceDraftId), eq(messages.status, "draft"))).limit(1);
 	if (!draft) return false;
+	const returned = db.select({ id: messageAttachments.id }).from(messageAttachments)
+		.where(and(inArray(messageAttachments.id, attachmentIds.length ? attachmentIds : [""]), eq(messageAttachments.messageId, draft.id)));
 	await db.batch([
 		db.update(messageAttachments).set({ messageId: draft.id, delivery: "attached" })
 			.where(and(inArray(messageAttachments.id, attachmentIds.length ? attachmentIds : [""]), eq(messageAttachments.messageId, input.messageId))),
-		db.update(messageLinkedFiles).set({ messageId: draft.id })
-			.where(and(inArray(messageLinkedFiles.attachmentId, referenceIds.length ? referenceIds : [""]), eq(messageLinkedFiles.messageId, input.messageId))),
+		db.delete(messageLinkedFiles).where(and(eq(messageLinkedFiles.messageId, draft.id), inArray(messageLinkedFiles.attachmentId, returned))),
+		db.delete(messageLinkedFiles)
+			.where(and(eq(messageLinkedFiles.messageId, input.messageId), inArray(messageLinkedFiles.attachmentId, referenceIds.length ? referenceIds : [""]))),
 		db.delete(sharedLinks).where(eq(sharedLinks.messageId, input.messageId)),
 	]);
-	return true;
-}
-
-/**
- * After a send whose provider call began and broke off, the message may be out with its link, so it keeps
- * the files it took. Its draft, if the sender still has it, references each of them (as a forward does), so
- * sending the draft again links the same objects instead of going out without file or link. Nothing happens
- * once the draft is gone. Returns whether the draft got its references.
- */
-export async function shareLinkedFilesWithDraft(env: CloudflareEnv, input: { sourceDraftId?: string; linkedAttachmentIds?: string[]; linkedReferenceIds?: string[] }): Promise<boolean> {
-	const attachmentIds = [...new Set([...(input.linkedAttachmentIds ?? []), ...(input.linkedReferenceIds ?? [])])];
-	if (!input.sourceDraftId || !attachmentIds.length) return false;
-	const db = getDb(env);
-	const [draft] = await db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, input.sourceDraftId), eq(messages.status, "draft"))).limit(1);
-	if (!draft) return false;
-	await db.insert(messageLinkedFiles).values(attachmentIds.map((attachmentId) => ({ messageId: draft.id, attachmentId }))).onConflictDoNothing();
 	return true;
 }
