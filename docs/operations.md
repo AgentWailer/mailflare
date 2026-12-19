@@ -203,8 +203,10 @@ credential exposure and does not make arbitrary injected scripts safe.
   failure can be returned to Drafts from Scheduled. Confirmed send receipts are
   saved atomically before audit/webhook follow-up; recovery finishes bookkeeping
   without calling the transport again. These changes need no schema migration.
-- The daily backup starts at 02:00 UTC. Drive trash cleanup, sync-log pruning
-  and planner statistics follow at 02:10, 02:20 and 02:30 UTC respectively.
+- The daily backup starts at 02:00 UTC. Drive trash cleanup, sync-log pruning,
+  planner statistics and the cleanup of download links (ended more than 90 days
+  ago, at most 500 per run) and abandoned uploads follow at 02:10, 02:20, 02:30
+  and 02:40 UTC respectively.
   The five-minute Worker trigger owns recurring work at 02:00 as well.
   Slow maintenance tasks log their name and elapsed milliseconds.
 - Check persisted job progress after leaving/reopening the app. Review final
