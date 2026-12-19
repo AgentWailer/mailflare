@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { assertPrimaryAdmin } from "@/lib/auth/admin";
 import { requireUser } from "@/lib/auth/cookies";
 import { getEnv } from "@/lib/cloudflare";
+import { getFilesOrigin } from "@/lib/email/large-file-policy";
 import { FORK_UPDATE_MESSAGE } from "@/lib/fork";
 import type { UpdateStatus } from "./types";
 import packageMetadata from "../../../../../package.json";
@@ -31,8 +32,10 @@ export async function authorizeAdminRequest(request: Request) {
 
 
 export async function getUpdateStatus(env: CloudflareEnv): Promise<UpdateStatus> {
-  void env; // No GitHub token or external version check is required.
+  // No GitHub token or external version check is required.
   return {
+    // Without the public download host large files cannot go as links; the overview says so.
+    filesOriginConfigured: getFilesOrigin(env) !== null,
     available: false,
     configured: true,
     configuration: [],

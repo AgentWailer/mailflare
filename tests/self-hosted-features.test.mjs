@@ -117,6 +117,10 @@ test("automatic upstream updates are blocked even with configured credentials, p
 	const data = await status.json();
 	assert.equal(data.manualOnly, true); assert.equal(data.available, false);
 	await assert.rejects(app.dispatchUpdateWorkflow(), /disabled/);
+	// The overview tells the admin when large files cannot go as links.
+	assert.equal(data.filesOriginConfigured, false);
+	f.env.FILES_ORIGIN = 'https://files.example.test';
+	assert.equal((await (await app.updateStatus(f.request('/api/admin/update', 'owner'))).json()).filesOriginConfigured, true);
 });
 
 

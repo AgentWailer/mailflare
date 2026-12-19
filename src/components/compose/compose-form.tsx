@@ -2,7 +2,7 @@
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { DragEvent } from "react";
-import { ChevronDown, ChevronUp, FileText, Forward, Maximize2, Minimize2, Minus, Paperclip, Reply, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronUp, CircleAlert, FileText, Forward, Link2, Maximize2, Minimize2, Minus, Paperclip, Reply, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useLanguage } from "@/components/language-provider";
 import { announceFailure, announceStatus } from "@/lib/status-announcer";
@@ -51,6 +51,8 @@ import type { RecipientFields as RecipientLines } from "./recipient-utils";
 import type { ComposeAttachment, ComposeStoredAttachment, ComposeThreading } from "./types";
 import type { ComposeAttachmentPolicy } from "./attachment-policy-types";
 import { useIsMobile } from "@/components/sidebar-mobile-utils";
+import { DEFAULT_LINK_EXPIRY, LINK_EXPIRY_OPTIONS, planNewFiles, sendsAsLink } from "./large-upload-utils";
+import { useLargeUploads } from "./use-large-uploads";
 
 /** How long a send may take, large attachments on a slow connection included, before it is given up. */
 const SEND_TIMEOUT_MS = 5 * 60_000;
@@ -136,9 +138,16 @@ export function ComposeForm({
 	/** The message itself is on its way to the server: "sending", no longer "preparing". */
 	const [transfer, setTransfer] = useState(false);
 	const [loadingDraft, setLoadingDraft] = useState(false);
+	const [linkExpiryDays, setLinkExpiryDays] = useState<number>(DEFAULT_LINK_EXPIRY);
+	// Files over the upload threshold go into the draft at once; they need its id, so the draft is saved first.
+	const largeUploads = useLargeUploads(waitForDraftId);
+	const uploadCount = largeUploads.uploads.length;
+	// The expiry choice is offered when a file is sure to go as a link (see sendsAsLink for what is not known here).
+	const showLinkExpiry = sendsAsLink({ uploads: largeUploads.uploads, stored: storedAttachments }, attachmentPolicy);
+	const uploadingFile = largeUploads.uploads.find((upload) => upload.state === "uploading")?.file.name ?? null;
 	// Told to the provider, so a mail link or an undone send does not replace a message being written.
 	// A draft still loading counts: what it holds is not known yet. So does a picture pasted into an empty body.
-	const holdsMessage = useMemo(() => loadingDraft || to.length + cc.length + bcc.length + attachments.length + storedAttachments.length > 0 || !!subject.trim() || !!quotedHtml || hasAuthoredPicture(html) || !!authoredPlainText(html).trim(), [attachments.length, bcc.length, cc.length, html, loadingDraft, quotedHtml, storedAttachments.length, subject, to.length]);
+	const holdsMessage = useMemo(() => loadingDraft || to.length + cc.length + bcc.length + attachments.length + storedAttachments.length + uploadCount > 0 || !!subject.trim() || !!quotedHtml || hasAuthoredPicture(html) || !!authoredPlainText(html).trim(), [attachments.length, bcc.length, cc.length, html, loadingDraft, quotedHtml, storedAttachments.length, subject, to.length, uploadCount]);
 	const reportOccupied = compose?.reportOccupied;
 	useEffect(() => {
 		reportOccupied?.(mode, holdsMessage);
@@ -326,7 +335,8 @@ export function ComposeForm({
 			}
 		}
 		const bodyContent = htmlToPlainText(html).trim();
-		const hasContent = to.length || cc.length || bcc.length || subject.trim() || quotedHtml || (bodyContent && bodyContent !== (selectedMailbox.signature?.trim() ?? ""));
+		// A file being uploaded is content too: its upload needs the draft.
+		const hasContent = uploadCount || to.length || cc.length || bcc.length || subject.trim() || quotedHtml || (bodyContent && bodyContent !== (selectedMailbox.signature?.trim() ?? ""));
 		if (!fromAddr) return;
 		if (!hasContent && !savedDraftId.current && !creationStarted.current) { dirtyDraft.current = false; setDraftSaving(false); writeRecovery(journalKey.current, null); return; }
 		draftRequestId.current ??= crypto.randomUUID();
@@ -372,7 +382,7 @@ export function ComposeForm({
 		// Recovery reads mailbox choices once; only sender identity/signature and draft content restart autosave.
 		// Do not reset this debounce for mailbox counts/avatar refreshes or for the draft ID returned by its own save.
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- The explicit mailbox fields below define the save snapshot; recovery-only state and save-result state are intentionally non-reactive.
-	}, [bcc, cc, fromAddr, html, loadingDraft, quotedHtml, selectedMailbox?.id, selectedMailbox?.signature, subject, threading, to, draftIdToLoad, deletingDraft]);
+	}, [bcc, cc, fromAddr, html, loadingDraft, quotedHtml, selectedMailbox?.id, selectedMailbox?.signature, subject, threading, to, draftIdToLoad, deletingDraft, uploadCount]);
 
 	useEffect(() => {
 		if (wasLoading.current && !loading && (!document.activeElement || document.activeElement === document.body)) {
@@ -380,6 +390,29 @@ export function ComposeForm({
 		}
 		wasLoading.current = loading;
 	}, [loading]);
+
+	/**
+	 * The draft's id for an upload. Autosave creates the draft (an added upload counts as content), so this
+	 * starts the pending save at once and waits for it instead of creating a second draft.
+	 */
+	async function waitForDraftId(): Promise<string> {
+		for (let attempt = 0; attempt < 100; attempt++) {
+			if (savedDraftId.current) return savedDraftId.current;
+			if (!mounted.current) throw new Error("Composer closed");
+			const save = flushSave.current;
+			if (save) {
+				if (saveTimer.current) clearTimeout(saveTimer.current);
+				save();
+				await saveChain.current;
+				if (savedDraftId.current) return savedDraftId.current;
+				// The save ran and failed; a newer one would have replaced it.
+				if (flushSave.current === save) throw new Error("Draft save failed");
+			}
+			// Autosave has not picked up the new file yet.
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		throw new Error("Draft save failed");
+	}
 
 	function onSubmit(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -399,7 +432,7 @@ export function ComposeForm({
 			seen: seenRecipients.current,
 			// A reply's subject is the other side's wording ("Re: Rechnung im Anhang"); only a new message's is the writer's.
 			bodyText: threading || quotedHtml ? authoredPlainText(html) : `${subject}\n${authoredPlainText(html)}`,
-			hasAttachments: attachments.length + storedAttachments.length > 0,
+			hasAttachments: attachments.length + storedAttachments.length + uploadCount > 0,
 		});
 	}
 
@@ -411,7 +444,7 @@ export function ComposeForm({
 	}
 
 	async function send(options: { confirmed?: boolean; recipients?: RecipientLines } = {}) {
-		if (refineActive || loading) return;
+		if (refineActive || loading || largeUploads.busy) return;
 		setToast(null);
 		const { to, cc, bcc } = options.recipients ?? recipientLines;
 		const reject = (field: "to" | "cc" | "bcc" | "body", message: string) => {
@@ -516,6 +549,7 @@ export function ComposeForm({
 					draftId: currentDraftId,
 					scheduledAt,
 					undoSeconds,
+					linkExpiryDays: showLinkExpiry ? linkExpiryDays : undefined,
 				}),
 			});
 			const data = (await res.json().catch(() => null)) as { messageId?: string; scheduled?: boolean; undoUntil?: string; undoRemainingMs?: number; error?: unknown; code?: string; filename?: string } | null;
@@ -557,6 +591,8 @@ export function ComposeForm({
 			setHtml(applyMailboxSignatureHtml("", "", selectedMailbox?.signature));
 			setQuotedHtml(null);
 			setAttachments([]);
+			largeUploads.clear();
+			setLinkExpiryDays(DEFAULT_LINK_EXPIRY);
 			setScheduledAt(null);
 			seenRecipients.current = [];
 			invalidateRecipientDirectory();
@@ -631,6 +667,9 @@ export function ComposeForm({
 		setHtml(applyMailboxSignatureHtml("", "", selectedMailbox?.signature));
 		setQuotedHtml(null);
 		setAttachments([]);
+		// The server discarded the draft's pending uploads with it; the ones running here stop.
+		largeUploads.clear();
+		setLinkExpiryDays(DEFAULT_LINK_EXPIRY);
 		setScheduledAt(null);
 		window.dispatchEvent(new Event("mailflare:messages-changed"));
 
@@ -654,33 +693,21 @@ export function ComposeForm({
 
 	function addAttachments(files: FileList | null) {
 		if (!files) return;
-		const nextFiles = Array.from(files);
-		const nextCount = storedAttachments.length + attachments.length + nextFiles.length;
-		const totalSize =
-			storedAttachments.reduce((total, item) => total + item.size, 0) +
-			[...attachments.map((attachment) => attachment.file), ...nextFiles].reduce(
-				(total, file) => total + file.size,
-				0,
-			);
-
-		if (nextCount > 10) {
-			setToast({ type: "error", message: t("compose.error.maxAttachments") });
+		const plan = planNewFiles(Array.from(files), { attachments: attachments.map((attachment) => attachment.file), stored: storedAttachments }, attachmentPolicy);
+		if (attachmentInput.current) attachmentInput.current.value = "";
+		if (!plan.ok) {
+			setToast({ type: "error", message: t(plan.error.key, plan.error.vars) });
 			return;
 		}
-		if (nextFiles.some((file) => file.size > attachmentPolicy.maxMb * 1_000_000)) {
-			setToast({ type: "error", message: t("compose.error.attachmentSize", { max: attachmentPolicy.maxMb }) });
-			return;
-		}
-		if (totalSize > attachmentPolicy.maxMb * 1_000_000) {
-			setToast({ type: "error", message: t("compose.error.totalSize", { max: attachmentPolicy.maxMb }) });
-			return;
-		}
-
 		setAttachments((current) => [
 			...current,
-			...nextFiles.map((file) => ({ id: crypto.randomUUID(), file })),
+			...plan.classic.map((file) => ({ id: crypto.randomUUID(), file })),
 		]);
-		if (attachmentInput.current) attachmentInput.current.value = "";
+		for (const file of plan.large) largeUploads.start(file);
+	}
+
+	async function removeUpload(id: string) {
+		if (!(await largeUploads.cancel(id))) setToast({ type: "error", message: t("compose.error.removeAttachment") });
 	}
 
 	function onFileDragEnter(event: DragEvent<HTMLFormElement>) {
@@ -716,16 +743,17 @@ export function ComposeForm({
 		if (selectedMailbox?.id !== option.mailbox.id) setSelectedMailbox(option.mailbox);
 	}
 
-	const attachmentContent = (attachments.length > 0 || storedAttachments.length > 0) && (
+	const attachmentContent = (attachments.length > 0 || storedAttachments.length > 0 || uploadCount > 0) && (
 		<div>
 		<div className="flex min-w-0 flex-nowrap gap-2 overflow-x-auto overflow-y-hidden px-3 py-2">
 			{storedAttachments.map((attachment) => (
 				<div
 					key={attachment.id}
 					className="flex max-w-full shrink-0 items-center gap-2 rounded-lg bg-neutral-100 px-2 py-1 text-xs"
-					title={t("compose.carriedOver")}
+					title={t(attachment.linked ? "compose.linkedFromOriginal" : "compose.carriedOver")}
+					data-linked={attachment.linked ? "" : undefined}
 				>
-					<FileText className="h-4 w-4 shrink-0 text-neutral-500" />
+					{attachment.linked ? <Link2 className="h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" /> : <FileText className="h-4 w-4 shrink-0 text-neutral-500" />}
 					<span className="max-w-48 truncate">{attachment.filename}</span>
 					<span className="text-xs text-neutral-400">{formatAttachmentSize(attachment.size)}</span>
 					<button
@@ -735,6 +763,47 @@ export function ComposeForm({
 					>
 						<X className="h-3.5 w-3.5" />
 						<span className="sr-only">{t("compose.removeAttachment")}</span>
+					</button>
+				</div>
+			))}
+			{largeUploads.uploads.map((upload) => (
+				<div
+					key={upload.id}
+					className={cn("flex max-w-full shrink-0 items-center gap-2 rounded-lg bg-neutral-100 px-2 py-1 text-xs", upload.state === "failed" && "bg-red-50 text-red-700")}
+					data-large-upload={upload.state}
+					title={upload.state === "failed" ? upload.error : undefined}
+				>
+					{upload.state === "failed" ? <CircleAlert className="h-4 w-4 shrink-0" aria-hidden="true" /> : <FileText className="h-4 w-4 shrink-0 text-neutral-500" />}
+					<span className="max-w-48 truncate font-medium">{upload.file.name}</span>
+					{upload.state === "uploading" && (
+						<>
+							<span
+								role="progressbar"
+								aria-label={upload.file.name}
+								aria-valuemin={0}
+								aria-valuemax={100}
+								aria-valuenow={upload.progress}
+								className="h-1 w-12 shrink-0 overflow-hidden rounded-full bg-neutral-200"
+							>
+								<span className="block h-full bg-blue-600 transition-[width]" style={{ width: `${upload.progress}%` }} />
+							</span>
+							<span className="text-xs tabular-nums text-neutral-500">{t("compose.upload.progress", { percent: upload.progress })}</span>
+						</>
+					)}
+					{upload.state === "done" && <span className="text-xs text-neutral-400">{formatAttachmentSize(upload.file.size)}</span>}
+					{upload.state === "failed" && (
+						<>
+							<span className="max-w-40 truncate">{upload.error ?? t("compose.upload.failed")}</span>
+							<button type="button" className="underline" onClick={() => largeUploads.retry(upload.id)}>{t("message.retry")}</button>
+						</>
+					)}
+					<button
+						type="button"
+						onClick={() => void removeUpload(upload.id)}
+						className="rounded-full p-1 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700"
+					>
+						<X className="h-3.5 w-3.5" />
+						<span className="sr-only">{t(upload.state === "uploading" ? "compose.upload.cancel" : "compose.removeAttachment")}</span>
 					</button>
 				</div>
 			))}
@@ -763,7 +832,24 @@ export function ComposeForm({
 				</div>
 			))}
 		</div>
-		<p className="px-3 pb-2 text-xs text-amber-700">{[...attachments.map((item) => item.file.size), ...storedAttachments.map((item) => item.size)].some((size) => size > attachmentPolicy.cloudThresholdBytes) ? t("compose.cloudWarning.will") : t("compose.cloudWarning.may")}</p>
+		{uploadingFile && <p role="status" className="px-3 pb-1 text-xs text-neutral-600">{t("compose.upload.waiting", { name: uploadingFile })}</p>}
+		{storedAttachments.some((attachment) => attachment.linked) && <p className="px-3 pb-1 text-xs text-neutral-500">{t("compose.linkedFromOriginal")}</p>}
+		{showLinkExpiry && (
+			<div className="flex items-center gap-2 px-3 pb-1 text-xs text-neutral-600">
+				<label htmlFor={`${mode}-link-expiry`}>{t("compose.linkExpiry.label")}</label>
+				<select
+					id={`${mode}-link-expiry`}
+					value={linkExpiryDays}
+					onChange={(event) => setLinkExpiryDays(Number(event.target.value))}
+					className="h-8 rounded-md border border-neutral-200 bg-white px-2 text-base text-neutral-800 md:h-7 md:text-xs"
+				>
+					{LINK_EXPIRY_OPTIONS.map((days) => <option key={days} value={days}>{t("compose.linkExpiry.days", { count: days })}</option>)}
+				</select>
+			</div>
+		)}
+		{attachmentPolicy.linksEnabled && (showLinkExpiry || [...attachments.map((item) => item.file.size), ...storedAttachments.map((item) => item.size)].some((size) => size > attachmentPolicy.cloudThresholdBytes)) && (
+			<p className="px-3 pb-2 text-xs text-amber-700">{t("compose.linkNotice")}</p>
+		)}
 		</div>
 	);
 
@@ -916,7 +1002,7 @@ export function ComposeForm({
 								<Button
 									type="submit"
 									size="sm"
-									disabled={loading || loadingDraft || refineActive || !fromAddr}
+									disabled={loading || loadingDraft || refineActive || !fromAddr || largeUploads.busy}
 									className="h-11 rounded-l-full rounded-r-none px-3 text-sm md:h-9 md:px-4"
 								>
 									{loading ? t(transfer ? "compose.sending" : "compose.preparing") : scheduledAt ? t("compose.schedule") : agentRevision !== null ? t("compose.reviewSend") : t("compose.send")}
