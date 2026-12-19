@@ -30,9 +30,9 @@ export function isFilesHost(request: Request, env: Pick<CloudflareEnv, "FILES_OR
 	return hostName(request.url) === hostName(origin);
 }
 
-/** URL already lowercases the host name; a fully qualified name's trailing dot names the same host. */
+/** URL already lowercases the host name; trailing dots (one or more) name the same host. */
 function hostName(url: string): string {
-	return new URL(url).hostname.toLowerCase().replace(/\.$/, "");
+	return new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
 }
 
 /**

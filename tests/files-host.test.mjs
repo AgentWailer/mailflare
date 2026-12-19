@@ -109,7 +109,7 @@ test('every other path on the files host is a plain 404 decided before vinext', 
 
 test('the files host is recognised on any port, with a trailing dot and in any letter case', async t => {
 	const f = await fixture(t);
-	const hosts = ['https://files.example.test:8443', 'https://files.example.test:2053', 'http://files.example.test:8080', 'https://files.example.test.', 'https://FILES.Example.TEST'];
+	const hosts = ['https://files.example.test:8443', 'https://files.example.test:2053', 'http://files.example.test:8080', 'https://files.example.test.', 'https://files.example.test..', 'https://files.example.test...:8443', 'https://FILES.Example.TEST'];
 	for (const host of hosts) {
 		assert.equal(app.isFilesHost(new Request(`${host}/login`), { FILES_ORIGIN: FILES }), true, host);
 		for (const path of ['/api/auth/me', '/login']) {
@@ -122,6 +122,12 @@ test('the files host is recognised on any port, with a trailing dot and in any l
 	assert.equal(app.isFilesHost(new Request('https://files.example.test.evil.test/login'), { FILES_ORIGIN: FILES }), false);
 	assert.equal(app.isFilesHost(new Request('https://mail.example.test:8443/login'), { FILES_ORIGIN: FILES }), false);
 	assert.equal(app.isFilesHost(new Request(`${FILES}/login`), { FILES_ORIGIN: 'not a url' }), false);
+	// Trailing dots in the configured origin name the same host too.
+	for (const origin of ['https://files.example.test.', 'https://files.example.test..']) {
+		assert.equal(app.isFilesHost(new Request(`${FILES}/login`), { FILES_ORIGIN: origin }), true, origin);
+		assert.equal(app.isFilesHost(new Request('https://files.example.test../login'), { FILES_ORIGIN: origin }), true, origin);
+		assert.equal(app.isFilesHost(new Request('https://mail.example.test/login'), { FILES_ORIGIN: origin }), false, origin);
+	}
 });
 
 test('the download page lists files, sizes and expiry, never the subject', async t => {
