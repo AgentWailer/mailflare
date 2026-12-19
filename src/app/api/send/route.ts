@@ -9,7 +9,7 @@ import { getSendErrorStatus } from "./error-utils";
 import { getDb } from "@/db";
 import { agentDraftMetadata, attachmentUploads, messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { listLinkedReferenceIds, loadMessageAttachmentContents, MissingAttachmentError } from "@/lib/email/attachments";
+import { listLinkedReferenceIds, loadMessageAttachmentContents, MAX_ATTACHMENT_COUNT, MissingAttachmentError } from "@/lib/email/attachments";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getFilesOrigin } from "@/lib/email/large-file-policy";
 import { normalizeExpiryDays } from "@/lib/email/shared-links-utils";
@@ -60,10 +60,13 @@ export async function POST(request: Request) {
 			if (agent) return NextResponse.json({ error: "Review and confirm this AI draft before sending" }, { status: 409 });
 			const [pending] = await db.select({ id: attachmentUploads.id }).from(attachmentUploads).where(eq(attachmentUploads.messageId, draftId)).limit(1);
 			if (pending) return NextResponse.json({ code: "UPLOAD_PENDING", error: "A file is still uploading" }, { status: 409 });
-			// What this request carries takes its share of the in-memory budget first; the draft's files
-			// that do not fit go as a link and are never read.
+			// What this request carries takes its share of the in-memory budget and of the attachment count
+			// first; the draft's files that do not fit go as a link and are never read.
 			const requestBytes = attachments.reduce((total, file) => total + file.content.byteLength, 0);
-			const { contents, linked } = await loadMessageAttachmentContents(env, draftId, { budgetBytes: (await getOutboundAttachmentMaxMb(env)) * 1_000_000 - requestBytes });
+			const { contents, linked } = await loadMessageAttachmentContents(env, draftId, {
+				budgetBytes: (await getOutboundAttachmentMaxMb(env)) * 1_000_000 - requestBytes,
+				maxCount: MAX_ATTACHMENT_COUNT - attachments.length,
+			});
 			attachments.push(...contents);
 			linkedAttachmentIds = linked;
 			linkedReferenceIds = await listLinkedReferenceIds(env, draftId);

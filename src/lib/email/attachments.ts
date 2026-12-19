@@ -223,22 +223,24 @@ export async function removeLinkedReference(env: CloudflareEnv, messageId: strin
 /**
  * A message's files for the send path: `contents` with their bytes, `linked` as ids of the rows that go as
  * a download link and are never read. Rows already marked "link" are linked; of the rest, the largest that
- * fit are read, keeping the bytes in memory at or under `budgetBytes` (the 25 MB total by default). A file
- * over the 25 MB per-file cap, or one that would pass the budget, is linked. `contents` keeps row order.
+ * fit are read, keeping the bytes in memory at or under `budgetBytes` (the 25 MB total by default) and at
+ * most `maxCount` files (the attachment count, 10, by default). A file over the 25 MB per-file cap, or one
+ * that would pass the budget or the count, is linked. `contents` keeps row order.
  */
 export async function loadMessageAttachmentContents(
 	env: CloudflareEnv,
 	messageId: string,
-	options?: { budgetBytes?: number },
+	options?: { budgetBytes?: number; maxCount?: number },
 ): Promise<{ contents: AttachmentContent[]; linked: string[] }> {
 	const db = getDb(env);
 	const rows = await db.select().from(messageAttachments).where(and(eq(messageAttachments.messageId, messageId), isNull(messageAttachments.trashedAt)));
 	const budget = Math.min(MAX_TOTAL_ATTACHMENT_SIZE, Math.max(0, options?.budgetBytes ?? MAX_TOTAL_ATTACHMENT_SIZE));
+	const maxCount = Math.min(MAX_ATTACHMENT_COUNT, Math.max(0, options?.maxCount ?? MAX_ATTACHMENT_COUNT));
 	const linked = new Set<string>();
-	let planned = 0;
+	let planned = 0, count = 0;
 	for (const row of [...rows].sort((a, b) => b.size - a.size)) {
-		if (row.delivery === "link" || row.size > MAX_ATTACHMENT_SIZE || planned + row.size > budget) linked.add(row.id);
-		else planned += row.size;
+		if (row.delivery === "link" || row.size > MAX_ATTACHMENT_SIZE || planned + row.size > budget || count >= maxCount) linked.add(row.id);
+		else { planned += row.size; count += 1; }
 	}
 	const contents: AttachmentContent[] = [];
 	let bytes = 0;

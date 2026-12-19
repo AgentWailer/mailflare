@@ -283,6 +283,28 @@ test('files carried by the request use up the in-memory budget, so a draft file 
 	assert.match(f.sent[0].text, /Scan\.pdf \(10\.0 MB\)/);
 });
 
+test('ten files carried by the request leave no attachment slot, so a draft file that fits the budget goes as a link', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_mid', filename: 'Scan.pdf', bytes: 9_000_000, linkedRead: true });
+	const carried = Array.from({ length: 10 }, (_, index) => ({ filename: `Beleg-${index + 1}.pdf`, type: 'application/pdf', contentBase64: Buffer.alloc(1_000, 1).toString('base64') }));
+	const { messageId } = await ok(await send(draftId, { attachments: carried }));
+	assert.equal(f.sent[0].attachments.length, 10, 'the provider gets the ten carried files');
+	assert.ok(f.sent[0].attachments.every(file => file.filename.startsWith('Beleg-')));
+	assert.deepEqual({ ...f.row('SELECT message_id, delivery FROM message_attachments WHERE id=?', 'att_mid') }, { message_id: messageId, delivery: 'link' });
+	assert.match(f.sent[0].text, /Scan\.pdf \(9\.0 MB\)/);
+});
+
+test('of more draft files than attachment slots, the ones beyond the count go as a link', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	for (let index = 0; index < 12; index += 1) await f.addFile(draftId, { id: `att_${index}`, filename: `Foto-${index}.jpg`, bytes: 1_000 + index });
+	const { messageId } = await ok(await send(draftId));
+	assert.equal(f.sent[0].attachments.length, 10);
+	assert.equal(f.row(`SELECT count(*) n FROM message_attachments WHERE message_id=? AND delivery='link'`, messageId).n, 2);
+	assert.equal((f.sent[0].text.match(/Foto-\d+\.jpg \(/g) ?? []).length, 2, 'the block names the two linked files');
+});
+
 // Forwarding: a linked file of the source is referenced (message_linked_files), never copied.
 const forward = async sourceId => {
 	const created = await app.createDraft(post('/api/drafts', { ...fields, subject: 'Fwd: Unterlagen', forwardOfMessageId: sourceId }));
