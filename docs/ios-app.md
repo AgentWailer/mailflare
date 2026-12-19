@@ -207,6 +207,39 @@ xcodebuild -project ios/Mailflare.xcodeproj -scheme Mailflare \
 The app accepts `https` addresses only. A development build also accepts `http` for
 `localhost` and `127.0.0.1`, which is how the simulator reaches the local server.
 
+## Large files
+
+A file over 8 MB goes out as a download link, as on the web (`docs/superpowers/specs/2026-12-19-ios-large-file-links-design.md`). The limits are the server's (`src/lib/email/large-file-policy.ts`): 5 GB a file, 10 GB and 20 files a message as links, and at most 10 inline files with 25 MB inline in total. Attaching checks free space for the copy plus two parts. The composer shows the link lifetime (7, 30 or 90 days, default 30) as soon as one large file is attached.
+
+The outbox sends such a message in these steps:
+
+1. It creates the server draft, as for any message.
+2. For each large file, `LargeUploadCoordinator` calls the server's start route. The fingerprint `ios:<message id>:<attachment uuid>` makes a repeated start return the same upload with its finished parts.
+3. It writes each missing part to its own temporary file, read from the stored copy with `FileHandle`, and hands it to a background `URLSession` (`BackgroundPartTransfer`). At most 2 parts per file and 3 in all are in flight. The part size comes from the server's answer.
+4. When all parts of a file are up, it completes the upload.
+5. When every large file is complete, it calls `/api/send` with `draftId`, the small inline files and `linkExpiryDays`.
+
+The background session has the identifier `de.mailflare.uploads.<account id>`, so each account has its own. It continues while the app is left or the phone is locked. When iOS ends the app, it wakes it through `handleEventsForBackgroundURLSession`, and the coordinator matches the running tasks to message, file and part by `taskDescription`. If you swipe the app away, iOS cancels the tasks, and the next start continues from the parts the server holds. Only the active account's uploads run.
+
+The app never calls `/api/send` while an upload of the message is unfinished, including on "Erneut versuchen". The server discards uploads idle for more than 10 minutes and sends without them. A 404 from a complete or part request is ambiguous, so the coordinator reads `GET /api/drafts/{id}` to tell a finished file from a lost upload or a missing draft.
+
+A message with running uploads stays queued with its progress and does not hold back later messages. A refused file (`LINKS_UNAVAILABLE`, 413) fails the message with the server's reason. Discarding a message cancels its tasks, removes the local files and queues a permanent delete of its server draft.
+
+The server draft exists while the upload runs and is hidden from the app's Drafts list. If it is deleted or sent elsewhere meanwhile, the message fails and keeps its local copy. On the web the draft stays visible, and sending it from there while the phone uploads sends whatever is complete. This is accepted for a single-user installation.
+
+Opening a queued message in the composer pauses its uploads. On save or send, removed files are deleted from the server draft and added files start new uploads.
+
+To try it locally, run `node ios/tools/local-server.mjs`. While it runs it sets `FILES_ORIGIN=http://localhost:8799` in `dist/server/.dev.vars`, so the preview sends large files as links. The account `ben@links.example.test` can send. In a DEBUG build, `MAILFLARE_UI_GENERATED_FILES=20000000,300000000` makes **File** attach generated files of those sizes. The walk-through step `sendsLargeFileAsLink` uses it.
+
+If CoreSimulator is out of date, as on the maintainer's Mac, the app tests and the walk-through cannot run. Build them anyway with a generic destination:
+
+```sh
+xcodebuild build-for-testing -project ios/Mailflare.xcodeproj -scheme Mailflare \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/DerivedData CODE_SIGNING_ALLOWED=NO
+```
+
+Test on a device before relying on it, because the simulator's background sessions are unreliable. Attach a file of about 500 MB, tap send, and lock the phone. Wait for the upload. Check that the mail arrives with a working link.
+
 ## Getting it onto a phone: TestFlight through Xcode Cloud
 
 The project is ready for it: bundle identifier `de.steffenvonlindern.mailflare`, team
@@ -303,5 +336,6 @@ The simulator and the tests cannot prove these, and none of them has been tried 
 - The camera for the QR code.
 - Notifications. The tests prove what the server sends to Apple and what the app does with
   a notification; the delivery itself needs the Apple key and a phone.
+- Uploads that continue with the phone locked, and a large file's link arriving in a real mail.
 - Sending a message for real. The local test server has no way to deliver mail, so the
   tests prove the requests and their order, not a delivery.
