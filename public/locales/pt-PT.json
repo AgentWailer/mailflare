@@ -184,8 +184,6 @@
 	"compose.sent": "Mensagem enviada",
 	"compose.carriedOver": "Trazido da mensagem encaminhada",
 	"compose.removeAttachment": "Remover anexo",
-	"compose.cloudWarning.will": "A Cloudflare limita emails comuns a 5 MiB, incluindo a codificação. Ficheiros acima de 3 MB aqui serão enviados como links de download R2 válidos por 30 dias.",
-	"compose.cloudWarning.may": "A Cloudflare limita emails comuns a 5 MiB, incluindo a codificação. Ficheiros acima de 3 MB ou que excedam o limite da mensagem podem ser enviados como links de download R2 válidos por 30 dias.",
 	"compose.dialogLabel": "Escrever mensagem",
 	"compose.dropFiles": "Solte ficheiros para anexar",
 	"compose.title.loading": "A carregar rascunho",

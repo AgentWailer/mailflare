@@ -184,8 +184,6 @@
 	"compose.sent": "Mensaje enviado",
 	"compose.carriedOver": "Procedente del mensaje reenviado",
 	"compose.removeAttachment": "Quitar archivo adjunto",
-	"compose.cloudWarning.will": "Cloudflare limita los correos generales a 5 MiB, incluida la codificación. Los archivos de más de 3 MB se enviarán aquí como enlaces de descarga R2 válidos durante 30 días.",
-	"compose.cloudWarning.may": "Cloudflare limita los correos generales a 5 MiB, incluida la codificación. Los archivos de más de 3 MB o que superen el límite del mensaje pueden enviarse como enlaces de descarga R2 válidos durante 30 días.",
 	"compose.dialogLabel": "Redactar mensaje",
 	"compose.dropFiles": "Suelta los archivos para adjuntarlos",
 	"compose.title.loading": "Cargando borrador",

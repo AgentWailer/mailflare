@@ -184,8 +184,6 @@
 	"compose.sent": "Ujumbe umetumwa",
 	"compose.carriedOver": "Imehamishwa kutoka kwenye ujumbe uliosambazwa",
 	"compose.removeAttachment": "Ondoa kiambatisho",
-	"compose.cloudWarning.will": "Cloudflare inapunguza jumbe za kawaida za barua pepe hadi MiB 5 ikijumuisha usimbaji. Faili zinazozidi MB 3 hapa zitatumwa kama viungo vya kupakua vya R2 vinavyodumu siku 30.",
-	"compose.cloudWarning.may": "Cloudflare inapunguza jumbe za kawaida za barua pepe hadi MiB 5 ikijumuisha usimbaji. Faili zinazozidi MB 3 au zinazozidi kikomo cha ujumbe zinaweza kutumwa kama viungo vya kupakua vya R2 vinavyodumu siku 30.",
 	"compose.dialogLabel": "Andika ujumbe",
 	"compose.dropFiles": "Dondosha faili ili kuambatisha",
 	"compose.title.loading": "Inapakia rasimu",

@@ -200,8 +200,6 @@
 	"compose.sent": "تم إرسال الرسالة",
 	"compose.carriedOver": "منقول من الرسالة المُعاد توجيهها",
 	"compose.removeAttachment": "إزالة المرفق",
-	"compose.cloudWarning.will": "تحدّ Cloudflare الرسائل العامة بـ 5 MiB شاملةً الترميز. سيتم إرسال الملفات التي تزيد على 3 ميغابايت هنا كروابط تنزيل R2 صالحة لمدة 30 يومًا.",
-	"compose.cloudWarning.may": "تحدّ Cloudflare الرسائل العامة بـ 5 MiB شاملةً الترميز. قد تُرسَل الملفات التي تزيد على 3 ميغابايت أو التي تتجاوز حدّ الرسالة كروابط تنزيل R2 صالحة لمدة 30 يومًا.",
 	"compose.dialogLabel": "كتابة رسالة",
 	"compose.dropFiles": "أفلت الملفات لإرفاقها",
 	"compose.title.loading": "جارٍ تحميل المسودة",

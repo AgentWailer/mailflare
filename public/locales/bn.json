@@ -184,8 +184,6 @@
 	"compose.sent": "বার্তা পাঠানো হয়েছে",
 	"compose.carriedOver": "ফরোয়ার্ড করা বার্তা থেকে আনা হয়েছে",
 	"compose.removeAttachment": "সংযুক্তি সরান",
-	"compose.cloudWarning.will": "Cloudflare এনকোডিংসহ সাধারণ ইমেইল বার্তা ৫ MiB-এ সীমিত করে। এখানে ৩ MB-এর বেশি ফাইল ৩০ দিন মেয়াদি R2 ডাউনলোড লিঙ্ক হিসেবে পাঠানো হবে।",
-	"compose.cloudWarning.may": "Cloudflare এনকোডিংসহ সাধারণ ইমেইল বার্তা ৫ MiB-এ সীমিত করে। ৩ MB-এর বেশি বা বার্তার সীমা ছাড়িয়ে যাওয়া ফাইল ৩০ দিন মেয়াদি R2 ডাউনলোড লিঙ্ক হিসেবে পাঠানো হতে পারে।",
 	"compose.dialogLabel": "বার্তা লিখুন",
 	"compose.dropFiles": "সংযুক্ত করতে ফাইল ছেড়ে দিন",
 	"compose.title.loading": "ড্রাফট লোড হচ্ছে",

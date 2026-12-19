@@ -184,8 +184,6 @@
 	"compose.sent": "Message envoyé",
 	"compose.carriedOver": "Repris du message transféré",
 	"compose.removeAttachment": "Retirer la pièce jointe",
-	"compose.cloudWarning.will": "Cloudflare limite les e-mails classiques à 5 Mio, encodage compris. Les fichiers de plus de 3 Mo seront ici envoyés sous forme de liens de téléchargement R2 valables 30 jours.",
-	"compose.cloudWarning.may": "Cloudflare limite les e-mails classiques à 5 Mio, encodage compris. Les fichiers de plus de 3 Mo, ou ceux qui dépassent la limite du message, peuvent être envoyés sous forme de liens de téléchargement R2 valables 30 jours.",
 	"compose.dialogLabel": "Rédiger un message",
 	"compose.dropFiles": "Déposez des fichiers pour les joindre",
 	"compose.title.loading": "Chargement du brouillon",

@@ -184,8 +184,6 @@
 	"compose.sent": "Messaggio inviato",
 	"compose.carriedOver": "Riportato dal messaggio inoltrato",
 	"compose.removeAttachment": "Rimuovi allegato",
-	"compose.cloudWarning.will": "Cloudflare limita le email generiche a 5 MiB, codifica inclusa. I file oltre 3 MB qui verranno inviati come link di download R2 validi 30 giorni.",
-	"compose.cloudWarning.may": "Cloudflare limita le email generiche a 5 MiB, codifica inclusa. I file oltre 3 MB o che superano il limite del messaggio possono essere inviati come link di download R2 validi 30 giorni.",
 	"compose.dialogLabel": "Scrivi messaggio",
 	"compose.dropFiles": "Trascina i file per allegarli",
 	"compose.title.loading": "Caricamento della bozza",

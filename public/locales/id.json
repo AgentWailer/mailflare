@@ -180,8 +180,6 @@
 	"compose.sent": "Pesan terkirim",
 	"compose.carriedOver": "Dibawa dari pesan yang diteruskan",
 	"compose.removeAttachment": "Hapus lampiran",
-	"compose.cloudWarning.will": "Cloudflare membatasi pesan email umum hingga 5 MiB termasuk pengodean. File di atas 3 MB di sini akan dikirim sebagai tautan unduhan R2 yang berlaku 30 hari.",
-	"compose.cloudWarning.may": "Cloudflare membatasi pesan email umum hingga 5 MiB termasuk pengodean. File di atas 3 MB atau file yang melebihi batas pesan dapat dikirim sebagai tautan unduhan R2 yang berlaku 30 hari.",
 	"compose.dialogLabel": "Tulis pesan",
 	"compose.dropFiles": "Letakkan file untuk dilampirkan",
 	"compose.title.loading": "Memuat draf",

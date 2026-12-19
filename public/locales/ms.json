@@ -184,8 +184,6 @@
 	"compose.sent": "Mesej dihantar",
 	"compose.carriedOver": "Dibawa daripada mesej yang dimajukan",
 	"compose.removeAttachment": "Alih keluar lampiran",
-	"compose.cloudWarning.will": "Cloudflare mengehadkan mesej e-mel am kepada 5 MiB termasuk pengekodan. Fail melebihi 3 MB di sini akan dihantar sebagai pautan muat turun R2 yang sah selama 30 hari.",
-	"compose.cloudWarning.may": "Cloudflare mengehadkan mesej e-mel am kepada 5 MiB termasuk pengekodan. Fail melebihi 3 MB atau fail yang melebihi had mesej mungkin dihantar sebagai pautan muat turun R2 yang sah selama 30 hari.",
 	"compose.dialogLabel": "Tulis mesej",
 	"compose.dropFiles": "Lepaskan fail untuk dilampirkan",
 	"compose.title.loading": "Memuatkan draf",

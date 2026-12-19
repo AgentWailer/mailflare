@@ -74,3 +74,9 @@ test('a connection that broke is named in the interface language, and never invi
  assert.equal(composeSendError(null,t,{network:true}),`${de['compose.error.sendFailed']} (${de['compose.error.sendNoConnection']}). ${de['compose.error.sendCheckFirst']}`);
  assert.equal(composeSendError(null,t,{network:true,detail:'Draft upload failed'}),`${de['compose.error.sendFailed']} (Draft upload failed). ${de['compose.error.sendCheckFirst']}`);
 });
+test('large-file refusals are said in the interface language',()=>{
+ assert.equal(composeSendError({code:'UPLOAD_PENDING',error:'A file is still uploading'},t,{status:409}),de['compose.error.uploadPending']);
+ assert.equal(composeSendError({code:'LINKS_UNAVAILABLE',error:'Large files cannot be sent as download links on this installation'},t,{status:409}),de['compose.error.linksUnavailable']);
+ assert.equal(composeSendError({error:'This draft was already sent'},t,{status:409}),de['compose.error.sendDraftGone']);
+ assert.equal(composeSendError({code:'draft_already_sent'},t,{status:409}),de['compose.error.sendDraftGone']);
+});

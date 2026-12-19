@@ -180,8 +180,6 @@
 	"compose.sent": "メールを送信しました",
 	"compose.carriedOver": "転送元のメールから引き継ぎました",
 	"compose.removeAttachment": "添付ファイルを削除",
-	"compose.cloudWarning.will": "Cloudflare は、エンコードを含めて通常のメールを 5 MiB に制限しています。ここでは 3 MB を超えるファイルは、30 日間有効な R2 ダウンロードリンクとして送信されます。",
-	"compose.cloudWarning.may": "Cloudflare は、エンコードを含めて通常のメールを 5 MiB に制限しています。3 MB を超えるファイル、またはメールの上限を超えるファイルは、30 日間有効な R2 ダウンロードリンクとして送信される場合があります。",
 	"compose.dialogLabel": "メールを作成",
 	"compose.dropFiles": "ファイルをドロップして添付",
 	"compose.title.loading": "下書きを読み込み中",

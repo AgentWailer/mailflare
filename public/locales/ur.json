@@ -184,8 +184,6 @@
 	"compose.sent": "پیغام بھیج دیا گیا",
 	"compose.carriedOver": "آگے بھیجے گئے پیغام سے لایا گیا",
 	"compose.removeAttachment": "منسلکہ ہٹائیں",
-	"compose.cloudWarning.will": "Cloudflare انکوڈنگ سمیت عام ای میل پیغامات کو 5 MiB تک محدود کرتا ہے۔ یہاں 3 MB سے بڑی فائلیں 30 دن کی میعاد والے R2 ڈاؤن لوڈ لنکس کے طور پر بھیجی جائیں گی۔",
-	"compose.cloudWarning.may": "Cloudflare انکوڈنگ سمیت عام ای میل پیغامات کو 5 MiB تک محدود کرتا ہے۔ 3 MB سے بڑی یا پیغام کی حد سے تجاوز کرنے والی فائلیں 30 دن کی میعاد والے R2 ڈاؤن لوڈ لنکس کے طور پر بھیجی جا سکتی ہیں۔",
 	"compose.dialogLabel": "پیغام لکھیں",
 	"compose.dropFiles": "منسلک کرنے کے لیے فائلیں چھوڑیں",
 	"compose.title.loading": "مسودہ لوڈ ہو رہا ہے",

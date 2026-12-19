@@ -180,8 +180,6 @@
 	"compose.sent": "Đã gửi thư",
 	"compose.carriedOver": "Được mang theo từ thư chuyển tiếp",
 	"compose.removeAttachment": "Gỡ tệp đính kèm",
-	"compose.cloudWarning.will": "Cloudflare giới hạn thư email thông thường ở mức 5 MiB, bao gồm cả mã hóa. Các tệp trên 3 MB ở đây sẽ được gửi dưới dạng liên kết tải xuống R2 có hiệu lực 30 ngày.",
-	"compose.cloudWarning.may": "Cloudflare giới hạn thư email thông thường ở mức 5 MiB, bao gồm cả mã hóa. Các tệp trên 3 MB hoặc vượt quá giới hạn của thư có thể được gửi dưới dạng liên kết tải xuống R2 có hiệu lực 30 ngày.",
 	"compose.dialogLabel": "Soạn thư",
 	"compose.dropFiles": "Thả tệp để đính kèm",
 	"compose.title.loading": "Đang tải thư nháp",

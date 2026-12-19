@@ -180,8 +180,6 @@
 	"compose.sent": "邮件已发送",
 	"compose.carriedOver": "已从转发的邮件中带入",
 	"compose.removeAttachment": "移除附件",
-	"compose.cloudWarning.will": "Cloudflare 将普通邮件（含编码）限制为 5 MiB。此处超过 3 MB 的文件将以 30 天有效的 R2 下载链接发送。",
-	"compose.cloudWarning.may": "Cloudflare 将普通邮件（含编码）限制为 5 MiB。超过 3 MB 或超出邮件大小预算的文件可能会以 30 天有效的 R2 下载链接发送。",
 	"compose.dialogLabel": "撰写邮件",
 	"compose.dropFiles": "拖放文件以添加附件",
 	"compose.title.loading": "正在加载草稿",
