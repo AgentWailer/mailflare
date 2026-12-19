@@ -17,6 +17,10 @@ struct ComposeView: View {
 	@State private var isPickingFiles = false
 	@State private var pickedPhotos: [PhotosPickerItem] = []
 	@State private var isPickingPhotos = false
+	/// Picked photos and videos still being copied in. Send and Save wait for it; Discard stops it.
+	@State private var photoImport: Task<Void, Never>?
+	/// Names the latest import, so an earlier one that ends does not clear it.
+	@State private var photoImportId: UUID?
 	@State private var attachmentProblem: String?
 	@State private var isRefining = false
 	@FocusState private var isWritingSubject: Bool
@@ -35,7 +39,14 @@ struct ComposeView: View {
 	}
 
 	private func close() {
-		if model.hasContent { isAskingToKeep = true } else { Task { await model.discard(); dismiss() } }
+		if model.hasContent || photoImport != nil { isAskingToKeep = true } else { Task { await model.discard(); dismiss() } }
+	}
+
+	/// Stops the import of picked media; what it copied so far and has not attached is removed by it.
+	private func discard() {
+		photoImport?.cancel()
+		photoImport = nil
+		Task { await model.discard(); dismiss() }
 	}
 
 	private func send() {
@@ -161,7 +172,7 @@ struct ComposeView: View {
 				BottomBar(trailing: Metrics.iconEdge) {
 					Button("Send", action: send)
 						.buttonStyle(.pill)
-						.disabled(!model.canSend || model.isSaving)
+						.disabled(!model.canSend || model.isSaving || photoImport != nil)
 					HStack(spacing: 0) {
 						Menu {
 							Button("Photo or video", systemImage: "photo") { isPickingPhotos = true }
@@ -186,11 +197,14 @@ struct ComposeView: View {
 			.sheet(isPresented: $isRefining) { RefineSheet(model: model) }
 			.task { await model.load() }
 			// However the composer goes, the outbox gets its message back.
-			.onDisappear { Task { await model.close() } }
+			.onDisappear {
+				photoImport?.cancel()
+				Task { await model.close() }
+			}
 			.confirmationDialog("Keep this message?", isPresented: $isAskingToKeep, titleVisibility: .visible) {
 				Button("Save as draft") { Task { if await model.saveDraft() { dismiss() } } }
-					.disabled(model.isSaving)
-				Button("Discard", role: .destructive) { Task { await model.discard(); dismiss() } }
+					.disabled(model.isSaving || photoImport != nil)
+				Button("Discard", role: .destructive, action: discard)
 					.disabled(model.isSaving)
 			}
 			.alert("Not saved", isPresented: Binding(get: { model.saveProblem != nil }, set: { if !$0 { model.saveProblem = nil } })) {
@@ -211,19 +225,29 @@ struct ComposeView: View {
 			.onChange(of: pickedPhotos) { _, items in
 				guard !items.isEmpty else { return }
 				pickedPhotos = []
-				Task {
+				let earlier = photoImport
+				let importId = UUID()
+				photoImportId = importId
+				photoImport = Task {
+					await earlier?.value
 					for item in items {
+						guard !Task.isCancelled else { break }
 						// A video comes as a file: as data a long one would be held in memory whole.
 						if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-							guard let movie = try? await item.loadTransferable(type: MovieFile.self) else {
+							let movie = try? await item.loadTransferable(type: MovieFile.self)
+							defer { if let movie { try? FileManager.default.removeItem(at: movie.url.deletingLastPathComponent()) } }
+							// Discarded meanwhile: its copy goes, nothing is attached.
+							guard !Task.isCancelled else { break }
+							guard let movie else {
 								attachmentProblem = String(localized: "This file could not be read.")
 								continue
 							}
 							attach(movie.url, type: UTType(filenameExtension: movie.url.pathExtension)?.preferredMIMEType ?? "video/quicktime")
-							try? FileManager.default.removeItem(at: movie.url.deletingLastPathComponent())
 							continue
 						}
-						guard let data = try? await item.loadTransferable(type: Data.self) else {
+						let data = try? await item.loadTransferable(type: Data.self)
+						guard !Task.isCancelled else { break }
+						guard let data else {
 							attachmentProblem = String(localized: "This file could not be read.")
 							continue
 						}
@@ -234,6 +258,7 @@ struct ComposeView: View {
 						attach(file, type: type.preferredMIMEType ?? "image/jpeg")
 						try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
 					}
+					if photoImportId == importId { photoImport = nil }
 				}
 			}
 		}
