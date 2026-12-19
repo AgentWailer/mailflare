@@ -13,7 +13,7 @@ import { cleanupUnpublishedAttachments, loadMessageAttachmentContents, storeMess
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
-import { LinksUnavailableError, prepareLinkedAttachments, releaseDraftReferences, returnLinkedFilesToDraft, settleDraftReferences, takeOverRecoveredLinkedFiles } from "@/lib/email/linked-attachments";
+import { LinksUnavailableError, prepareLinkedAttachments, releaseDraftReferences, returnLinkedFilesToDraft, settleDraftReferences, takeOverRecoveredLinkedFiles, UNCERTAIN_AFTER_MS } from "@/lib/email/linked-attachments";
 import { getFilesOrigin } from "@/lib/email/large-file-policy";
 import type { LinkLocale } from "@/lib/email/link-block-utils";
 import { DeliveryOutcomeError } from "@/lib/email/send-errors";
@@ -63,7 +63,6 @@ export type SendEmailInput = {
 const MAX_RECIPIENTS = 50;
 const MAX_QUEUE_DELAY_SECONDS = 24 * 60 * 60;
 const RECOVERY_DELAY_MS = 5 * 60 * 1000;
-const UNCERTAIN_AFTER_MS = 15 * 60 * 1000;
 const RECOVERY_BATCH_SIZE = 20;
 
 type PreparedDelivery = {

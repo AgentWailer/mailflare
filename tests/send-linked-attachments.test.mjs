@@ -1020,3 +1020,22 @@ test('a send whose recorded acceptance could not be confirmed keeps its draft he
 	assert.equal((await resend.json()).error, 'This draft was already sent');
 	assert.equal(f.sent.length, 1, 'the provider is called once');
 });
+
+// R4-2b. Removing the file a send holds must not let the draft go a second time.
+test('removing the held file of a draft while its first send is under way is refused, and so is sending it again: one provider call', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	const hold = holdFirstProviderCall();
+	const first = send(draftId);
+	await hold.reached;
+	const removed = await app.deleteDraftAttachment(new Request(`https://mailflare.test/api/drafts/${draftId}/attachments/att_big`, { method: 'DELETE' }), { params: Promise.resolve({ id: draftId, attachmentId: 'att_big' }) });
+	assert.equal(removed.status, 409, JSON.stringify(await removed.clone().json()));
+	assert.equal((await removed.json()).error, 'This draft was already sent');
+	assert.deepEqual(references(f, draftId), ['att_big'], 'the draft keeps its held reference');
+	const second = await send(draftId);
+	assert.equal(second.status, 409, JSON.stringify(await second.clone().json()));
+	hold.release();
+	await ok(await first);
+	assert.equal(f.sent.length, 1, 'exactly one provider call');
+});

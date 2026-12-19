@@ -6,6 +6,7 @@ import { agentDraftMetadata, messageAttachments, messageLinkedFiles, messages } 
 import { requireUser } from "@/lib/auth/cookies";
 import { deleteMessageAttachment, removeLinkedReference } from "@/lib/email/attachments";
 import { commitAgentDraftMutation, DRAFT_CHANGED_ERROR } from "@/lib/agent/draft-mutation";
+import { settleDraftReferences, UNCERTAIN_AFTER_MS } from "@/lib/email/linked-attachments";
 import { userOwnsDraft } from "../../../utils";
 
 type DraftAttachmentRouteParams = {
@@ -15,6 +16,7 @@ type DraftAttachmentRouteParams = {
 /**
  * Drop one file from a draft, e.g. an attachment carried over by Forward the user does not want to send.
  * For a file the draft only references (a forward's linked file) just the reference goes; the original stays.
+ * While a send of the draft holds its files (the same guard as sending it), nothing is removed: 409.
  */
 export async function DELETE(request: Request, { params }: DraftAttachmentRouteParams) {
 	const { id, attachmentId } = await params;
@@ -25,6 +27,13 @@ export async function DELETE(request: Request, { params }: DraftAttachmentRouteP
 
 	if (!userOwnsDraft(draft, user.id)) {
 		return NextResponse.json({ error: "Draft not found" }, { status: 404 });
+	}
+	// Removing a file a send of this draft holds would let the draft go a second time.
+	try {
+		await settleDraftReferences(env, id, new Date(Date.now() - UNCERTAIN_AFTER_MS));
+	} catch (error) {
+		if (error instanceof Error && error.message === "This draft was already sent") return NextResponse.json({ error: error.message }, { status: 409 });
+		throw error;
 	}
 
 	const [agent] = await db.select({ revision: agentDraftMetadata.revision }).from(agentDraftMetadata).where(eq(agentDraftMetadata.draftId, id)).limit(1);

@@ -12,6 +12,9 @@ import { CLOUDFLARE_MESSAGE_LIMIT_BYTES, planCloudflareAttachments } from "./lin
 /** Length of a link token: 32 bytes as base64url without padding. */
 const LINK_TOKEN_LENGTH = 43;
 
+/** How long a send may stay "sending" before it counts as unknown (recovery marks it so; drafts are released). */
+export const UNCERTAIN_AFTER_MS = 15 * 60 * 1000;
+
 export class LinksUnavailableError extends Error {
 	constructor() { super("Download links are unavailable: FILES_ORIGIN is not configured"); this.name = "LinksUnavailableError"; }
 }
@@ -126,7 +129,7 @@ export function releaseDraftReferences(db: AppDatabase, draftId: string, message
  * take their kind back once that send is settled without going out: it failed, its outcome is unknown, it has been
  * "sending" since before `uncertainBefore` (as recovery counts it unknown), or it is gone. While that send waits or is
  * under way, once it went out or its acceptance is recorded, or once it was taken back to Drafts, the draft is
- * refused: it would go twice.
+ * refused: it would go twice. The same guard keeps a draft's files while a send of it holds them.
  */
 export async function settleDraftReferences(env: CloudflareEnv, draftId: string, uncertainBefore: Date): Promise<void> {
 	const db = getDb(env);
