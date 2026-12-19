@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import UIKit
 import Synchronization
 import Testing
 import MailflareKit
@@ -381,6 +382,23 @@ nonisolated func physicalFootprint() -> Int64 {
 		#expect(!model.closesUnchanged)
 		let fresh = ComposeModel(intent: .new(), session: session, filesDirectory: files, outbox: outbox)
 		#expect(!fresh.closesUnchanged, "a new message is asked about as before")
+	}
+
+	// Council E, follow-up: a change of formatting alone is a change, so Cancel asks instead of losing it.
+	@Test func `a formatting-only edit of an outbox message counts as changed`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: OutboxStub())
+		await model.load()
+		#expect(model.closesUnchanged)
+		let text = model.body.string
+		let bold = NSMutableAttributedString(attributedString: model.body)
+		let font = UIFont.preferredFont(forTextStyle: .body)
+		bold.addAttribute(.font, value: UIFont(descriptor: try #require(font.fontDescriptor.withSymbolicTraits(.traitBold)), size: font.pointSize),
+		                  range: NSRange(location: 0, length: bold.length))
+		model.body = bold
+		#expect(model.body.string == text, "only the formatting changed")
+		#expect(!model.closesUnchanged)
 	}
 
 	// Council E (Gemini F2): the file of a stored message goes only once the message is kept without it.

@@ -123,14 +123,14 @@ final class ComposeModel {
 	/// Files of the stored message removed here: they go once the message is kept without them.
 	private var removedFiles: [URL] = []
 
-	/// What the user can change in a message.
+	/// What is saved of a message: the body as the HTML that is sent, so a change of formatting counts too.
 	private struct Snapshot: Equatable {
 		var to: [String], cc: [String], bcc: [String], subject: String, body: String, from: String
 		var attachments: [OutgoingAttachment], linkExpiryDays: Int, includesQuote: Bool
 	}
 
 	private var snapshot: Snapshot {
-		Snapshot(to: to, cc: cc, bcc: bcc, subject: subject, body: body.string, from: from, attachments: attachments, linkExpiryDays: linkExpiryDays, includesQuote: includesQuote)
+		Snapshot(to: to, cc: cc, bcc: bcc, subject: subject, body: RichTextHTML.html(from: body), from: from, attachments: attachments, linkExpiryDays: linkExpiryDays, includesQuote: includesQuote)
 	}
 
 	/// True when closing only gives the message back to the outbox (ruling R16): an outbox message
