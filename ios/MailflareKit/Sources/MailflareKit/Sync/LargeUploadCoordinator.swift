@@ -257,14 +257,15 @@ public actor LargeUploadCoordinator {
 		guard !again else { return }
 		switch (status, error?.code) {
 		case (_, .cancelled?):
-			// Paused or cancelled on purpose: started again when the message is advanced.
-			return
+			// Paused or cancelled on purpose: started again when the message is advanced. Its slot goes to the others.
+			await replanOthers()
 		case (nil, .userAuthenticationRequired?):
 			needsSignIn = true
 		case (404?, _):
 			do {
 				if try await settle(ref.messageId, ref.attachmentId) == .draftGone {
 					await decide(ref.messageId, .draftGone)
+					await replanOthers()
 					return
 				}
 			} catch {
@@ -274,6 +275,7 @@ public actor LargeUploadCoordinator {
 			await proceed(ref.messageId)
 		case let (status?, _) where Self.isRefusal(status):
 			await decide(ref.messageId, .failed(reason: SyncEngine.reason(for: APIError.server(status: status, message: nil))))
+			await replanOthers()
 		default:
 			// The part goes again. A server error counts as an attempt of the message; a lost
 			// connection does not: the background session waits for the network (spec, Errors).
@@ -288,6 +290,7 @@ public actor LargeUploadCoordinator {
 				}
 				guard saved?.state == .queued else {
 					await cancelParts { $0.messageId == ref.messageId }
+					await replanOthers()
 					return
 				}
 			}
@@ -321,6 +324,15 @@ public actor LargeUploadCoordinator {
 		} catch {
 			await absorb(error, of: messageId)
 		}
+	}
+
+	/// After a part ended without its message going on (refused, cancelled, failed): the slots it
+	/// freed go to the next queued message that still uploads, as after a part that went up.
+	private func replanOthers() async {
+		guard !suspended, !needsSignIn, let next = try? store.outgoingMessages(in: [.queued]).first(where: {
+			$0.hasUnfinishedUploads && $0.serverDraftId != nil && !paused.contains($0.id) && verdicts[$0.id] == nil
+		}) else { return }
+		await proceed(next.id)
 	}
 
 	/// Keeps an error of work no caller waits for: a refusal fails the message at its next `advance`,

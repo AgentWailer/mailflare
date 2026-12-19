@@ -142,6 +142,24 @@ private func eventually(_ what: String, _ condition: @Sendable () async throws -
 		#expect(try rig.store.outgoing(id: "m2")?.state == .queued)
 	}
 
+	@Test func aRefusedPartGivesItsSlotsToTheNextMessage() async throws {
+		// Room for two parts of 10 bytes: m1 takes both, m2 waits for one.
+		let free = LargeUploadCoordinator.diskReserve + 20
+		let rig = try await Rig(isForeground: { true }, freeSpace: { _ in free })
+		try await rig.queue("m1", draftId: "d1", sizes: [20])
+		try await rig.queue("m2", draftId: "d2", sizes: [10])
+		let runner = rig.running()
+		defer { runner.cancel() }
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		#expect(try await rig.coordinator.advance(messageId: "m2") == .uploading(fraction: 0))
+		#expect(await rig.transfer.started == [rig.ref(1), rig.ref(2)])
+
+		// m1's part is refused for good: m1 stops, and m2 starts without a sync.
+		await rig.transfer.complete(rig.ref(1), status: 413)
+		try await eventually("m2 gets a part") { await rig.transfer.started.contains(rig.ref("m2", "a1", 1)) }
+		#expect(await !rig.transfer.running().contains(rig.ref(2)), "m1's other part stopped")
+	}
+
 	@Test func spaceGoneWhenTheLastPartEndsFailsTheMessageAtOnce() async throws {
 		let free = Mutex(LargeUploadCoordinator.diskReserve + 20)
 		let rig = try await Rig(isForeground: { true }, freeSpace: { _ in free.withLock { $0 } })
