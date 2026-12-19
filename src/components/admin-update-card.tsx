@@ -103,6 +103,13 @@ export function AdminUpdateCard() {
 			<CardContent className="space-y-5 pt-5">
 				{isChecking && <Skeleton className="h-20 w-full rounded-2xl" />}
 
+				{!isChecking && status?.filesOriginConfigured === false && (
+					<p role="status" className="flex items-center gap-3 rounded-2xl border border-amber-100 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+						<CircleX className="h-4 w-4 shrink-0" aria-hidden="true" />
+						{t("update.filesOriginMissing")}
+					</p>
+				)}
+
 				{!isChecking && status?.configured === false && (
 					<div className="space-y-3">
 						<p className="text-sm text-neutral-600">{t("update.completeConfig")}</p>

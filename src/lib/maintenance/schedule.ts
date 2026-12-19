@@ -7,6 +7,7 @@ import { recoverMboxJobs } from "@/lib/import/mbox-jobs";
 import { recoverMboxSortingJobs } from "@/lib/import/mbox-sorting";
 import { recoverContentAudits } from "@/lib/mail-sorting/audit-jobs";
 import { runDriveTrashRetention } from "@/lib/drive/retention";
+import { runSharedLinkRetention } from "@/lib/email/shared-link-retention";
 import { pruneMailChanges } from "@/lib/app-sync/prune";
 import { refreshPlannerStatistics } from "@/lib/maintenance/planner-statistics";
 import { isRawSweepSlot, sweepOrphanedRawMail } from "@/lib/email/raw-sweeper";
@@ -30,6 +31,7 @@ const tasks = {
 	...recurringTasks,
 	runScheduledDatabaseBackup,
 	runDriveTrashRetention,
+	runSharedLinkRetention,
 	pruneMailChanges,
 	refreshPlannerStatistics,
 	sweepOrphanedRawMail,
@@ -45,6 +47,7 @@ const daily: [number, MaintenanceTask][] = [
 	[10, "runDriveTrashRetention"],
 	[20, "pruneMailChanges"],
 	[30, "refreshPlannerStatistics"],
+	[40, "runSharedLinkRetention"],
 ];
 
 export function workerTasks(cron: string, now: Date): MaintenanceTask[] {

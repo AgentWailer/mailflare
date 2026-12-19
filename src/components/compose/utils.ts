@@ -29,6 +29,8 @@ export function buildSendFormData(input: {
 	scheduledAt?: Date | null;
 	/** Seconds the server holds the message so the send can be undone. */
 	undoSeconds?: number;
+	/** How long the download link of large files stays valid: 7, 30 or 90 days. */
+	linkExpiryDays?: number;
 }): FormData {
 	const form = new FormData();
 	form.set("from", input.from);
@@ -45,6 +47,7 @@ export function buildSendFormData(input: {
 	if (input.draftId) form.set("draftId", input.draftId);
 	if (input.scheduledAt) form.set("scheduledAt", input.scheduledAt.toISOString());
 	else if (input.undoSeconds) form.set("undoSeconds", String(input.undoSeconds));
+	if (input.linkExpiryDays) form.set("linkExpiryDays", String(input.linkExpiryDays));
 	for (const attachment of input.attachments) {
 		form.append("attachments", attachment.file);
 	}

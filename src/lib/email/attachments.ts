@@ -1,6 +1,6 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import { getDb } from "@/db";
-import { messageAttachments, messages } from "@/db/schema";
+import { messageAttachments, messageLinkedFiles, messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { truncateUtf8 } from "@/lib/email/inbound-limits";
 import { assessAttachmentRisk, inspectZipDirectory, locateZipDirectory, MAX_ZIP_DIRECTORY_BYTES, mayBeZip, mergeRisks } from "@/lib/email/attachment-risk";
@@ -149,9 +149,11 @@ export class MissingAttachmentError extends Error {
 }
 
 /**
- * Duplicate a message's attachments onto another message (a forward draft).
- * R2 keys are unique per row, so the objects are copied rather than shared,
- * which keeps deleting the draft from touching the original.
+ * Carry a message's attachments over to another message (a forward draft). Attached files are copied:
+ * R2 keys are unique per row, so deleting the draft never touches the original. Files that can only go as a
+ * link (rows marked "link", rows over the attachment cap such as a draft's upload, and the files the source
+ * references itself) are referenced, never copied or read: they stay owned by their original message, and
+ * deleting it removes the reference by cascade.
  */
 export async function copyMessageAttachments(
 	env: CloudflareEnv,
@@ -160,9 +162,12 @@ export async function copyMessageAttachments(
 ): Promise<AttachmentMetadata[]> {
 	const db = getDb(env);
 	const rows = await db.select().from(messageAttachments).where(and(eq(messageAttachments.messageId, fromMessageId), isNull(messageAttachments.trashedAt)));
+	const isReference = (row: typeof messageAttachments.$inferSelect) => row.delivery === "link" || row.size > MAX_ATTACHMENT_SIZE;
+	const linked = [...rows.filter(isReference), ...await selectReferencedRows(env, fromMessageId)];
 	const copied: StoredAttachment[] = [];
 	try {
 		for (const row of rows) {
+			if (isReference(row)) continue;
 			const object = await env.BUCKET.get(row.r2Key);
 			if (!object) throw new MissingAttachmentError(row.filename);
 			const id = newId("att");
@@ -176,31 +181,92 @@ export async function copyMessageAttachments(
 			await db.insert(messageAttachments).values({ id, messageId: toMessageId, filename: row.filename,
 				contentType: row.contentType, size: row.size, disposition: row.disposition, contentId: row.contentId, r2Key });
 		}
+		// Last, so a failed copy above leaves no reference behind.
+		if (linked.length) {
+			await db.insert(messageLinkedFiles).values(linked.map(row => ({ messageId: toMessageId, attachmentId: row.id }))).onConflictDoNothing();
+		}
 	} catch (error) {
 		await cleanupStoredAttachments(env, copied);
 		throw error;
 	}
-	return copied.map(file => ({ id: file.id, messageId: file.messageId, filename: file.filename, type: file.type, size: file.size, disposition: file.disposition, contentId: file.contentId }));
+	return [
+		...copied.map(file => ({ id: file.id, messageId: file.messageId, filename: file.filename, type: file.type, size: file.size, disposition: file.disposition, contentId: file.contentId })),
+		...linked.map(row => toReferencedAttachment(toMessageId, row)),
+	];
 }
 
-/** Attachments with their bytes, for handing a draft's files to the send path. */
+/** A file a message references without owning it, as the draft lists it. */
+function toReferencedAttachment(messageId: string, row: typeof messageAttachments.$inferSelect): AttachmentMetadata {
+	return { id: row.id, messageId, filename: row.filename, type: row.contentType, size: row.size,
+		disposition: row.disposition as "attachment" | "inline", contentId: row.contentId, linked: true, sourceMessageId: row.messageId };
+}
+
+/** The files a message references (a forward's linked files), with the message that owns each. */
+export async function listReferencedAttachments(env: CloudflareEnv, messageId: string): Promise<AttachmentMetadata[]> {
+	return (await selectReferencedRows(env, messageId)).map(row => toReferencedAttachment(messageId, row));
+}
+
+async function selectReferencedRows(env: CloudflareEnv, messageId: string) {
+	const rows = await getDb(env).select({ file: messageAttachments }).from(messageLinkedFiles)
+		.innerJoin(messageAttachments, eq(messageLinkedFiles.attachmentId, messageAttachments.id))
+		.where(and(eq(messageLinkedFiles.messageId, messageId), isNull(messageAttachments.trashedAt)))
+		.orderBy(messageLinkedFiles.createdAt, messageAttachments.id);
+	return rows.map(({ file }) => file);
+}
+
+/**
+ * Drop one reference from a message; the referenced file and its original message stay. False when there is none.
+ * A "pending" reference (a send of the draft holds the file) is never removed here, in the same statement that
+ * deletes, so a send that publishes its hold after the caller checked for one still keeps it.
+ */
+export async function removeLinkedReference(env: CloudflareEnv, messageId: string, attachmentId: string): Promise<boolean> {
+	const removed = await getDb(env).delete(messageLinkedFiles)
+		.where(and(eq(messageLinkedFiles.messageId, messageId), eq(messageLinkedFiles.attachmentId, attachmentId), ne(messageLinkedFiles.kind, "pending")))
+		.returning({ attachmentId: messageLinkedFiles.attachmentId });
+	return removed.length > 0;
+}
+
+/** Whether a send of this draft holds the file through a "pending" reference. */
+export async function isHeldReference(env: CloudflareEnv, messageId: string, attachmentId: string): Promise<boolean> {
+	const [row] = await getDb(env).select({ id: messageLinkedFiles.attachmentId }).from(messageLinkedFiles)
+		.where(and(eq(messageLinkedFiles.messageId, messageId), eq(messageLinkedFiles.attachmentId, attachmentId), eq(messageLinkedFiles.kind, "pending"))).limit(1);
+	return Boolean(row);
+}
+
+/**
+ * A message's files for the send path: `contents` with their bytes, `linked` as ids of the rows that go as
+ * a download link and are never read. Rows already marked "link" are linked; of the rest, the largest that
+ * fit are read, keeping the bytes in memory at or under `budgetBytes` (the 25 MB total by default) and at
+ * most `maxCount` files (the attachment count, 10, by default). A file over the 25 MB per-file cap, or one
+ * that would pass the budget or the count, is linked. `contents` keeps row order.
+ */
 export async function loadMessageAttachmentContents(
 	env: CloudflareEnv,
 	messageId: string,
-): Promise<AttachmentContent[]> {
+	options?: { budgetBytes?: number; maxCount?: number },
+): Promise<{ contents: AttachmentContent[]; linked: string[] }> {
 	const db = getDb(env);
 	const rows = await db.select().from(messageAttachments).where(and(eq(messageAttachments.messageId, messageId), isNull(messageAttachments.trashedAt)));
-	if (rows.length > MAX_ATTACHMENT_COUNT || rows.reduce((total, row) => total + row.size, 0) > MAX_TOTAL_ATTACHMENT_SIZE) throw new Error("Attachments exceed the supported send size or count limit");
-	const result: AttachmentContent[] = [];
+	const budget = Math.min(MAX_TOTAL_ATTACHMENT_SIZE, Math.max(0, options?.budgetBytes ?? MAX_TOTAL_ATTACHMENT_SIZE));
+	const maxCount = Math.min(MAX_ATTACHMENT_COUNT, Math.max(0, options?.maxCount ?? MAX_ATTACHMENT_COUNT));
+	const linked = new Set<string>();
+	let planned = 0, count = 0;
+	for (const row of [...rows].sort((a, b) => b.size - a.size)) {
+		if (row.delivery === "link" || row.size > MAX_ATTACHMENT_SIZE || planned + row.size > budget || count >= maxCount) linked.add(row.id);
+		else { planned += row.size; count += 1; }
+	}
+	const contents: AttachmentContent[] = [];
 	let bytes = 0;
 	for (const row of rows) {
+		if (linked.has(row.id)) continue;
 		const object = await env.BUCKET.get(row.r2Key);
 		if (!object) throw new MissingAttachmentError(row.filename);
-		if (object.size > MAX_ATTACHMENT_SIZE || bytes + object.size > MAX_TOTAL_ATTACHMENT_SIZE) throw new Error("Attachments exceed the supported send size limit");
+		// The row decided what is read; an object larger than its row must not slip past the budget.
+		if (object.size > MAX_ATTACHMENT_SIZE || bytes + object.size > budget) throw new Error("Attachments exceed the supported send size limit");
 		const content = await object.arrayBuffer();
 		bytes += content.byteLength;
-		if (bytes > MAX_TOTAL_ATTACHMENT_SIZE || content.byteLength > MAX_ATTACHMENT_SIZE) throw new Error("Attachments exceed the supported send size limit");
-		result.push({
+		if (bytes > budget || content.byteLength > MAX_ATTACHMENT_SIZE) throw new Error("Attachments exceed the supported send size limit");
+		contents.push({
 			storageId: row.id,
 			filename: row.filename,
 			type: row.contentType,
@@ -209,35 +275,33 @@ export async function loadMessageAttachmentContents(
 			contentId: row.contentId,
 		});
 	}
-	return result;
+	return { contents, linked: rows.filter((row) => linked.has(row.id)).map((row) => row.id) };
 }
 
-/** Remove one attachment (row and object). Returns false when it is not on that message. */
+/** Attachment ids a message references without owning them (a forward's linked files), leaving out trashed files. */
+export async function listLinkedReferenceIds(env: CloudflareEnv, messageId: string): Promise<string[]> {
+	const rows = await getDb(env).select({ attachmentId: messageLinkedFiles.attachmentId }).from(messageLinkedFiles)
+		.innerJoin(messageAttachments, eq(messageLinkedFiles.attachmentId, messageAttachments.id))
+		.where(and(eq(messageLinkedFiles.messageId, messageId), isNull(messageAttachments.trashedAt)));
+	return rows.map((row) => row.attachmentId);
+}
+
+/**
+ * Remove one attachment (row and object). Returns false when it is not on that message. The row is claimed and
+ * removed in one statement before its object goes, so a row a send moved to its message meanwhile keeps its object.
+ */
 export async function deleteMessageAttachment(
 	env: CloudflareEnv,
 	messageId: string,
 	attachmentId: string,
 ): Promise<boolean> {
-	const db = getDb(env);
-	const [row] = await db
-		.select({ r2Key: messageAttachments.r2Key })
-		.from(messageAttachments)
+	const [row] = await getDb(env)
+		.delete(messageAttachments)
 		.where(and(eq(messageAttachments.id, attachmentId), eq(messageAttachments.messageId, messageId)))
-		.limit(1);
+		.returning({ r2Key: messageAttachments.r2Key });
 	if (!row) return false;
-	await db.delete(messageAttachments).where(eq(messageAttachments.id, attachmentId));
 	await env.BUCKET.delete(row.r2Key);
 	return true;
-}
-
-/** Remove every attachment object of a message; the rows cascade with the message row. */
-export async function deleteMessageAttachmentObjects(env: CloudflareEnv, messageId: string): Promise<void> {
-	const db = getDb(env);
-	const rows = await db
-		.select({ r2Key: messageAttachments.r2Key })
-		.from(messageAttachments)
-		.where(eq(messageAttachments.messageId, messageId));
-	await Promise.all(rows.map((row) => env.BUCKET.delete(row.r2Key)));
 }
 
 export async function listMessageAttachments(

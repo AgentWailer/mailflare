@@ -81,7 +81,7 @@ function knownRefusal(error: string): TranslationKey | null {
 	if (error.startsWith("A message can have at most") || error.startsWith("Too many recipients")) return "compose.error.sendTooManyRecipients";
 	if (error.startsWith("Subject exceeds") || error.startsWith("Headers exceed")) return "compose.error.sendSubjectTooLong";
 	// Since a sent message's draft goes with the send, a draft that is not there was most likely sent.
-	if (error === "Draft not found") return "compose.error.sendDraftGone";
+	if (error === "Draft not found" || error === "This draft was already sent") return "compose.error.sendDraftGone";
 	return null;
 }
 
@@ -114,6 +114,9 @@ function sendErrorText(
 		return t("compose.error.attachmentUnavailable", { filename: result.filename });
 	}
 	if (result.code === "draft_changed" || result.code === "draft_locked") return t("compose.error.draftChanged");
+	if (result.code === "UPLOAD_PENDING") return t("compose.error.uploadPending");
+	if (result.code === "LINKS_UNAVAILABLE") return t("compose.error.linksUnavailable");
+	if (result.code === "draft_already_sent") return t("compose.error.sendDraftGone");
 	// These two say themselves what to do; the provider detail, status and Ray ID stay beside them for diagnosis.
 	const trace = diagnostics(context);
 	const detail = typeof result.detail === "string" ? result.detail.trim() : "";

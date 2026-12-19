@@ -416,6 +416,8 @@ export const messageAttachments = sqliteTable(
 			.default("attachment"),
 		contentId: text("content_id"),
 		r2Key: text("r2_key").notNull().unique(),
+		/** "link": the file is stored with the message but delivered as a download link, never read into memory on send. */
+		delivery: text("delivery", { enum: ["attached", "link"] }).notNull().default("attached"),
 		/** Set when the attachment is moved to the Drive trash; hidden from the email until restored, purged after 30 days. */
 		trashedAt: integer("trashed_at", { mode: "timestamp" }),
 		createdAt: integer("created_at", { mode: "timestamp" })
@@ -431,6 +433,87 @@ export const sharedAttachmentLinks = sqliteTable("shared_attachment_links", {
 	expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
 	createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
 });
+
+/** One public download link per sent message, carrying all of its linked files (served on FILES_ORIGIN). */
+export const sharedLinks = sqliteTable(
+	"shared_links",
+	{
+		id: text("id").primaryKey(),
+		token: text("token").notNull().unique(),
+		messageId: text("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }).unique(),
+		createdBy: text("created_by").notNull().references(() => users.id, { onDelete: "cascade" }),
+		expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
+		revokedAt: integer("revoked_at", { mode: "timestamp" }),
+		createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+	},
+	(t) => [index("shared_links_expires_idx").on(t.expiresAt)],
+);
+
+export const sharedLinkFiles = sqliteTable(
+	"shared_link_files",
+	{
+		linkId: text("link_id").notNull().references(() => sharedLinks.id, { onDelete: "cascade" }),
+		attachmentId: text("attachment_id").notNull().references(() => messageAttachments.id, { onDelete: "cascade" }),
+		downloadCount: integer("download_count").notNull().default(0),
+		lastDownloadedAt: integer("last_downloaded_at", { mode: "timestamp" }),
+	},
+	(t) => [primaryKey({ columns: [t.linkId, t.attachmentId] }), index("shared_link_files_attachment_idx").on(t.attachmentId)],
+);
+
+/**
+ * A message's reference to another message's linked file; the file stays owned by that message. `kind` says where it
+ * came from and whether a send may take the file over:
+ * - "forward": a forward's (or the sent copy of one). Never taken over.
+ * - "pending": a draft's while a send of it (`viaMessageId`) holds the file; the draft is not sent again meanwhile.
+ *   `priorKind` is the kind it goes back to when that send settles without going out, also once that send is deleted.
+ * - "recovery": a draft's (or its resend's) whose send failed or has an unknown outcome. A resend that is certainly
+ *   out takes the file over from that leftover.
+ */
+export const messageLinkedFiles = sqliteTable(
+	"message_linked_files",
+	{
+		messageId: text("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+		attachmentId: text("attachment_id").notNull().references(() => messageAttachments.id, { onDelete: "cascade" }),
+		createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+		kind: text("kind", { enum: ["forward", "pending", "recovery"] }).notNull().default("forward"),
+		viaMessageId: text("via_message_id").references(() => messages.id, { onDelete: "set null" }),
+		priorKind: text("prior_kind", { enum: ["forward", "recovery"] }),
+	},
+	(t) => [
+		primaryKey({ columns: [t.messageId, t.attachmentId] }),
+		index("message_linked_files_attachment_idx").on(t.attachmentId),
+		index("message_linked_files_via_idx").on(t.viaMessageId),
+	],
+);
+
+/** A multipart upload of a large file into a draft, kept so an interrupted upload can resume. */
+export const attachmentUploads = sqliteTable(
+	"attachment_uploads",
+	{
+		id: text("id").primaryKey(),
+		messageId: text("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+		filename: text("filename").notNull(),
+		contentType: text("content_type").notNull(),
+		size: integer("size").notNull(),
+		r2Key: text("r2_key").notNull().unique(),
+		uploadId: text("upload_id").notNull(),
+		partSize: integer("part_size").notNull(),
+		fingerprint: text("fingerprint").notNull(),
+		createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+		updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+	},
+	(t) => [index("attachment_uploads_message_idx").on(t.messageId), index("attachment_uploads_updated_idx").on(t.updatedAt)],
+);
+
+export const attachmentUploadParts = sqliteTable(
+	"attachment_upload_parts",
+	{
+		uploadId: text("upload_id").notNull().references(() => attachmentUploads.id, { onDelete: "cascade" }),
+		partNumber: integer("part_number").notNull(),
+		etag: text("etag").notNull(),
+	},
+	(t) => [primaryKey({ columns: [t.uploadId, t.partNumber] })],
+);
 
 export const outboundJobs = sqliteTable("outbound_jobs", {
 	id: text("id").primaryKey(),
@@ -1176,6 +1259,11 @@ export const schema = {
 	spamFeedback,
 	messageAttachments,
 	sharedAttachmentLinks,
+	sharedLinks,
+	sharedLinkFiles,
+	messageLinkedFiles,
+	attachmentUploads,
+	attachmentUploadParts,
 	outboundJobs,
 	emailTemplates,
 	calendarEvents,

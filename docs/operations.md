@@ -177,6 +177,30 @@ authentication is unchanged. Compatible authentication responses can still
 contain a token, which the browser discards; this change reduces persistent
 credential exposure and does not make arbitrary injected scripts safe.
 
+## Files host (download links)
+
+Files too large to attach (over 25 MB, or whatever does not fit the message) are sent as a download link. The link points at a separate public host, for this installation `https://files.steffenvonlindern.de`.
+
+- The host is public, with no Cloudflare Access in front. The Worker serves only `GET /d/<token>` and `GET /d/<token>/<attachmentId>` there; every other path gets a plain `404`, decided in `worker.ts` before the app is called.
+- Static build assets (`/_next/static/*`, the locale scripts and the files under `public/`) are served by the `ASSETS` binding before the Worker runs, on any host, the files host included. This is an accepted design decision: they are the public code of the app and hold no mail data, settings or secrets, and running the Worker first for every asset would slow every page load.
+- `FILES_ORIGIN` names the host (here `https://files.steffenvonlindern.de`). Like `APP_URL`, it is a Worker variable set in the Cloudflare dashboard (or through the API), not in `wrangler.jsonc`; `keep_vars` keeps it across deploys. A self-hoster picks their own host. Without the variable the feature stays off: the composer refuses large files and explains why, and `/api/send` answers `409 { code: "LINKS_UNAVAILABLE" }`.
+- The host is a Workers custom domain on the `mailflare` Worker (`PUT /accounts/<id>/workers/domains`). **Order matters:** deploy the code with the files-host routing, then set `FILES_ORIGIN`, then attach the custom domain. Attached earlier, the whole app is reachable on that host without Access. Check the live version is the merge commit or newer first.
+- No Access application may cover the host. Check `GET /accounts/<id>/access/apps` before and after attaching it.
+- `FILES_RATE_LIMIT` (namespace `1003`, 300 per minute per client) is charged on every page view and file request (`GET` and `HEAD`, each range request of a download included) before any database work, so a limited client gets the same `429` for a valid token as for a guessed one. Paths the host does not serve are not charged.
+- The nightly cleanup at 02:40 UTC removes links ended more than 90 days ago (at most 500 per run) and abandoned uploads.
+- The Node/Docker runtime does not serve the files host.
+- Links made before this feature (`/api/shared-files/`) are not repaired. Their table and route stay until a later cleanup.
+
+Live check after a deploy:
+
+```bash
+curl -sI https://files.steffenvonlindern.de/                # 404, no cf-access redirect
+curl -sI https://files.steffenvonlindern.de/api/auth/me     # 404
+curl -s -o /dev/null -w '%{http_code}' https://mail.steffenvonlindern.de/   # 302 or 401: Access still in front
+```
+
+Then send a 60 MB file to a mailbox you own. An anonymous `curl -r 0-99 <file URL>` answers `206`. Download the whole file and compare it with the sender's local file (for example `shasum -a 256` on both).
+
 ## Routine maintenance and incident diagnosis
 
 - Review [upstream reports](upstream-maintenance.md). The weekly watcher has read-only
@@ -203,8 +227,10 @@ credential exposure and does not make arbitrary injected scripts safe.
   failure can be returned to Drafts from Scheduled. Confirmed send receipts are
   saved atomically before audit/webhook follow-up; recovery finishes bookkeeping
   without calling the transport again. These changes need no schema migration.
-- The daily backup starts at 02:00 UTC. Drive trash cleanup, sync-log pruning
-  and planner statistics follow at 02:10, 02:20 and 02:30 UTC respectively.
+- The daily backup starts at 02:00 UTC. Drive trash cleanup, sync-log pruning,
+  planner statistics and the cleanup of download links (ended more than 90 days
+  ago, at most 500 per run) and abandoned uploads follow at 02:10, 02:20, 02:30
+  and 02:40 UTC respectively.
   The five-minute Worker trigger owns recurring work at 02:00 as well.
   Slow maintenance tasks log their name and elapsed milliseconds.
 - Check persisted job progress after leaving/reopening the app. Review final

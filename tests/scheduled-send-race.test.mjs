@@ -8,7 +8,7 @@ const root=process.cwd(),dir=mkdtempSync(join(root,'node_modules','scheduled-rac
 after(()=>rmSync(dir,{recursive:true,force:true}));
 const mocks={
  '@/lib/email/outbound-provider':'export const getOutboundProviderConfig=async()=>({provider:"resend"});export const sendThroughProvider=(...args)=>globalThis.scheduledProbe.send(...args);',
- '@/lib/email/attachments':'export const loadMessageAttachmentContents=(...args)=>globalThis.scheduledProbe.attachments(...args);export const storeMessageAttachments=(...args)=>globalThis.scheduledProbe.store?.(...args)??Promise.resolve([]);export const cleanupUnpublishedAttachments=(...args)=>globalThis.scheduledProbe.cleanup?.(...args)??Promise.resolve();export const validateAttachments=()=>{};export const normalizeAttachmentContent=x=>x;',
+ '@/lib/email/attachments':'export const loadMessageAttachmentContents=async(...args)=>({contents:await globalThis.scheduledProbe.attachments(...args),linked:[]});export const storeMessageAttachments=(...args)=>globalThis.scheduledProbe.store?.(...args)??Promise.resolve([]);export const cleanupUnpublishedAttachments=(...args)=>globalThis.scheduledProbe.cleanup?.(...args)??Promise.resolve();export const validateAttachments=()=>{};export const normalizeAttachmentContent=x=>x;',
  '@/lib/email/webhooks':'export const dispatchWebhooks=(...args)=>globalThis.scheduledProbe.webhooks(...args);',
  '@/lib/mailboxes/audit':'export const createAuditLog=(...args)=>globalThis.scheduledProbe.audit(...args);',
 };

@@ -1,8 +1,9 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import { agentDraftMetadata, agentSendApprovals, messages } from "@/db/schema";
+import { agentDraftMetadata, agentSendApprovals, messageAttachments, messages } from "@/db/schema";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
-import { loadMessageAttachmentContents } from "@/lib/email/attachments";
+import { listLinkedReferenceIds, loadMessageAttachmentContents, MAX_ATTACHMENT_COUNT } from "@/lib/email/attachments";
+import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { sendEmail } from "@/lib/email/send";
 import { newId } from "@/lib/ids";
 import type { SessionUser } from "@/lib/auth/types";
@@ -24,10 +25,23 @@ async function currentDraft(env: CloudflareEnv, user: SessionUser, draftId: stri
 	return { draft, metadata };
 }
 
-async function snapshot(env: CloudflareEnv, draft: typeof messages.$inferSelect, scheduledAt: Date | null): Promise<{ payload: AgentSendSnapshot; hash: string; contents: AttachmentContent[] }> {
+async function describeFiles(env: CloudflareEnv, ids: string[]) {
+	if (!ids.length) return [];
+	const rows = await getDb(env).select({ id: messageAttachments.id, filename: messageAttachments.filename, size: messageAttachments.size })
+		.from(messageAttachments).where(inArray(messageAttachments.id, ids));
+	return rows.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+async function snapshot(env: CloudflareEnv, draft: typeof messages.$inferSelect, scheduledAt: Date | null): Promise<{ payload: AgentSendSnapshot; hash: string; contents: AttachmentContent[]; linked: string[]; references: string[] }> {
 	// Keep the verified bytes. Reloading mutable attachment membership after
 	// approval would allow a concurrent edit to replace the reviewed files.
-	const contents = await loadMessageAttachmentContents(env, draft.id);
+	// Linked files are never read; their ids (immutable rows) are what the hash covers. What does not fit the
+	// administrator's outgoing limit goes as a link, as in /api/send, instead of failing the send.
+	const { contents, linked } = await loadMessageAttachmentContents(env, draft.id, {
+		budgetBytes: (await getOutboundAttachmentMaxMb(env)) * 1_000_000,
+		maxCount: MAX_ATTACHMENT_COUNT,
+	});
+	const references = await listLinkedReferenceIds(env, draft.id);
 	const attachments: AgentSendSnapshot["attachments"] = [];
 	for (const file of contents) attachments.push({ id: file.storageId!, filename: file.filename,
 		size: file.content.byteLength, digest: await sha256(file.content),
@@ -38,9 +52,10 @@ async function snapshot(env: CloudflareEnv, draft: typeof messages.$inferSelect,
 		subject: draft.subject ?? "", text: draft.textBody, html: draft.htmlBody,
 		inReplyTo: draft.inReplyTo, references: draft.references, threadId: draft.threadId,
 		mailboxId: draft.mailboxId!, scheduledAt: scheduledAt?.toISOString() ?? null, attachments,
+		linkedAttachments: await describeFiles(env, linked), linkedReferences: await describeFiles(env, references),
 	};
 	if (!payload.to.trim() || !payload.subject.trim() || !(payload.text?.trim() || payload.html?.trim())) throw new Error("Draft is incomplete");
-	return { payload, hash: await sha256(JSON.stringify(payload)), contents };
+	return { payload, hash: await sha256(JSON.stringify(payload)), contents, linked, references };
 }
 
 export async function requestAgentSend(env: CloudflareEnv, user: SessionUser, draftId: string, expectedRevision: number, requestKeyId?: string) {
@@ -106,6 +121,7 @@ export async function confirmAgentSend(env: CloudflareEnv, user: SessionUser, ap
 			subject: draft.subject || "", text: draft.textBody || undefined, html: draft.htmlBody || undefined,
 		inReplyTo: draft.inReplyTo, references: draft.references, threadId: draft.threadId,
 			attachments: current.contents,
+			sourceDraftId: draft.id, linkedAttachmentIds: current.linked, linkedReferenceIds: current.references,
 			scheduledAt: metadata.scheduledAt ?? undefined,
 			publicOrigin,
 		});

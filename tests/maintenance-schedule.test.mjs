@@ -29,7 +29,7 @@ test('02:00 UTC triggers share no work and both runtimes stagger daily maintenan
 	assert.deepEqual(app.workerTasks(cron, at(2, 0)), recurring);
 	assert.deepEqual(app.workerTasks('0 2 * * *', at(2, 0)), ['runScheduledDatabaseBackup']);
 	const lastRun = new Map();
-	const daily = ['runScheduledDatabaseBackup', 'runDriveTrashRetention', 'pruneMailChanges', 'refreshPlannerStatistics'];
+	const daily = ['runScheduledDatabaseBackup', 'runDriveTrashRetention', 'pruneMailChanges', 'refreshPlannerStatistics', 'runSharedLinkRetention'];
 	for (let minute = 0; minute < 60; minute++) {
 		const now = at(2, minute);
 		const expected = daily[minute / 10];

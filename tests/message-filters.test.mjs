@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 
 const dir = mkdtempSync(join(process.cwd(), "node_modules", "mailflare-message-filter-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
-writeFileSync(join(dir,"headers.mjs"),"export async function cookies(){return {get:()=>undefined};}");
+writeFileSync(join(dir,"headers.mjs"),"export async function cookies(){return {get:()=>undefined};}export async function headers(){return new Headers();}");
 writeFileSync(join(dir,"vinext.mjs"),"export default {fetch:async()=>new Response()};");
 writeFileSync(join(dir,"workers.mjs"),"export const env={};export class DurableObject{};");
 await build({

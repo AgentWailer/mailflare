@@ -1,3 +1,5 @@
+import type { SharedLinkView } from "@/components/messages/shared-link-types";
+
 export type MessageStatus = "received" | "sent" | "draft" | "queued" | "failed" | "archived" | "trash" | "spam";
 
 export type MessageFolder = "inbox" | "promotions" | "social" | "invoices" | "orders" | "starred" | "all" | "snoozed" | "sent" | "scheduled" | "drafts" | "archived" | "trash" | "spam";
@@ -69,6 +71,8 @@ export type ThreadMessage = Message & {
 		size: number;
 		type: string;
 	}>;
+	/** Present on an outbound message whose files went out as a download link. */
+	sharedLink?: SharedLinkView;
 };
 
 export type ThreadResponse = {

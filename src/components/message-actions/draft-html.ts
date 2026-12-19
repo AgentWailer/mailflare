@@ -1,10 +1,19 @@
 import { formatUserDate } from "@/lib/time/utils";
 import { sanitizeEmailHtml } from "@/app/(dashboard)/inbox/[messageId]/email-html-sanitizer";
 import { escapeHtml, textToHtml, wrapQuotedHtml } from "@/components/compose/rich-text-utils";
+import { stripLinkBlockHtml, stripLinkBlockText } from "@/lib/email/link-block-utils";
 import type { ForwardDraftInput } from "./types";
 export { htmlToPlainText } from "@/components/compose/rich-text-utils";
 
 const QUOTE_STYLE = "margin:0 0 0 0;border-left:1px solid #ccc;padding-left:1ex;opacity:0.6";
+
+/**
+ * The original as it may be quoted: sanitised HTML, or its text. Its download block is left out, so its link
+ * does not reach the new recipients and still ends when the sender ends it.
+ */
+function quotableOriginal(bodyText: string | null | undefined, bodyHtml: string | null | undefined) {
+  return bodyHtml ? sanitizeEmailHtml(stripLinkBlockHtml(bodyHtml), { forOutgoing: true }) : textToHtml(stripLinkBlockText(bodyText));
+}
 
 /**
  * The folded quote under a reply: the "On <date>, <sender> wrote:" line every
@@ -16,7 +25,7 @@ export function buildReplyQuoteHtml(
   bodyText: string | null | undefined,
   bodyHtml: string | null | undefined,
 ) {
-  const original = bodyHtml ? sanitizeEmailHtml(bodyHtml, { forOutgoing: true }) : textToHtml(bodyText);
+  const original = quotableOriginal(bodyText, bodyHtml);
   if (!original) return null;
   const when = sentAt ? formatUserDate(sentAt, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "an earlier date";
   return wrapQuotedHtml(
@@ -38,6 +47,6 @@ export function buildForwardHtml(
   ];
   if (message.ccAddr) lines.push(`Cc: ${message.ccAddr}`);
   const header = `<div>---------- Forwarded message ---------<br>${lines.map(escapeHtml).join("<br>")}</div><br>`;
-  const original = bodyHtml ? sanitizeEmailHtml(bodyHtml, { forOutgoing: true }) : textToHtml(bodyText);
+  const original = quotableOriginal(bodyText, bodyHtml);
   return wrapQuotedHtml(`${header}${original ?? ""}`);
 }

@@ -6,6 +6,8 @@ export interface UpdateConfigurationItem {
 export interface UpdateStatusResponse {
 	manualOnly?: boolean;
 	available?: boolean;
+	/** FILES_ORIGIN is set, so large files can go as download links. */
+	filesOriginConfigured?: boolean;
 	configuration?: UpdateConfigurationItem[];
 	configured?: boolean;
 	currentVersion?: string;

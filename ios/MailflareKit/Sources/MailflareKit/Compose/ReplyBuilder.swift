@@ -74,14 +74,113 @@ public enum ReplyBuilder {
 
 	private static let quoteStyle = "margin:0 0 0 0;border-left:1px solid #ccc;padding-left:1ex;opacity:0.6"
 
-	/// The original as it may be sent on: its HTML without anything active, or its text.
+	/// The original as it may be sent on: its HTML without anything active, or its text. Its download block is
+	/// left out, so its link does not reach the new recipients and still ends when the sender ends it.
 	private static func original(text: String?, html: String?) -> String? {
 		if let html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 			var blocked = false
-			return MailHTML.sanitize(html, allowRemote: true, inlineImages: [:], blocked: &blocked)
+			return MailHTML.sanitize(withoutLinkBlock(html: html), allowRemote: true, inlineImages: [:], blocked: &blocked)
 		}
-		guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+		guard let text = text.map(withoutLinkBlock(text:)), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 		return MailHTML.escape(text).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "<br>")
+	}
+
+	/// The download block's lines in a text body, in German and English: its marker lines, the intro around
+	/// its date, and the label before its link. A port of `src/lib/email/link-block-utils.ts`, so change both together.
+	private struct LinkBlockCopy {
+		let start: String, end: String, introPrefix: String, introSuffix: String, action: String
+	}
+
+	private static let linkBlockCopies = [
+		LinkBlockCopy(start: "---------- Download-Links ----------", end: "---------- Ende der Download-Links ----------",
+		              introPrefix: "Diese Dateien können bis zum ", introSuffix: " heruntergeladen werden:", action: "Dateien herunterladen: "),
+		LinkBlockCopy(start: "---------- Download links ----------", end: "---------- End of download links ----------",
+		              introPrefix: "These files can be downloaded until ", introSuffix: ":", action: "Download files: "),
+	]
+
+	private static let linksAttribute = "data-mailflare-links"
+
+	/// An HTML body without its download block: each element that carries the attribute `data-mailflare-links`
+	/// itself, with everything in it. A class, a value or text naming it does not count.
+	static func withoutLinkBlock(html: String) -> String {
+		guard html.lowercased().contains(linksAttribute) else { return html }
+		var result = ""
+		var from = html.startIndex
+		var searchFrom = html.startIndex
+		while searchFrom < html.endIndex, let tag = html[searchFrom...].firstMatch(of: /<([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/) {
+			searchFrom = tag.range.upperBound
+			guard hasLinksAttribute(tag.output.2), let end = elementEnd(in: html, name: String(tag.output.1), after: tag.range.upperBound) else { continue }
+			result += html[from..<tag.range.lowerBound]
+			from = end
+			searchFrom = end
+		}
+		return result + html[from...]
+	}
+
+	/// Whether the attributes of a tag name `data-mailflare-links` itself; a value never counts as a name.
+	private static func hasLinksAttribute(_ attributes: Substring) -> Bool {
+		attributes.matches(of: /([^\s"'>\/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?/).contains { $0.output.1.lowercased() == linksAttribute }
+	}
+
+	/// Where the element opened before `start` ends, after its matching closing tag; nil when it is never closed.
+	private static func elementEnd(in html: String, name: String, after start: String.Index) -> String.Index? {
+		guard let tags = try? Regex("<(/?)\(name)\\b[^>]*>").ignoresCase() else { return nil }
+		var depth = 1
+		for match in html[start...].matches(of: tags) {
+			depth += (match.output[1].substring?.isEmpty ?? true) ? 1 : -1
+			if depth == 0 { return match.range.upperBound }
+		}
+		return nil
+	}
+
+	/// A line without the ">" of a program that quoted it, and without surrounding space.
+	private static func unquoted(_ line: String) -> String {
+		line.replacing(/^(?:>[ \t]?)*/, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+	}
+
+	/// Whether `line` is one of the block's own lines in that language: its intro, a file, or its link (true).
+	private static func linkBlockLine(_ line: String, _ copy: LinkBlockCopy) -> Bool? {
+		if line.count > copy.introPrefix.count + copy.introSuffix.count, line.hasPrefix(copy.introPrefix), line.hasSuffix(copy.introSuffix) { return false }
+		// A separator another program left in a file name (U+2028, a carriage return) does not end its line.
+		if line.wholeMatch(of: /- .+ \(\d[\d.,]* MB\)/.dotMatchesNewlines()) != nil { return false }
+		if line.hasPrefix(copy.action), line.count > copy.action.count, !line.dropFirst(copy.action.count).contains(where: \.isWhitespace) { return true }
+		return nil
+	}
+
+	/// The index of the end marker of a block that starts at `start`: its start marker, then only its own lines
+	/// (with its link among them), then its end marker. Nil when it is not such a block, also when another start
+	/// marker comes first.
+	private static func linkBlockEnd(_ lines: [String], from start: Int) -> Int? {
+		guard let copy = linkBlockCopies.first(where: { $0.start == unquoted(lines[start]) }) else { return nil }
+		var linked = false
+		for index in (start + 1)..<lines.count {
+			let line = unquoted(lines[index])
+			if line == copy.end { return linked ? index : nil }
+			guard !linkBlockCopies.contains(where: { $0.start == line }), let isLink = linkBlockLine(line, copy) else { return nil }
+			if isLink { linked = true }
+		}
+		return nil
+	}
+
+	/// A text body without its download block. Only a whole block goes: start marker, its own lines, end marker,
+	/// with the blank lines just above it; a block another program quoted with ">" goes too. When another start
+	/// marker comes before the end, the block is looked for from that later one, and the lines before it stay.
+	static func withoutLinkBlock(text: String) -> String {
+		let lines = text.components(separatedBy: "\n")
+		var kept: [String] = []
+		var index = 0
+		while index < lines.count {
+			if let end = linkBlockEnd(lines, from: index) {
+				while let last = kept.last, unquoted(last).isEmpty { kept.removeLast() }
+				index = end
+				// Nothing above it: the blank lines that followed it go too.
+				if kept.isEmpty { while index + 1 < lines.count, unquoted(lines[index + 1]).isEmpty { index += 1 } }
+			} else {
+				kept.append(lines[index])
+			}
+			index += 1
+		}
+		return kept.joined(separator: "\n")
 	}
 
 	/// The folded quote under a reply: the line every mail program recognises, then the original.
@@ -99,9 +198,16 @@ public enum ReplyBuilder {
 		return "\(QuoteSplitter.marker)\(header)\(original(text: text, html: html) ?? "")</div>"
 	}
 
-	/// The text/plain part that goes out beside the HTML.
+	/// The text/plain part that goes out beside the HTML. A quote gets "> " before each of its lines, as the web
+	/// composer writes it (`htmlToPlainText` in `src/components/compose/rich-text-utils.ts`), so the server puts a
+	/// download block above the quote and its "wrote:" line, and text-only readers see what is quoted.
 	public static func plainText(fromHTML html: String) -> String {
 		var text = html.replacing(/<(style|script)\b[^>]*>[\s\S]*?<\/(style|script)\s*>/.ignoresCase(), with: "")
+		// Innermost first: a quote's text, prefixed, takes its place as escaped HTML for the steps below.
+		while let quote = text.firstMatch(of: /<blockquote\b[^>]*>((?:(?!<blockquote\b)[\s\S])*?)<\/blockquote\s*>/.ignoresCase()) {
+			let quoted = plainText(fromHTML: String(quote.output.1)).components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n")
+			text.replaceSubrange(quote.range, with: "<div>\(MailHTML.escape(quoted).replacingOccurrences(of: "\n", with: "<br>"))</div>")
+		}
 		text = text.replacing(/<br\s*\/?>/.ignoresCase(), with: "\n")
 		text = text.replacing(/<li\b[^>]*>/.ignoresCase(), with: "- ")
 		text = text.replacing(/<\/(p|div|ul|ol|blockquote|h[1-6]|tr)\s*>/.ignoresCase(), with: "\n\n")

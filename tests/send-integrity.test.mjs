@@ -205,3 +205,29 @@ test('Drive attachment changes revise AI drafts and cannot mutate a claimed send
  f.onSend=async()=>{const blocked=await action('trash');assert.equal(blocked.status,409);assert.equal((await blocked.json()).code,'draft_changed');};
  await app.confirmAgentSend(f.env,f.user,fresh.approvalId);assert.equal(f.sent.length,1);assert.equal(f.DB.db.prepare("SELECT trashed_at FROM message_attachments WHERE id='old-att'").get().trashed_at,null);assert(f.objects.has('old-key'));
 });
+
+test('a linked file added after approval changes the reviewed version; the new review sends it as a link, unread',async t=>{
+ const f=await fixture(t), approval=await app.requestAgentSend(f.env,f.user,'draft',1);
+ f.DB.db.exec(`INSERT INTO message_attachments(id,message_id,filename,content_type,size,disposition,r2_key,created_at) VALUES('big-att','draft','video.mp4','video/mp4',60000000,'attachment','big-key',1)`);
+ f.objects.set('big-key',new TextEncoder().encode('tiny').buffer);
+ await assert.rejects(app.confirmAgentSend(f.env,f.user,approval.approvalId),/Draft changed/);
+ const renewed=await app.requestAgentSend(f.env,f.user,'draft',1);
+ assert.deepEqual(renewed.snapshot.linkedAttachments,[{id:'big-att',filename:'video.mp4',size:60000000}]);
+ await app.confirmAgentSend(f.env,f.user,renewed.approvalId);
+ assert.equal(f.sent.length,1);
+ assert.deepEqual([f.sent[0].sourceDraftId,f.sent[0].linkedAttachmentIds,f.sent[0].attachments.map(a=>a.filename)],['draft',['big-att'],['approved.pdf']]);
+ assert.equal(f.reads.get('big-key'),undefined,'the linked file is never read');
+});
+
+test('an AI draft\'s file over the administrator\'s outgoing limit goes as a link, unread, instead of failing the send',async t=>{
+ const f=await fixture(t);
+ f.DB.db.prepare("INSERT INTO app_settings(id,outbound_attachment_max_mb,updated_at) VALUES('default',5,1) ON CONFLICT(id) DO UPDATE SET outbound_attachment_max_mb=5").run();
+ f.DB.db.exec(`INSERT INTO message_attachments(id,message_id,filename,content_type,size,disposition,r2_key,created_at) VALUES('mid-att','draft','scan.pdf','application/pdf',8000000,'attachment','mid-key',1)`);
+ f.objects.set('mid-key',new TextEncoder().encode('tiny').buffer);
+ const approval=await app.requestAgentSend(f.env,f.user,'draft',1);
+ assert.deepEqual(approval.snapshot.linkedAttachments,[{id:'mid-att',filename:'scan.pdf',size:8000000}],'8 MB does not fit a 5 MB limit');
+ assert.deepEqual(approval.snapshot.attachments.map(a=>a.filename),['approved.pdf']);
+ await app.confirmAgentSend(f.env,f.user,approval.approvalId);
+ assert.deepEqual([f.sent[0].linkedAttachmentIds,f.sent[0].attachments.map(a=>a.filename)],[['mid-att'],['approved.pdf']]);
+ assert.equal(f.reads.get('mid-key'),undefined,'the file over the limit is never read');
+});
