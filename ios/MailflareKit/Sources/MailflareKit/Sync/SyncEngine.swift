@@ -216,6 +216,9 @@ public actor SyncEngine {
 	/// Why a message stays whose server draft vanished while its large files were going up. The app
 	/// recognises it to show its own wording.
 	public static let draftGoneReason = "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."
+	/// Why a message stays whose next part file does not fit in the free space of the phone.
+	/// The app shows its own wording.
+	public static let notEnoughSpaceReason = "not enough space"
 	/// Why a message stays whose server draft went after `/api/send` was called without an answer:
 	/// it may have gone out. The app recognises it to show its own wording.
 	public static let maybeSentReason = "draft gone after send"

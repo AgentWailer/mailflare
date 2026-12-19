@@ -17,10 +17,9 @@ struct ComposeView: View {
 	@State private var isPickingFiles = false
 	@State private var pickedPhotos: [PhotosPickerItem] = []
 	@State private var isPickingPhotos = false
-	/// Picked photos and videos still being copied in. Send and Save wait for it; Discard stops it.
-	@State private var photoImport: Task<Void, Never>?
-	/// Names the latest import, so an earlier one that ends does not clear it.
-	@State private var photoImportId: UUID?
+	/// Every batch of picked photos and videos still being copied in, each removed when it ends.
+	/// Send and Save wait for them; Discard and closing stop them all.
+	@State private var photoImports: [UUID: Task<Void, Never>] = [:]
 	@State private var attachmentProblem: String?
 	@State private var isRefining = false
 	@FocusState private var isWritingSubject: Bool
@@ -39,13 +38,18 @@ struct ComposeView: View {
 	}
 
 	private func close() {
-		if model.hasContent || photoImport != nil { isAskingToKeep = true } else { Task { await model.discard(); dismiss() } }
+		if model.hasContent || !photoImports.isEmpty { isAskingToKeep = true } else { Task { await model.discard(); dismiss() } }
 	}
 
-	/// Stops the import of picked media; what it copied so far and has not attached is removed by it.
+	/// Stops every import of picked media; a batch stopped this way attaches nothing more and
+	/// removes the copy it was making.
+	private func stopImports() {
+		for task in photoImports.values { task.cancel() }
+		photoImports = [:]
+	}
+
 	private func discard() {
-		photoImport?.cancel()
-		photoImport = nil
+		stopImports()
 		Task { await model.discard(); dismiss() }
 	}
 
@@ -172,7 +176,7 @@ struct ComposeView: View {
 				BottomBar(trailing: Metrics.iconEdge) {
 					Button("Send", action: send)
 						.buttonStyle(.pill)
-						.disabled(!model.canSend || model.isSaving || photoImport != nil)
+						.disabled(!model.canSend || model.isSaving || !photoImports.isEmpty)
 					HStack(spacing: 0) {
 						Menu {
 							Button("Photo or video", systemImage: "photo") { isPickingPhotos = true }
@@ -198,12 +202,12 @@ struct ComposeView: View {
 			.task { await model.load() }
 			// However the composer goes, the outbox gets its message back.
 			.onDisappear {
-				photoImport?.cancel()
+				stopImports()
 				Task { await model.close() }
 			}
 			.confirmationDialog("Keep this message?", isPresented: $isAskingToKeep, titleVisibility: .visible) {
 				Button("Save as draft") { Task { if await model.saveDraft() { dismiss() } } }
-					.disabled(model.isSaving || photoImport != nil)
+					.disabled(model.isSaving || !photoImports.isEmpty)
 				Button("Discard", role: .destructive, action: discard)
 					.disabled(model.isSaving)
 			}
@@ -225,11 +229,11 @@ struct ComposeView: View {
 			.onChange(of: pickedPhotos) { _, items in
 				guard !items.isEmpty else { return }
 				pickedPhotos = []
-				let earlier = photoImport
+				// Batches go one after the other, in the order they were picked.
+				let earlier = Array(photoImports.values)
 				let importId = UUID()
-				photoImportId = importId
-				photoImport = Task {
-					await earlier?.value
+				photoImports[importId] = Task {
+					for batch in earlier { await batch.value }
 					for item in items {
 						guard !Task.isCancelled else { break }
 						// A video comes as a file: as data a long one would be held in memory whole.
@@ -258,7 +262,7 @@ struct ComposeView: View {
 						attach(file, type: type.preferredMIMEType ?? "image/jpeg")
 						try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
 					}
-					if photoImportId == importId { photoImport = nil }
+					photoImports[importId] = nil
 				}
 			}
 		}

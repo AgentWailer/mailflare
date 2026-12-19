@@ -32,6 +32,22 @@ func outgoing(_ id: String = "11111111-1111-4111-8111-111111111111", to: [String
 		#expect(try store.outgoingMessages().count == 1, "a message the user wrote is never thrown away by a sync")
 	}
 
+	@Test func `try again queues a refused message but never one whose draft went`() throws {
+		let store = try MailStore.inMemory()
+		try store.saveOutgoing(outgoing("a", state: .failed(reason: "500 Send failed")))
+		try store.saveOutgoing(outgoing("b", state: .failed(reason: SyncEngine.draftGoneReason)))
+		try store.saveOutgoing(outgoing("c", state: .failed(reason: SyncEngine.maybeSentReason)))
+		try store.saveOutgoing(outgoing("d", state: .draft))
+		#expect(try store.retryOutgoing(id: "a"))
+		#expect(try store.outgoing(id: "a")?.state == .queued)
+		for id in ["b", "c", "d"] {
+			let before = try store.outgoing(id: id)?.state
+			#expect(try store.retryOutgoing(id: id) == false, "\(id) is not queued again")
+			#expect(try store.outgoing(id: id)?.state == before)
+		}
+		#expect(try store.retryOutgoing(id: "gone") == false)
+	}
+
 	@Test func `the list of waiting messages is observed`() async throws {
 		let store = try MailStore.inMemory()
 		var iterator = store.observeOutgoing().makeAsyncIterator()

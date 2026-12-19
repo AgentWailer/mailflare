@@ -53,7 +53,8 @@ browser.
   files and "Vielleicht schon gesendet – schau in Gesendet nach" (or the deleted-draft
   reason), and only **Open** or **Delete** is offered. Sent from the composer, it goes as a
   new message with a new draft. A send the server cannot confirm (`delivery_unknown`,
-  `delivery_status_pending`) fails at once with "Zustellung unklar" and is not repeated by itself.
+  `delivery_status_pending`) fails at once and is not repeated by itself. Both outcomes that may have gone out are
+  marked "Zustellung unklar" with the hint to check Sent, never "Nicht gesendet".
   A message being sent cannot be opened in the composer until the send has answered; if it
   went, the composer says so instead of opening it.
 
@@ -223,7 +224,7 @@ The outbox sends such a message in these steps:
 
 1. It creates the server draft, as for any message.
 2. For each large file, `LargeUploadCoordinator` calls the server's start route. The fingerprint `ios:<message id>:<attachment uuid>` makes a repeated start return the same upload with its finished parts.
-3. It writes each missing part to its own temporary file, read from the stored copy with `FileHandle`, and hands it to a background `URLSession` (`BackgroundPartTransfer`). While the app is on screen it prepares as many parts as fit in the smaller of 1 GB and the free space less 500 MB, so most parts are with the system before the phone is locked; the session sends 3 at a time (`httpMaximumConnectionsPerHost`). In the background it refills at most 2 parts per file and 3 in all. The part size comes from the server's answer.
+3. It writes each missing part to its own temporary file, read from the stored copy with `FileHandle`, and hands it to a background `URLSession` (`BackgroundPartTransfer`). While the app is on screen it prepares as many parts as fit in the smaller of 1 GB and the free space less 500 MB, so most parts are with the system before the phone is locked; if not even one part fits, the message fails with "nicht genug Speicher frei" and can be tried again once there is room. The session sends 3 at a time (`httpMaximumConnectionsPerHost`). In the background it refills at most 2 parts per file and 3 in all. The part size comes from the server's answer.
 4. When all parts of a file are up, it completes the upload.
 5. When every large file is complete, it calls `/api/send` with `draftId`, the small inline files and `linkExpiryDays`.
 
@@ -239,7 +240,7 @@ A message with running uploads stays queued with its progress and does not hold 
 
 The server draft exists while the upload runs and is hidden from the app's Drafts list. If it is deleted or sent elsewhere meanwhile, the message fails and keeps its local copy; the outbox offers no "Erneut versuchen" for it, and the composer sends it as a new message, with its files uploaded again. On the web the draft stays visible, and sending it from there while the phone uploads sends whatever is complete. This is accepted for a single-user installation.
 
-Opening a queued message in the composer pauses its uploads. On save or send, removed files are deleted from the server draft and added files start new uploads. Send and Save wait while a picked Photos video is still being copied in; Discard stops the copy.
+Opening a queued message in the composer pauses its uploads. On save or send, removed files are deleted from the server draft and added files start new uploads. Send and Save wait while picked Photos media is still being copied in; Discard or closing the composer stops every batch, and nothing is attached afterwards.
 
 Caveat: a part created while the app is in the background is scheduled at the system's discretion, so iOS may hold it until the phone is charging or on Wi-Fi. That is why the parts are prepared ahead while the app is on screen; what is left after the phone is locked may go slower.
 

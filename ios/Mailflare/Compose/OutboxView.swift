@@ -63,11 +63,8 @@ struct OutboxView: View {
 
 	/// Queues a refused message again. Its finished parts stay on the server and are not sent again.
 	private func retry(_ message: OutgoingMessage) {
-		_ = try? session.store.updateOutgoing(id: message.id) { stored in
-			guard case .failed = stored.state else { return }
-			stored.state = .queued
-			stored.attempts = 0
-		}
+		// Decided on the stored row: a stale tap must not queue a message whose draft went meanwhile.
+		guard (try? session.store.retryOutgoing(id: message.id)) == true else { return }
 		let engine = session.engine
 		Task {
 			await engine.noteLocalChange()
@@ -80,9 +77,10 @@ struct OutboxView: View {
 	private func row(_ message: OutgoingMessage) -> some View {
 		let text = OutboxRowText.text(for: message, progress: progress[message.id] ?? 0, waiting: waiting.contains(message.id))
 		let failed: Bool = if case .failed = message.state { true } else { false }
+		let uncertain = OutboxRowText.isUncertain(message)
 		return VStack(alignment: .leading, spacing: 0) {
 			VStack(alignment: .leading, spacing: Metrics.space1) {
-				summary(message, text: text, failed: failed)
+				summary(message, text: text, failed: failed, uncertain: uncertain)
 					.contentShape(Rectangle())
 					.onTapGesture { open(message) }
 					.accessibilityElement(children: .combine)
@@ -107,16 +105,19 @@ struct OutboxView: View {
 		composer.intent = .outgoing(id: message.id)
 	}
 
-	private func summary(_ message: OutgoingMessage, text: String?, failed: Bool) -> some View {
+	private func summary(_ message: OutgoingMessage, text: String?, failed: Bool, uncertain: Bool) -> some View {
 		VStack(alignment: .leading, spacing: Metrics.space1) {
 			HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
 				Text(message.to.isEmpty ? String(localized: "No recipient") : message.to.map { MailAddress($0).label }.joined(separator: ", ")).font(Typo.bodyStrong).lineLimit(1)
 				Spacer(minLength: 0)
-				state(message.state).fixedSize().layoutPriority(1)
+				state(message.state, uncertain: uncertain).fixedSize().layoutPriority(1)
 			}
 			Text(message.subject.isEmpty ? String(localized: "(No subject)") : message.subject).font(Typo.body).lineLimit(1)
 			if let text {
-				if failed {
+				if uncertain {
+					// It may have gone: not "Not sent", but what to check.
+					Text(text).font(Typo.footnote).foregroundStyle(Theme.warning)
+				} else if failed {
 					Text("Not sent: \(text)").font(Typo.footnote).foregroundStyle(Theme.danger)
 				} else {
 					Text(text).font(Typo.footnote).foregroundStyle(Theme.secondaryText).monospacedDigit()
@@ -126,8 +127,9 @@ struct OutboxView: View {
 		.frame(maxWidth: .infinity, alignment: .leading)
 	}
 
-	@ViewBuilder private func state(_ state: OutgoingMessage.State) -> some View {
+	@ViewBuilder private func state(_ state: OutgoingMessage.State, uncertain: Bool) -> some View {
 		switch state {
+		case .failed where uncertain: stateMark("Delivery unclear", symbol: "questionmark.circle.fill").foregroundStyle(Theme.warning)
 		case .draft: Text("Draft").font(Typo.footnote).foregroundStyle(Theme.secondaryText)
 		case .queued: stateMark("Waiting to send", symbol: "arrow.up.circle").foregroundStyle(Theme.secondaryText)
 		case .failed: stateMark("Not sent", symbol: "exclamationmark.circle.fill").foregroundStyle(Theme.danger)
@@ -145,6 +147,13 @@ struct OutboxView: View {
 
 /// The line under a message in the outbox that says how it stands: its uploads, or why it was refused.
 enum OutboxRowText {
+	/// True when the message may have gone out (an unclear delivery, or its draft gone after a
+	/// send): the row says "Delivery unclear" and what to check, never "Not sent".
+	static func isUncertain(_ message: OutgoingMessage) -> Bool {
+		guard case .failed(let reason) = message.state else { return false }
+		return reason == SyncEngine.deliveryUnclearReason || reason == SyncEngine.maybeSentReason
+	}
+
 	/// Nil when there is nothing to say beyond the message's state.
 	static func text(for message: OutgoingMessage, progress: Double, waiting: Bool, words: Presentation = .current) -> String? {
 		switch message.state {
@@ -161,6 +170,9 @@ enum OutboxRowText {
 			}
 			if reason == SyncEngine.deliveryUnclearReason {
 				return String(localized: "Delivery is unclear – check Sent before sending again.", bundle: words.bundle, locale: words.locale)
+			}
+			if reason == SyncEngine.notEnoughSpaceReason {
+				return String(localized: "There is not enough free space on this iPhone to send this file.", bundle: words.bundle, locale: words.locale)
 			}
 			return reason
 		case .queued where message.hasUnfinishedUploads:

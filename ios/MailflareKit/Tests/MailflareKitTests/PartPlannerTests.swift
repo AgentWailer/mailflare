@@ -28,7 +28,7 @@ import Testing
 		#expect(one == [ref("m", "a", 2)])
 	}
 
-	@Test func `on screen, parts are prepared up to the disk budget, beyond the background caps`() {
+	@Test func `on screen, parts are prepared up to the disk budget and never beyond it`() {
 		let files = [
 			(messageId: "m", attachmentId: "f1", state: state(parts: 6)),
 			(messageId: "m", attachmentId: "f2", state: state(parts: 6)),
@@ -38,9 +38,12 @@ import Testing
 		#expect(next == [2, 3, 4, 5, 6].map { ref("m", "f1", $0) })
 		let more = PartPlanner.next(states: files, inFlight: [], accountId: "acc", window: .foreground(bytes: 40))
 		#expect(more == (1...6).map { ref("m", "f1", $0) } + (1...4).map { ref("m", "f2", $0) })
-		// Too little room still allows what the background would start.
-		let tight = PartPlanner.next(states: files, inFlight: [], accountId: "acc", window: .foreground(bytes: 0))
-		#expect(tight == PartPlanner.next(states: files, inFlight: [], accountId: "acc"))
+		// The budget wins over the background window: room for less than a part prepares none.
+		#expect(PartPlanner.next(states: files, inFlight: [], accountId: "acc", window: .foreground(bytes: 3)).isEmpty)
+		#expect(PartPlanner.next(states: files, inFlight: [], accountId: "acc", window: .foreground(bytes: 0)).isEmpty)
+		// 50 MB of room and parts of 64 MiB, as on a phone: none.
+		let real = [(messageId: "m", attachmentId: "f1", state: UploadState(serverUploadId: "up", partSize: 67_108_864, parts: 4, uploaded: []))]
+		#expect(PartPlanner.next(states: real, inFlight: [], accountId: "acc", window: .foreground(bytes: 50_000_000)).isEmpty)
 	}
 
 	@Test func `complete, unstarted and finished states yield nothing`() {

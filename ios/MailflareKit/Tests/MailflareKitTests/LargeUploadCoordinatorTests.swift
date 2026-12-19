@@ -108,6 +108,12 @@ private func eventually(_ what: String, _ condition: @Sendable () async throws -
 		_ = try await rig.coordinator.advance(messageId: "m1")
 		#expect(await rig.transfer.started == (1...4).map { rig.ref($0) })
 
+		// Less room than one part: nothing is cut into the reserve, and the message says why.
+		let tight = try await Rig(isForeground: { true }, freeSpace: { _ in LargeUploadCoordinator.diskReserve + 5 })
+		try await tight.queue(sizes: [60])
+		#expect(try await tight.coordinator.advance(messageId: "m1") == .failed(reason: SyncEngine.notEnoughSpaceReason))
+		#expect(await tight.transfer.started.isEmpty)
+
 		let background = try await Rig(freeSpace: { _ in free })
 		try await background.queue(sizes: [60])
 		_ = try await background.coordinator.advance(messageId: "m1")

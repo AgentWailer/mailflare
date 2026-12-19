@@ -323,6 +323,7 @@ GERMAN = {
     "The files could not be uploaded. Try again.": "Die Dateien konnten nicht hochgeladen werden. Versuch es noch einmal.",
     "It may already have gone out – check Sent.": "Vielleicht schon gesendet – schau in Gesendet nach.",
     "Delivery is unclear – check Sent before sending again.": "Zustellung unklar – schau in Gesendet nach, bevor du erneut sendest.",
+    "Delivery unclear": "Zustellung unklar",
     "This message is no longer waiting in the outbox.": "Diese Nachricht wartet nicht mehr im Ausgang.",
     "Not saved": "Nicht gespeichert",
     "The message could not be saved. Try again.": "Die Nachricht konnte nicht gespeichert werden. Versuch es noch einmal.",

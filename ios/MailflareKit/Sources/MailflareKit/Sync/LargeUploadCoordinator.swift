@@ -343,9 +343,14 @@ public actor LargeUploadCoordinator {
 		(400..<500).contains(status) && ![408, 409, 429].contains(status)
 	}
 
+	/// Too little free space on the phone for even one part file.
+	struct NotEnoughSpace: Error {}
+
 	/// The reason for an answer that trying again does not change. A 429 (`rateLimited`) is not one.
 	private static func refusal(_ error: any Error) -> String? {
 		switch error {
+		case is NotEnoughSpace:
+			return SyncEngine.notEnoughSpaceReason
 		case APIError.linksUnavailable, APIError.tooLarge:
 			return SyncEngine.reason(for: error)
 		case APIError.server(let status, _) where Self.isRefusal(status) || status == 409:
@@ -457,7 +462,14 @@ public actor LargeUploadCoordinator {
 					: message.uploads[attachment.id].map { (messageId: message.id, attachmentId: attachment.id, state: $0) }
 			}
 		}
-		let refs = PartPlanner.next(states: states, inFlight: inFlight.union(running), accountId: accountId, window: window())
+		let window = window()
+		let refs = PartPlanner.next(states: states, inFlight: inFlight.union(running), accountId: accountId, window: window)
+		// On screen the free space decides: with no part of the message on its way and none that
+		// fits, it would wait for ever. It fails instead and says so; "Try again" once there is room.
+		if case .foreground = window, refs.isEmpty, !inFlight.union(running).contains(where: { $0.messageId == messageId }),
+		   states.contains(where: { $0.messageId == messageId && !$0.state.isComplete && $0.state.uploaded.count < ($0.state.parts ?? 0) }) {
+			throw NotEnoughSpace()
+		}
 		inFlight.formUnion(refs)
 		starting.formUnion(refs)
 		var failure: (any Error)?

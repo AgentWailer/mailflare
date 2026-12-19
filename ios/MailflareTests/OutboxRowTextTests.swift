@@ -51,6 +51,22 @@ import MailflareKit
 		#expect(!message(.failed(reason: SyncEngine.uploadFailedReason)).mustBeSentAsNew)
 	}
 
+	@Test func `an outcome that may have gone out is uncertain, not refused`() {
+		for reason in [SyncEngine.deliveryUnclearReason, SyncEngine.maybeSentReason] {
+			#expect(OutboxRowText.isUncertain(message(.failed(reason: reason))), "\(reason)")
+		}
+		for reason in [SyncEngine.draftGoneReason, SyncEngine.uploadFailedReason, SyncEngine.notEnoughSpaceReason, "500 Send failed"] {
+			#expect(!OutboxRowText.isUncertain(message(.failed(reason: reason))), "\(reason)")
+		}
+		#expect(!OutboxRowText.isUncertain(message(.queued)))
+		#expect(String(localized: "Delivery unclear", bundle: german.bundle, locale: german.locale) == "Zustellung unklar")
+	}
+
+	@Test func `a message without room for its parts says so`() {
+		let full = message(.failed(reason: SyncEngine.notEnoughSpaceReason))
+		#expect(OutboxRowText.text(for: full, progress: 0, waiting: false, words: german) == "Auf dem iPhone ist nicht genug Speicher frei, um diese Datei zu senden.")
+	}
+
 	@Test func `a message without uploads under way has no upload text`() {
 		#expect(OutboxRowText.text(for: message(.queued, uploaded: true), progress: 1, waiting: false, words: german) == nil)
 		#expect(OutboxRowText.text(for: message(.draft), progress: 0, waiting: false, words: german) == nil)

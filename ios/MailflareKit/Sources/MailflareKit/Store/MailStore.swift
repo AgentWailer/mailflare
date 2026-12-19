@@ -235,6 +235,22 @@ public final class MailStore: Sendable {
 		}
 	}
 
+	/// Queues a refused message again, in one transaction, as the outbox's "Try again" does: only a
+	/// stored message that is failed and may be tried again as it is. A message whose draft went
+	/// (`mustBeSentAsNew`) is refused, since its draft made again from the same id could send it twice.
+	/// True when it was queued.
+	@discardableResult
+	public func retryOutgoing(id: String) throws -> Bool {
+		var queued = false
+		try updateOutgoing(id: id) { stored in
+			guard case .failed = stored.state, !stored.mustBeSentAsNew else { return }
+			stored.state = .queued
+			stored.attempts = 0
+			queued = true
+		}
+		return queued
+	}
+
 	/// Stores `message` in place of the message `id`, in one transaction, only while that one is
 	/// still stored. False when it is gone: sent or thrown away meanwhile.
 	public func replaceOutgoing(id: String, with message: OutgoingMessage) throws -> Bool {

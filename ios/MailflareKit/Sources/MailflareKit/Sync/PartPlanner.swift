@@ -35,8 +35,8 @@ public enum PartPlanner {
 		/// `maxPerFile` per file and `maxOverall` overall. A part created in the background is
 		/// scheduled at the system's discretion, so the background only refills this much.
 		case background
-		/// While the app is on screen: besides the background window, as many parts as fit in
-		/// `bytes` of part files, so most are with the system before the phone is locked.
+		/// While the app is on screen: as many parts as fit in `bytes` of part files, so most are
+		/// with the system before the phone is locked. The bytes always win: none fit, none start.
 		case foreground(bytes: Int64)
 	}
 
@@ -58,9 +58,11 @@ public enum PartPlanner {
 			for part in 1...parts {
 				let ref = PartRef(accountId: accountId, messageId: entry.messageId, attachmentId: entry.attachmentId, part: part)
 				guard !entry.state.uploaded.contains(part), !running.contains(ref) else { continue }
-				let fitsBackground = count < maxPerFile && total < maxOverall
-				let fitsForeground = if case .foreground(let budget) = window { bytes + partSize <= budget } else { false }
-				guard fitsBackground || fitsForeground else { break }
+				let fits = switch window {
+				case .background: count < maxPerFile && total < maxOverall
+				case .foreground(let budget): bytes + partSize <= budget
+				}
+				guard fits else { break }
 				running.insert(ref)
 				result.append(ref)
 				count += 1
