@@ -74,14 +74,49 @@ public enum ReplyBuilder {
 
 	private static let quoteStyle = "margin:0 0 0 0;border-left:1px solid #ccc;padding-left:1ex;opacity:0.6"
 
-	/// The original as it may be sent on: its HTML without anything active, or its text.
+	/// The original as it may be sent on: its HTML without anything active, or its text. Its download block is
+	/// left out, so its link does not reach the new recipients and still ends when the sender ends it.
 	private static func original(text: String?, html: String?) -> String? {
 		if let html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 			var blocked = false
-			return MailHTML.sanitize(html, allowRemote: true, inlineImages: [:], blocked: &blocked)
+			return MailHTML.sanitize(withoutLinkBlock(html: html), allowRemote: true, inlineImages: [:], blocked: &blocked)
 		}
-		guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+		guard let text = text.map(withoutLinkBlock(text:)), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 		return MailHTML.escape(text).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "<br>")
+	}
+
+	/// The marker lines around the download block in a text body, in German and English. A port of
+	/// `src/lib/email/link-block-utils.ts`, so change both together.
+	private static let linkBlockMarkers = [
+		(start: "---------- Download-Links ----------", end: "---------- Ende der Download-Links ----------"),
+		(start: "---------- Download links ----------", end: "---------- End of download links ----------"),
+	]
+
+	/// An HTML body without the element that holds its download block.
+	static func withoutLinkBlock(html: String) -> String {
+		html.replacing(/<div\b[^>]*\bdata-mailflare-links\b[^>]*>[\s\S]*?<\/div>/.ignoresCase(), with: "")
+	}
+
+	/// A text body without its download block: from its first marker line to its last, with the blank lines just
+	/// above it. A block another program quoted with ">" goes too; a first marker without a last one stays.
+	static func withoutLinkBlock(text: String) -> String {
+		func bare(_ line: String) -> String { line.replacing(/^(?:>[ \t]?)*/, with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+		let lines = text.components(separatedBy: "\n")
+		var kept: [String] = []
+		var index = 0
+		while index < lines.count {
+			if let marker = linkBlockMarkers.first(where: { bare(lines[index]) == $0.start }),
+			   let end = lines.indices.first(where: { $0 > index && bare(lines[$0]) == marker.end }) {
+				while let last = kept.last, bare(last).isEmpty { kept.removeLast() }
+				index = end
+				// Nothing above it: the blank lines that followed it go too.
+				if kept.isEmpty { while index + 1 < lines.count, bare(lines[index + 1]).isEmpty { index += 1 } }
+			} else {
+				kept.append(lines[index])
+			}
+			index += 1
+		}
+		return kept.joined(separator: "\n")
 	}
 
 	/// The folded quote under a reply: the line every mail program recognises, then the original.

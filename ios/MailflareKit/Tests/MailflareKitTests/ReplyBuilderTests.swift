@@ -85,6 +85,26 @@ import Testing
 		#expect(html.contains("Text"))
 	}
 
+	@Test func `a reply or forward leaves the original's download block out of the quote`() throws {
+		let url = "https://files.example.test/d/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		let html = "<p>Hier ist das Video.</p><div data-mailflare-links=\"\"><p>Diese Dateien können bis zum 19. Januar 2027 heruntergeladen werden:</p><ul><li>Video.mp4 (60,0 MB)</li></ul><p><a href=\"\(url)\">Dateien herunterladen</a><br>\(url)</p></div>"
+		let text = "Hier ist das Video.\n\n---------- Download links ----------\nThese files can be downloaded until January 19, 2027:\n- Video.mp4 (60.0 MB)\nDownload files: \(url)\n---------- End of download links ----------"
+		let quotes = [
+			try #require(ReplyBuilder.replyQuoteHTML(sender: "me@example.test", sentAt: nil, text: text, html: html, phrases: .german)),
+			try #require(ReplyBuilder.replyQuoteHTML(sender: "me@example.test", sentAt: nil, text: text, html: nil, phrases: .english)),
+			ReplyBuilder.forwardHTML(for: message(), sentAt: "25.11.2026", text: text, html: html, phrases: .german),
+			ReplyBuilder.forwardHTML(for: message(), sentAt: "25.11.2026", text: text, html: nil, phrases: .english),
+		]
+		for quote in quotes {
+			#expect(quote.contains("Hier ist das Video."))
+			#expect(!quote.contains("files.example.test"), "the original's link is not quoted")
+			#expect(!quote.contains("Video.mp4"))
+		}
+		let quoted = "Antwort\n\n> Vorher\n>\n> " + text.components(separatedBy: "\n").dropFirst(2).joined(separator: "\n> ") + "\n> Gruss"
+		#expect(ReplyBuilder.withoutLinkBlock(text: quoted) == "Antwort\n\n> Vorher\n> Gruss")
+		#expect(ReplyBuilder.withoutLinkBlock(text: "Download files: nothing to strip") == "Download files: nothing to strip")
+	}
+
 	@Test func `plain text is derived from the HTML that is sent`() {
 		#expect(ReplyBuilder.plainText(fromHTML: "<p>Hallo <b>Anna</b>,</p><p>Zeile&nbsp;2 &amp; mehr<br>Zeile 3</p><ul><li>eins</li><li>zwei</li></ul>") == "Hallo Anna,\n\nZeile 2 & mehr\nZeile 3\n\n- eins\n- zwei")
 		#expect(ReplyBuilder.plainText(fromHTML: "<style>p{}</style><p>x</p><script>y</script>") == "x")
