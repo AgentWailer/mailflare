@@ -182,6 +182,7 @@ credential exposure and does not make arbitrary injected scripts safe.
 Files too large to attach (over 25 MB, or whatever does not fit the message) are sent as a download link. The link points at a separate public host, for this installation `https://files.steffenvonlindern.de`.
 
 - The host is public, with no Cloudflare Access in front. The Worker serves only `GET /d/<token>` and `GET /d/<token>/<attachmentId>` there; every other path gets a plain `404`, decided in `worker.ts` before the app is called.
+- Static build assets (`/_next/static/*`, the locale scripts and the files under `public/`) are served by the `ASSETS` binding before the Worker runs, on any host, the files host included. This is an accepted design decision: they are the public code of the app and hold no mail data, settings or secrets, and running the Worker first for every asset would slow every page load.
 - `FILES_ORIGIN` names the host (here `https://files.steffenvonlindern.de`). Like `APP_URL`, it is a Worker variable set in the Cloudflare dashboard (or through the API), not in `wrangler.jsonc`; `keep_vars` keeps it across deploys. A self-hoster picks their own host. Without the variable the feature stays off: the composer refuses large files and explains why, and `/api/send` answers `409 { code: "LINKS_UNAVAILABLE" }`.
 - The host is a Workers custom domain on the `mailflare` Worker (`PUT /accounts/<id>/workers/domains`). **Order matters:** deploy the code with the files-host routing, then set `FILES_ORIGIN`, then attach the custom domain. Attached earlier, the whole app is reachable on that host without Access. Check the live version is the merge commit or newer first.
 - No Access application may cover the host. Check `GET /accounts/<id>/access/apps` before and after attaching it.
@@ -198,7 +199,7 @@ curl -sI https://files.steffenvonlindern.de/api/auth/me     # 404
 curl -s -o /dev/null -w '%{http_code}' https://mail.steffenvonlindern.de/   # 302 or 401: Access still in front
 ```
 
-Then send a 60 MB file to a mailbox you own. An anonymous `curl -r 0-99 <file URL>` answers `206`, and a full download matches the `sha256` shown on the page.
+Then send a 60 MB file to a mailbox you own. An anonymous `curl -r 0-99 <file URL>` answers `206`. Download the whole file and compare it with the sender's local file (for example `shasum -a 256` on both).
 
 ## Routine maintenance and incident diagnosis
 
