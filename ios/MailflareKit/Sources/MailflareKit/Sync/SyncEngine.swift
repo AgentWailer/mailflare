@@ -139,6 +139,10 @@ public actor SyncEngine {
 				case APIError.notFound:
 					// The draft is gone: this message went out on an earlier try whose answer never arrived.
 					try finishOutgoing(message)
+				case APIError.tooLarge, APIError.linksUnavailable:
+					// Trying again changes nothing: the message says why it stays.
+					message.state = .failed(reason: Self.reason(for: error))
+					try store.saveOutgoing(message)
 				case APIError.server(let status, _) where (400..<500).contains(status) && status != 408:
 					message.state = .failed(reason: Self.reason(for: error))
 					try store.saveOutgoing(message)
@@ -175,6 +179,8 @@ public actor SyncEngine {
 				case APIError.notFound:
 					// The message is gone on the server; the next pull removes it here too.
 					try store.completeOperation(operation.id)
+				case APIError.tooLarge, APIError.linksUnavailable:
+					try giveUp(operation, because: error)
 				case APIError.server(let status, _) where (400..<500).contains(status) && status != 408:
 					try giveUp(operation, because: error)
 				default:
@@ -254,6 +260,8 @@ public actor SyncEngine {
 		case APIError.server(let status, let message):
 			return [status > 0 ? String(status) : "sync did not settle", message].compactMap { $0 }.joined(separator: " ")
 		case APIError.rateLimited: return "429"
+		case APIError.tooLarge(let message): return ["413", message.isEmpty ? nil : message].compactMap { $0 }.joined(separator: " ")
+		case APIError.linksUnavailable: return "409 LINKS_UNAVAILABLE"
 		case APIError.notFound: return "404"
 		case APIError.decoding: return "unreadable answer"
 		default: return String(String(describing: type(of: error)).prefix(40))

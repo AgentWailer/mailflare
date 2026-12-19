@@ -112,6 +112,19 @@ func outgoing(_ id: String = "11111111-1111-4111-8111-111111111111", to: [String
 		#expect(await server.composeCalls.filter { $0.hasPrefix("send") }.count == 2, "a failed message is not retried by itself")
 	}
 
+	@Test(arguments: [
+		(APIError.tooLarge("Message is too large"), "413 Message is too large"),
+		(APIError.linksUnavailable, "409 LINKS_UNAVAILABLE"),
+	])
+	func `a message that is too large or needs links that are not set up fails at once`(error: APIError, reason: String) async throws {
+		let (server, store, engine) = try await setup()
+		try store.saveOutgoing(outgoing())
+		await server.refuseSend(subject: "Hallo", with: error)
+		await engine.syncNow()
+		#expect(try store.outgoingMessages().first?.state == .failed(reason: reason))
+		#expect(await server.composeCalls.filter { $0.hasPrefix("send") }.count == 1, "one attempt, no retries")
+	}
+
 	@Test func `a server that keeps failing is tried five times, then the message says so instead of waiting for ever`() async throws {
 		let (server, store, engine) = try await setup()
 		try store.saveOutgoing(outgoing())
