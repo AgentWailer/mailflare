@@ -541,7 +541,8 @@ test('a send whose outcome is unknown leaves the draft referencing its linked fi
 	assert.match(f.sent[0].html, /Video\.mp4/);
 	assert.match(f.sent[0].text, new RegExp(`https://files\\.example\\.test/d/${token}`));
 	assert.match(f.sent[0].html, new RegExp(`https://files\\.example\\.test/d/${token}`));
-	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, unknown, 'the file stays with the first message');
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, messageId, 'the send that is certainly out takes the file over');
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE message_id=? AND attachment_id=?', unknown, 'att_big').n, 1, 'the first message references it');
 	f.unreadable.delete(key);
 	const file = await filesGet(f.env, `/d/${token}/att_big`);
 	assert.equal(file.status, 200, 'the resend\'s link serves the same object');
@@ -633,6 +634,103 @@ test('deleting the draft after a send whose outcome is unknown never removes the
 	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, unknown, 'its reference was not an owned row');
 	assert.ok(f.objects.has(key), 'the object stays with the message that may be out');
 	assert.equal(f.row('SELECT count(*) n FROM message_linked_files').n, 0);
+});
+
+// A send whose outcome is unknown, then the draft sent again: the leftover is the first message, still "queued".
+async function unknownThenDraft(f) {
+	const draftId = await f.draft();
+	const key = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, bytes: 32, linkedRead: true });
+	globalThis.__linkSendFailures = 1;
+	assert.equal((await send(draftId)).status, 500);
+	const leftover = f.row("SELECT m.id FROM messages m JOIN outbound_jobs j ON j.message_id=m.id WHERE j.status='unknown'").id;
+	return { draftId, key, leftover };
+}
+const owner = (f, id = 'att_big') => f.row('SELECT message_id FROM message_attachments WHERE id=?', id)?.message_id;
+const references = (f, messageId) => f.DB.db.prepare('SELECT attachment_id FROM message_linked_files WHERE message_id=? ORDER BY attachment_id').all(messageId).map(row => row.attachment_id);
+
+test('after an unknown outcome and a resend, trashing and deleting the leftover keeps the resend\'s link and object', async t => {
+	const f = await fixture(t);
+	const { draftId, key, leftover } = await unknownThenDraft(f);
+	const { messageId } = await ok(await send(draftId));
+	assert.equal(owner(f), messageId, 'the resend owns the file');
+	assert.equal(f.row('SELECT delivery FROM message_attachments WHERE id=?', 'att_big').delivery, 'link');
+	assert.deepEqual(references(f, leftover), ['att_big'], 'the leftover references it');
+	assert.deepEqual(references(f, messageId), [], 'the resend does not also reference its own file');
+	const token = linkToken(f, messageId);
+	f.unreadable.delete(key);
+	f.DB.db.prepare("UPDATE messages SET status='trash' WHERE id=?").run(leftover);
+	assert.equal((await filesGet(f.env, `/d/${token}`)).status, 200, 'the page after trashing the leftover');
+	assert.equal((await filesGet(f.env, `/d/${token}/att_big`)).status, 200, 'the file after trashing the leftover');
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), leftover, null);
+	assert.ok(f.objects.has(key), 'the object survives deleting the leftover');
+	assert.equal((await filesGet(f.env, `/d/${token}`)).status, 200, 'the page after deleting the leftover');
+	const file = await filesGet(f.env, `/d/${token}/att_big`);
+	assert.equal(file.status, 200, 'the file after deleting the leftover');
+	assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new Uint8Array(32).fill(7));
+});
+
+test('a resend that fails before the provider takes nothing over: the leftover keeps the file and the draft its one reference', async t => {
+	const f = await fixture(t);
+	const { draftId, leftover } = await unknownThenDraft(f);
+	globalThis.__linkProviderFailures = 1;
+	assert.equal((await send(draftId)).status, 500);
+	const failed = f.row("SELECT id FROM messages WHERE status='failed'").id;
+	assert.equal(owner(f), leftover);
+	assert.deepEqual(references(f, draftId), ['att_big']);
+	assert.deepEqual(references(f, failed), [], 'the failed resend gives its copy back');
+	assert.deepEqual(references(f, leftover), []);
+	const { messageId } = await ok(await send(draftId));
+	assert.equal(owner(f), messageId, 'the send that is out takes it over');
+	assert.deepEqual(references(f, leftover), ['att_big']);
+});
+
+test('a resend in its undo window takes nothing over; cancelled and deleted, it leaves the leftover\'s object alone', async t => {
+	const f = await fixture(t);
+	const { draftId, key, leftover } = await unknownThenDraft(f);
+	const waiting = await ok(await send(draftId, { undoSeconds: 10 }));
+	assert.equal(owner(f), leftover, 'nothing moves while the resend waits');
+	assert.deepEqual(references(f, waiting.messageId), ['att_big']);
+	const cancelled = await app.cancelSchedule(new Request(`https://mailflare.test/api/messages/${waiting.messageId}/cancel-schedule`, { method: 'POST' }), { params: Promise.resolve({ messageId: waiting.messageId }) });
+	assert.equal(cancelled.status, 200);
+	assert.equal(f.row('SELECT status FROM messages WHERE id=?', waiting.messageId).status, 'draft');
+	assert.equal(owner(f), leftover);
+	assert.deepEqual(references(f, waiting.messageId), ['att_big'], 'the restored draft still references the file');
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), waiting.messageId, null);
+	assert.ok(f.objects.has(key), 'deleting the restored draft keeps the object');
+	assert.equal(owner(f), leftover);
+});
+
+test('a resend delivered from the queue after its undo window takes the file over', async t => {
+	const f = await fixture(t);
+	const { draftId, key, leftover } = await unknownThenDraft(f);
+	const waiting = await ok(await send(draftId, { undoSeconds: 10 }));
+	f.DB.db.prepare('UPDATE outbound_jobs SET scheduled_at=? WHERE message_id=?').run(Math.floor(Date.now() / 1000) - 1, waiting.messageId);
+	await app.processOutboundQueue(f.env, f.queued.at(-1).body);
+	assert.equal(f.row('SELECT status FROM messages WHERE id=?', waiting.messageId).status, 'sent');
+	assert.equal(owner(f), waiting.messageId);
+	assert.deepEqual(references(f, leftover), ['att_big']);
+	f.unreadable.delete(key);
+	f.DB.db.prepare("UPDATE messages SET status='trash' WHERE id=?").run(leftover);
+	assert.equal((await filesGet(f.env, `/d/${linkToken(f, waiting.messageId)}/att_big`)).status, 200);
+});
+
+test('a sent forward of the sender\'s own draft takes its large file over; a received message keeps its file', async t => {
+	const f = await fixture(t);
+	const sourceId = await f.draft();
+	const bigKey = await f.addFile(sourceId, { id: 'att_upload', filename: 'Rohschnitt.mov', declared: 60_000_000, linkedRead: true });
+	const { draft } = await forward(sourceId);
+	const { messageId } = await ok(await send(draft.id));
+	assert.equal(owner(f, 'att_upload'), messageId, 'the sent forward owns the file');
+	assert.deepEqual(references(f, sourceId), ['att_upload'], 'the source draft references it');
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), sourceId, null);
+	assert.ok(f.objects.has(bigKey), 'deleting the source draft keeps the object');
+	// A file of a received message is never taken over by a forward of it.
+	f.DB.db.prepare(`INSERT INTO messages(id,user_id,mailbox_id,direction,from_addr,to_addr,subject,status,created_at) VALUES('msg_in','owner','box','inbound','maya@partner.test','owner@example.test','Film','received',1)`).run();
+	await f.addFile('msg_in', { id: 'att_in', filename: 'Film.mov', declared: 60_000_000, linkedRead: true });
+	const { draft: second } = await forward('msg_in');
+	const sent = await ok(await send(second.id));
+	assert.equal(owner(f, 'att_in'), 'msg_in');
+	assert.deepEqual(references(f, sent.messageId), ['att_in']);
 });
 
 // Runs `step` once, right after the first statement on message_attachments has run: a concurrent send's batch

@@ -1,5 +1,5 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
-import { getDb } from "@/db";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { getDb, type AppDatabase } from "@/db";
 import { messageAttachments, messageLinkedFiles, messages, sharedLinks } from "@/db/schema";
 import type { AttachmentContent } from "./attachment-types";
 import { getFilesOrigin } from "./large-file-policy";
@@ -116,4 +116,27 @@ export async function returnLinkedFilesToDraft(env: CloudflareEnv, input: { mess
 		db.delete(sharedLinks).where(eq(sharedLinks.messageId, input.messageId)),
 	]);
 	return true;
+}
+
+/**
+ * The statements, for the batch that records `messageId` as sent, that hand it the files it references whose
+ * owner is one of the sender's messages not confirmed out: a send whose outcome is unknown, a failed or waiting
+ * one, a draft (a forward of the sender's own draft). The old owner keeps a reference, so its link still serves
+ * the file, and trashing or deleting that leftover no longer ends the sent message's link or removes the object.
+ * A file of a received or sent message stays with it.
+ */
+export function takeOverUnconfirmedLinkedFiles(db: AppDatabase, messageId: string, userId: string) {
+	const referenced = db.select({ id: messageLinkedFiles.attachmentId }).from(messageLinkedFiles).where(eq(messageLinkedFiles.messageId, messageId));
+	const unconfirmed = db.select({ id: messages.id }).from(messages).where(and(eq(messages.userId, userId), eq(messages.direction, "outbound"),
+		inArray(messages.status, ["queued", "failed", "draft"]), ne(messages.id, messageId)));
+	const takeable = and(inArray(messageAttachments.id, referenced), inArray(messageAttachments.messageId, unconfirmed), isNull(messageAttachments.trashedAt));
+	const owned = db.select({ id: messageAttachments.id }).from(messageAttachments).where(eq(messageAttachments.messageId, messageId));
+	return [
+		// Before the move, while the old owner is still on the row.
+		db.insert(messageLinkedFiles).select(db.select({ messageId: messageAttachments.messageId, attachmentId: messageAttachments.id,
+			createdAt: sql<Date>`${Math.floor(Date.now() / 1000)}`.as("created_at") }).from(messageAttachments).where(takeable)).onConflictDoNothing(),
+		db.update(messageAttachments).set({ messageId, delivery: "link" }).where(takeable),
+		// The message owns them now; a message never also references its own file.
+		db.delete(messageLinkedFiles).where(and(eq(messageLinkedFiles.messageId, messageId), inArray(messageLinkedFiles.attachmentId, owned))),
+	] as const;
 }

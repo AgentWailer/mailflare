@@ -13,7 +13,7 @@ import { cleanupUnpublishedAttachments, loadMessageAttachmentContents, storeMess
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
-import { LinksUnavailableError, prepareLinkedAttachments, returnLinkedFilesToDraft } from "@/lib/email/linked-attachments";
+import { LinksUnavailableError, prepareLinkedAttachments, returnLinkedFilesToDraft, takeOverUnconfirmedLinkedFiles } from "@/lib/email/linked-attachments";
 import { getFilesOrigin } from "@/lib/email/large-file-policy";
 import type { LinkLocale } from "@/lib/email/link-block-utils";
 import { DeliveryOutcomeError } from "@/lib/email/send-errors";
@@ -359,6 +359,8 @@ async function persistAcceptedDelivery(env: CloudflareEnv, delivery: PreparedDel
 		db.update(messages).set({ status: "sent", providerMessageId,
 			threadId: delivery.input.threadId ?? normalizeMessageId(providerMessageId) ?? delivery.messageId }).where(eq(messages.id, delivery.messageId)),
 		db.update(outboundJobs).set({ status: "sent", error: "post_send_pending:audit,webhook", updatedAt: new Date() }).where(eq(outboundJobs.id, delivery.jobId)),
+		// Sent for certain: the linked files it references that a leftover of an uncertain send (or a draft) owns become its own.
+		...takeOverUnconfirmedLinkedFiles(db, delivery.messageId, delivery.input.userId),
 	]);
 }
 
