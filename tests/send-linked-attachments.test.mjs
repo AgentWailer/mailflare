@@ -980,3 +980,43 @@ test('a retry deleted after its unrecorded unknown outcome leaves the draft a re
 	assert.ok(f.objects.has(key), 'the object survives deleting A');
 	assert.equal((await filesGet(f.env, `/d/${token}/att_big`)).status, 200, 'C\'s download after A is deleted');
 });
+
+// R4-2a. The batch that records the acceptance commits, but its answer is lost, and so is the read that would confirm it.
+test('a send whose recorded acceptance could not be confirmed keeps its draft held: the resend is 409 and the provider is called once', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	let lost = false, readFails = false;
+	const DB = f.env.DB;
+	const wrap = (statement, sql, args = []) => new Proxy(statement, { get(target, name) {
+		if (name === '__args') return args;
+		const value = target[name];
+		if (name === 'bind') return (...bound) => wrap(value.apply(target, bound), sql, bound);
+		if (['first', 'run', 'all', 'raw'].includes(name)) return async (...rest) => {
+			if (readFails && /^\s*select "status" from "outbound_jobs"/i.test(sql)) { readFails = false; throw new Error('Synthetic D1 read failure'); }
+			return value.apply(target, rest);
+		};
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	f.env.DB = new Proxy(DB, { get(target, name) {
+		if (name === 'prepare') return sql => wrap(target.prepare(sql), sql);
+		if (name === 'batch') return async statements => {
+			const results = await target.batch(statements);
+			if (!lost && statements.some(statement => statement.__args?.includes('post_send_pending:audit,webhook'))) {
+				lost = true; readFails = true;
+				throw new Error('Synthetic lost D1 response');
+			}
+			return results;
+		};
+		const value = target[name];
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	const first = await send(draftId);
+	assert.ok(lost, 'the acceptance was committed and its answer lost');
+	assert.equal((await first.json()).code, 'delivery_status_pending');
+	assert.equal(f.row("SELECT status FROM messages WHERE id<>? AND direction='outbound'", draftId).status, 'sent', 'the acceptance is recorded');
+	const resend = await send(draftId);
+	assert.equal(resend.status, 409, JSON.stringify(await resend.clone().json()));
+	assert.equal((await resend.json()).error, 'This draft was already sent');
+	assert.equal(f.sent.length, 1, 'the provider is called once');
+});

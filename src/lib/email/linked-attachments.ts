@@ -1,4 +1,5 @@
-import { and, eq, exists, gt, inArray, isNull, ne, notExists, or, sql } from "drizzle-orm";
+import { and, eq, exists, gt, inArray, isNull, like, ne, not, notExists, or, sql, type SQL } from "drizzle-orm";
+import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { getDb, type AppDatabase } from "@/db";
 import { messageAttachments, messageLinkedFiles, messages, outboundJobs, sharedLinks } from "@/db/schema";
 import type { AttachmentContent } from "./attachment-types";
@@ -100,20 +101,32 @@ function settledKind() {
 	return sql<"forward" | "recovery">`coalesce(${messageLinkedFiles.priorKind}, 'recovery')`;
 }
 
+/** Whether the send `via` is recorded as accepted: its message or job is sent, or its job holds the provider's receipt. */
+function acceptedSend(db: AppDatabase, via: SQLiteColumn | string): SQL {
+	return or(
+		exists(db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, via), eq(messages.status, "sent")))),
+		exists(db.select({ id: outboundJobs.id }).from(outboundJobs)
+			.where(and(eq(outboundJobs.messageId, via), or(eq(outboundJobs.status, "sent"), like(outboundJobs.error, '{"accepted":%'))))),
+	)!;
+}
+
 /**
  * The statement that, once the send `messageId` may have gone out but is not confirmed, lets its draft go again: the
- * draft's references pending on that send take their kind back.
+ * draft's references pending on that send take their kind back. Never once that send is recorded as accepted, also
+ * when the answer to that record was lost: the draft then stays held, as sent.
  */
 export function releaseDraftReferences(db: AppDatabase, draftId: string, messageId: string) {
 	return db.update(messageLinkedFiles).set({ kind: settledKind(), viaMessageId: null, priorKind: null })
-		.where(and(eq(messageLinkedFiles.messageId, draftId), eq(messageLinkedFiles.kind, "pending"), eq(messageLinkedFiles.viaMessageId, messageId)));
+		.where(and(eq(messageLinkedFiles.messageId, draftId), eq(messageLinkedFiles.kind, "pending"), eq(messageLinkedFiles.viaMessageId, messageId),
+			not(acceptedSend(db, messageId))));
 }
 
 /**
  * Before a draft is sent. Its references still "pending" on an earlier send of it, whose end could not be recorded,
  * take their kind back once that send is settled without going out: it failed, its outcome is unknown, it has been
  * "sending" since before `uncertainBefore` (as recovery counts it unknown), or it is gone. While that send waits or is
- * under way, once it went out, or once it was taken back to Drafts, the draft is refused: it would go twice.
+ * under way, once it went out or its acceptance is recorded, or once it was taken back to Drafts, the draft is
+ * refused: it would go twice.
  */
 export async function settleDraftReferences(env: CloudflareEnv, draftId: string, uncertainBefore: Date): Promise<void> {
 	const db = getDb(env);
@@ -122,14 +135,14 @@ export async function settleDraftReferences(env: CloudflareEnv, draftId: string,
 		.where(and(eq(messageLinkedFiles.messageId, draftId), eq(messageLinkedFiles.kind, "pending")));
 	if (!waiting.length) return;
 	const sends = [...new Set(waiting.flatMap((row) => row.via && row.status ? [row.via] : []))];
-	const jobs = sends.length ? await db.select({ messageId: outboundJobs.messageId, status: outboundJobs.status, updatedAt: outboundJobs.updatedAt })
+	const jobs = sends.length ? await db.select({ messageId: outboundJobs.messageId, status: outboundJobs.status, error: outboundJobs.error, updatedAt: outboundJobs.updatedAt })
 		.from(outboundJobs).where(inArray(outboundJobs.messageId, sends)) : [];
 	const holding = waiting.some((row) => row.via && row.status && (row.status === "sent" || row.status === "draft" || jobs.some((job) => job.messageId === row.via &&
-		(job.status === "queued" || job.status === "sent" || (job.status === "sending" && job.updatedAt > uncertainBefore)))));
+		(job.status === "queued" || job.status === "sent" || job.error?.startsWith('{"accepted":') || (job.status === "sending" && job.updatedAt > uncertainBefore)))));
 	if (holding) throw new Error("This draft was already sent");
 	await db.update(messageLinkedFiles).set({ kind: settledKind(), viaMessageId: null, priorKind: null })
 		.where(and(eq(messageLinkedFiles.messageId, draftId), eq(messageLinkedFiles.kind, "pending"),
-			or(isNull(messageLinkedFiles.viaMessageId), inArray(messageLinkedFiles.viaMessageId, sends))));
+			or(isNull(messageLinkedFiles.viaMessageId), inArray(messageLinkedFiles.viaMessageId, sends)), not(acceptedSend(db, messageLinkedFiles.viaMessageId))));
 }
 
 /**
