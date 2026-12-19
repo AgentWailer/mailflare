@@ -85,32 +85,95 @@ public enum ReplyBuilder {
 		return MailHTML.escape(text).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "<br>")
 	}
 
-	/// The marker lines around the download block in a text body, in German and English. A port of
-	/// `src/lib/email/link-block-utils.ts`, so change both together.
-	private static let linkBlockMarkers = [
-		(start: "---------- Download-Links ----------", end: "---------- Ende der Download-Links ----------"),
-		(start: "---------- Download links ----------", end: "---------- End of download links ----------"),
-	]
-
-	/// An HTML body without the element that holds its download block.
-	static func withoutLinkBlock(html: String) -> String {
-		html.replacing(/<div\b[^>]*\bdata-mailflare-links\b[^>]*>[\s\S]*?<\/div>/.ignoresCase(), with: "")
+	/// The download block's lines in a text body, in German and English: its marker lines, the intro around
+	/// its date, and the label before its link. A port of `src/lib/email/link-block-utils.ts`, so change both together.
+	private struct LinkBlockCopy {
+		let start: String, end: String, introPrefix: String, introSuffix: String, action: String
 	}
 
-	/// A text body without its download block: from its first marker line to its last, with the blank lines just
-	/// above it. A block another program quoted with ">" goes too; a first marker without a last one stays.
+	private static let linkBlockCopies = [
+		LinkBlockCopy(start: "---------- Download-Links ----------", end: "---------- Ende der Download-Links ----------",
+		              introPrefix: "Diese Dateien können bis zum ", introSuffix: " heruntergeladen werden:", action: "Dateien herunterladen: "),
+		LinkBlockCopy(start: "---------- Download links ----------", end: "---------- End of download links ----------",
+		              introPrefix: "These files can be downloaded until ", introSuffix: ":", action: "Download files: "),
+	]
+
+	private static let linksAttribute = "data-mailflare-links"
+
+	/// An HTML body without its download block: each element that carries the attribute `data-mailflare-links`
+	/// itself, with everything in it. A class, a value or text naming it does not count.
+	static func withoutLinkBlock(html: String) -> String {
+		guard html.lowercased().contains(linksAttribute) else { return html }
+		var result = ""
+		var from = html.startIndex
+		var searchFrom = html.startIndex
+		while searchFrom < html.endIndex, let tag = html[searchFrom...].firstMatch(of: /<([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/) {
+			searchFrom = tag.range.upperBound
+			guard hasLinksAttribute(tag.output.2), let end = elementEnd(in: html, name: String(tag.output.1), after: tag.range.upperBound) else { continue }
+			result += html[from..<tag.range.lowerBound]
+			from = end
+			searchFrom = end
+		}
+		return result + html[from...]
+	}
+
+	/// Whether the attributes of a tag name `data-mailflare-links` itself; a value never counts as a name.
+	private static func hasLinksAttribute(_ attributes: Substring) -> Bool {
+		attributes.matches(of: /([^\s"'>\/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?/).contains { $0.output.1.lowercased() == linksAttribute }
+	}
+
+	/// Where the element opened before `start` ends, after its matching closing tag; nil when it is never closed.
+	private static func elementEnd(in html: String, name: String, after start: String.Index) -> String.Index? {
+		guard let tags = try? Regex("<(/?)\(name)\\b[^>]*>").ignoresCase() else { return nil }
+		var depth = 1
+		for match in html[start...].matches(of: tags) {
+			depth += (match.output[1].substring?.isEmpty ?? true) ? 1 : -1
+			if depth == 0 { return match.range.upperBound }
+		}
+		return nil
+	}
+
+	/// A line without the ">" of a program that quoted it, and without surrounding space.
+	private static func unquoted(_ line: String) -> String {
+		line.replacing(/^(?:>[ \t]?)*/, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+	}
+
+	/// Whether `line` is one of the block's own lines in that language: its intro, a file, or its link (true).
+	private static func linkBlockLine(_ line: String, _ copy: LinkBlockCopy) -> Bool? {
+		if line.count > copy.introPrefix.count + copy.introSuffix.count, line.hasPrefix(copy.introPrefix), line.hasSuffix(copy.introSuffix) { return false }
+		if line.wholeMatch(of: /- .+ \(\d[\d.,]* MB\)/) != nil { return false }
+		if line.hasPrefix(copy.action), line.count > copy.action.count, !line.dropFirst(copy.action.count).contains(where: \.isWhitespace) { return true }
+		return nil
+	}
+
+	/// The index of the end marker of a block that starts at `start`: its start marker, then only its own lines
+	/// (with its link among them), then its end marker. Nil when it is not such a block, also when another start
+	/// marker comes first.
+	private static func linkBlockEnd(_ lines: [String], from start: Int) -> Int? {
+		guard let copy = linkBlockCopies.first(where: { $0.start == unquoted(lines[start]) }) else { return nil }
+		var linked = false
+		for index in (start + 1)..<lines.count {
+			let line = unquoted(lines[index])
+			if line == copy.end { return linked ? index : nil }
+			guard !linkBlockCopies.contains(where: { $0.start == line }), let isLink = linkBlockLine(line, copy) else { return nil }
+			if isLink { linked = true }
+		}
+		return nil
+	}
+
+	/// A text body without its download block. Only a whole block goes: start marker, its own lines, end marker,
+	/// with the blank lines just above it; a block another program quoted with ">" goes too. When another start
+	/// marker comes before the end, the block is looked for from that later one, and the lines before it stay.
 	static func withoutLinkBlock(text: String) -> String {
-		func bare(_ line: String) -> String { line.replacing(/^(?:>[ \t]?)*/, with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
 		let lines = text.components(separatedBy: "\n")
 		var kept: [String] = []
 		var index = 0
 		while index < lines.count {
-			if let marker = linkBlockMarkers.first(where: { bare(lines[index]) == $0.start }),
-			   let end = lines.indices.first(where: { $0 > index && bare(lines[$0]) == marker.end }) {
-				while let last = kept.last, bare(last).isEmpty { kept.removeLast() }
+			if let end = linkBlockEnd(lines, from: index) {
+				while let last = kept.last, unquoted(last).isEmpty { kept.removeLast() }
 				index = end
 				// Nothing above it: the blank lines that followed it go too.
-				if kept.isEmpty { while index + 1 < lines.count, bare(lines[index + 1]).isEmpty { index += 1 } }
+				if kept.isEmpty { while index + 1 < lines.count, unquoted(lines[index + 1]).isEmpty { index += 1 } }
 			} else {
 				kept.append(lines[index])
 			}

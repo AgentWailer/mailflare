@@ -88,30 +88,98 @@ export function insertLinkBlock(body: { html?: string; text?: string }, block: {
 	};
 }
 
-const HTML_BLOCK = /<div\b[^>]*\bdata-mailflare-links\b[^>]*>[\s\S]*?<\/div>/gi;
+/** An opening tag: its name and its attributes, where a quoted value may hold ">". */
+const OPEN_TAG = /<([a-z][a-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+/** One attribute: its name, then its value if it has one, so a value never counts as a name. */
+const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?/g;
+const LINKS_ATTRIBUTE = "data-mailflare-links";
+
+function hasLinksAttribute(attributes: string): boolean {
+	for (const match of attributes.matchAll(ATTRIBUTE)) if (match[1].toLowerCase() === LINKS_ATTRIBUTE) return true;
+	return false;
+}
+
+/** Where the element opened before `from` ends, after its matching closing tag; -1 when it is never closed. */
+function elementEnd(html: string, name: string, from: number): number {
+	const tags = new RegExp(`<(/?)${name}\\b[^>]*>`, "gi");
+	tags.lastIndex = from;
+	let depth = 1;
+	for (let match = tags.exec(html); match; match = tags.exec(html)) {
+		depth += match[1] ? -1 : 1;
+		if (!depth) return tags.lastIndex;
+	}
+	return -1;
+}
 
 /** A line without the ">" of a program that quoted it, and without surrounding space. */
 function unquoted(line: string): string {
 	return line.replace(/^(?:>[ \t]?)*/, "").trim();
 }
 
-/** A stored HTML body without its download block, for quoting it in a reply or forward. */
+/**
+ * A stored HTML body without its download block, for quoting it in a reply or forward: each element that carries
+ * the attribute `data-mailflare-links` itself, with everything in it. A class, a value or text naming it does not count.
+ */
 export function stripLinkBlockHtml<T extends string | null | undefined>(html: T): T {
-	return (typeof html === "string" ? html.replace(HTML_BLOCK, "") : html) as T;
+	if (typeof html !== "string" || !html.toLowerCase().includes(LINKS_ATTRIBUTE)) return html;
+	let result = "", from = 0;
+	const tags = new RegExp(OPEN_TAG.source, OPEN_TAG.flags);
+	for (let match = tags.exec(html); match; match = tags.exec(html)) {
+		if (!hasLinksAttribute(match[2])) continue;
+		const end = elementEnd(html, match[1], tags.lastIndex);
+		if (end < 0) continue;
+		result += html.slice(from, match.index);
+		from = tags.lastIndex = end;
+	}
+	return (result + html.slice(from)) as T;
+}
+
+const FILE_LINE = /^- .+ \(\d[\d.,]* MB\)$/;
+
+/** The start line's language, when `line` is a start marker. */
+function blockLanguage(line: string): (typeof COPY)[LinkLocale] | undefined {
+	return Object.values(COPY).find(({ start }) => line === start);
+}
+
+/** Whether `line` is one of the block's own lines in that language: its intro, a file, or its link. */
+function isBlockLine(line: string, copy: (typeof COPY)[LinkLocale]): "intro" | "file" | "link" | null {
+	const [before, after] = copy.intro("\u0000").split("\u0000");
+	if (line.length > before.length + after.length && line.startsWith(before) && line.endsWith(after)) return "intro";
+	if (FILE_LINE.test(line)) return "file";
+	if (line.startsWith(`${copy.action}: `) && /^\S+$/.test(line.slice(copy.action.length + 2))) return "link";
+	return null;
+}
+
+/**
+ * The index of the end marker of a block that starts at `start`: its start marker, then only its own lines (with its
+ * link among them), then its end marker. -1 when it is not such a block, also when another start marker comes first.
+ */
+function blockEnd(lines: string[], start: number): number {
+	const copy = blockLanguage(unquoted(lines[start]));
+	if (!copy) return -1;
+	let linked = false;
+	for (let index = start + 1; index < lines.length; index += 1) {
+		const line = unquoted(lines[index]);
+		if (line === copy.end) return linked ? index : -1;
+		const kind = blockLanguage(line) ? null : isBlockLine(line, copy);
+		if (!kind) return -1;
+		if (kind === "link") linked = true;
+	}
+	return -1;
 }
 
 /**
  * A stored text body without its download block (in either language), for quoting it in a reply or forward.
- * The block goes from its first marker line to its last, with the blank lines just above it; a block another
- * program quoted with ">" goes too. A first marker without a last one is left alone.
+ * Only a whole block goes: start marker, its own lines, end marker, with the blank lines just above it; a block
+ * another program quoted with ">" goes too. When another start marker comes before the end, the block is looked for
+ * from that later one, and the lines before it stay.
  */
 export function stripLinkBlockText<T extends string | null | undefined>(text: T): T {
 	if (typeof text !== "string") return text;
 	const lines = text.split("\n");
 	const kept: string[] = [];
 	for (let index = 0; index < lines.length; index += 1) {
-		const copy = Object.values(COPY).find(({ start }) => unquoted(lines[index]) === start);
-		const end = copy ? lines.findIndex((line, later) => later > index && unquoted(line) === copy.end) : -1;
+		const end = blockEnd(lines, index);
 		if (end < 0) { kept.push(lines[index]); continue; }
 		while (kept.length && !unquoted(kept[kept.length - 1])) kept.pop();
 		index = end;

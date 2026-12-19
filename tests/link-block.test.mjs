@@ -62,6 +62,36 @@ test('stripping removes exactly the block, in either language, and keeps the res
 	assert.equal(utils.stripLinkBlockText(undefined), undefined);
 });
 
+test('only an element carrying the exact data-mailflare-links attribute is stripped from HTML', () => {
+	const lookalikes = [
+		'<div class="data-mailflare-links">Keep 1</div>',
+		'<div title="data-mailflare-links">Keep 2</div>',
+		'<div data-mailflare-links-extra="">Keep 3</div>',
+		'<div title="x data-mailflare-links=1">Keep 4</div>',
+		'<div class=data-mailflare-links>Keep 5</div>',
+		'<p>data-mailflare-links</p>',
+	];
+	for (const html of lookalikes) assert.equal(utils.stripLinkBlockHtml(`<p>A</p>${html}<p>B</p>`), `<p>A</p>${html}<p>B</p>`, html);
+	assert.equal(utils.stripLinkBlockHtml(`<p>A</p>${block('en').html}<p>B</p>`), '<p>A</p><p>B</p>');
+	assert.equal(utils.stripLinkBlockHtml('<p>A</p><DIV class="x" DATA-MAILFLARE-LINKS><p>Alt</p></DIV><p>B</p>'), '<p>A</p><p>B</p>', 'any letter case, without a value');
+	assert.equal(utils.stripLinkBlockHtml(`<div title='a > b' data-mailflare-links=''><div>x</div><p>y</p></div><p>B</p>`), '<p>B</p>', 'a nested element and a ">" in a quoted value');
+});
+
+test('text stripping takes only a well-formed block: start, link lines, end; a later start begins it anew', () => {
+	const en = block('en').text;
+	const own = 'Mein Text\n---------- Download links ----------\nIch schreibe hier selbst etwas.\n---------- End of download links ----------\nEnde';
+	assert.equal(utils.stripLinkBlockText(own), own, 'words of the writer between marker lines stay');
+	const stray = `Hallo\n---------- Download links ----------\nmeine Zeile\n${en}\nGruss`;
+	assert.equal(utils.stripLinkBlockText(stray), 'Hallo\n---------- Download links ----------\nmeine Zeile\nGruss', 'the block from the later start goes, the rest stays');
+	const mixed = `Hallo\n---------- Download-Links ----------\n${en}`;
+	assert.equal(utils.stripLinkBlockText(mixed), 'Hallo\n---------- Download-Links ----------', 'a start in the other language before the end');
+	const noLink = en.split('\n').filter(line => !line.startsWith('Download files:')).join('\n');
+	assert.equal(utils.stripLinkBlockText(noLink), noLink, 'a block without its link line is not a block');
+	const de = block('de').text;
+	assert.equal(utils.stripLinkBlockText(`Vorher\n\n${de}`), 'Vorher');
+	assert.equal(utils.stripLinkBlockText(`Vorher\n\n${de.replace('Dateien herunterladen:', 'Download files:')}`), `Vorher\n\n${de.replace('Dateien herunterladen:', 'Download files:')}`, 'the lines belong to the language of the start line');
+});
+
 const sentMessage = { fromAddr: 'Steffen <steffen@example.test>', toAddr: 'maya@partner.test', ccAddr: null, subject: 'Video', createdAt: '2026-12-19T10:00:00.000Z' };
 
 test('a reply or forward of a sent message with a link does not quote the block, from HTML or from text', () => {
