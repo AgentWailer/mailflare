@@ -172,3 +172,39 @@ func outgoing(_ id: String = "11111111-1111-4111-8111-111111111111", to: [String
 		if case .failed = try store.outgoingMessages().first?.state {} else { Issue.record("expected a failed state") }
 	}
 }
+
+@Suite struct OutgoingLargeFileModelTests {
+	@Test func `a message stored by the old app decodes with empty uploads and no expiry`() throws {
+		let json = """
+		{"id":"a","mailboxId":"box","from":"me@example.test","to":["x@example.org"],"cc":[],"bcc":[],"subject":"S","html":"","text":"",
+		"attachments":[{"filename":"n.txt","type":"text/plain","file":"file:///tmp/n.txt"}],"state":{"draft":{}},"createdAt":0}
+		"""
+		let message = try JSONDecoder().decode(OutgoingMessage.self, from: Data(json.utf8))
+		#expect(message.uploads == [:])
+		#expect(message.linkExpiryDays == nil)
+		#expect(!message.attachments[0].id.isEmpty)
+		#expect(message.attachments[0].size == 0)
+		#expect(message.attachments[0].large == false)
+	}
+
+	@Test func `uploads and the link lifetime survive a round trip`() throws {
+		let attachment = OutgoingAttachment(filename: "big.mov", type: "video/quicktime", file: URL(fileURLWithPath: "/tmp/big.mov"), size: 9_000_000, large: true)
+		var message = outgoing(attachments: [attachment])
+		message.linkExpiryDays = 90
+		message.uploads[attachment.id] = UploadState(serverUploadId: "u1", partSize: 64_000_000, parts: 3, uploaded: [1, 2])
+		let back = try JSONDecoder().decode(OutgoingMessage.self, from: JSONEncoder().encode(message))
+		#expect(back == message)
+		#expect(back.uploads[attachment.id]?.uploaded == [1, 2])
+	}
+
+	@Test func `a message has unfinished uploads while a large file is not complete`() {
+		let big = OutgoingAttachment(filename: "b", type: "x/y", file: URL(fileURLWithPath: "/tmp/b"), size: 9_000_000, large: true)
+		let small = OutgoingAttachment(filename: "s", type: "x/y", file: URL(fileURLWithPath: "/tmp/s"), size: 10)
+		var message = outgoing(attachments: [small, big])
+		#expect(message.hasUnfinishedUploads)
+		message.uploads[big.id] = UploadState(serverUploadId: "u")
+		#expect(message.hasUnfinishedUploads)
+		message.uploads[big.id]?.completedAttachmentId = "u"
+		#expect(!message.hasUnfinishedUploads)
+	}
+}

@@ -19,14 +19,35 @@ public struct DraftPayload: Equatable, Sendable {
 
 /// A file attached to a message that is being written or waits to be sent.
 public struct OutgoingAttachment: Codable, Equatable, Hashable, Sendable {
+	/// A UUID; keys the upload state of a large file.
+	public var id: String
 	public var filename: String
 	public var type: String
 	public var file: URL
+	/// Bytes of the file; 0 for a message stored before sizes were kept.
+	public var size: Int
+	/// Whether the file is sent as a download link.
+	public var large: Bool
 
-	public init(filename: String, type: String, file: URL) {
+	enum CodingKeys: String, CodingKey { case id, filename, type, file, size, large }
+
+	public init(id: String = UUID().uuidString, filename: String, type: String, file: URL, size: Int = 0, large: Bool = false) {
+		self.id = id
 		self.filename = filename
 		self.type = type
 		self.file = file
+		self.size = size
+		self.large = large
+	}
+
+	public init(from decoder: any Decoder) throws {
+		let c = try decoder.container(keyedBy: CodingKeys.self)
+		id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+		filename = try c.decode(String.self, forKey: .filename)
+		type = try c.decode(String.self, forKey: .type)
+		file = try c.decode(URL.self, forKey: .file)
+		size = try c.decodeIfPresent(Int.self, forKey: .size) ?? 0
+		large = try c.decodeIfPresent(Bool.self, forKey: .large) ?? false
 	}
 }
 
@@ -69,9 +90,13 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 	public var createdAt: Date
 	/// How often sending ran into a server error. Not part of what is sent.
 	public var attempts = 0
+	/// How long download links stay valid; nil means the server's default.
+	public var linkExpiryDays: Int?
+	/// Upload progress of the large attachments, keyed by `OutgoingAttachment.id`.
+	public var uploads: [String: UploadState] = [:]
 
 	enum CodingKeys: String, CodingKey {
-		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, attachments, state, createdAt, attempts
+		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, attachments, state, createdAt, attempts, linkExpiryDays, uploads
 	}
 
 	public init(from decoder: any Decoder) throws {
@@ -94,15 +119,23 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 		state = try c.decode(State.self, forKey: .state)
 		createdAt = try c.decode(Date.self, forKey: .createdAt)
 		attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
+		linkExpiryDays = try c.decodeIfPresent(Int.self, forKey: .linkExpiryDays)
+		uploads = try c.decodeIfPresent([String: UploadState].self, forKey: .uploads) ?? [:]
 	}
 
 	public init(id: String, mailboxId: String, from: String, to: [String], cc: [String], bcc: [String], subject: String, html: String, text: String,
 	            inReplyTo: String?, references: String?, threadId: String?, forwardOfMessageId: String?, serverDraftId: String?,
-	            attachments: [OutgoingAttachment], state: State, createdAt: Date) {
+	            attachments: [OutgoingAttachment], state: State, createdAt: Date, linkExpiryDays: Int? = nil, uploads: [String: UploadState] = [:]) {
 		self.id = id; self.mailboxId = mailboxId; self.from = from; self.to = to; self.cc = cc; self.bcc = bcc
 		self.subject = subject; self.html = html; self.text = text; self.inReplyTo = inReplyTo; self.references = references
 		self.threadId = threadId; self.forwardOfMessageId = forwardOfMessageId; self.serverDraftId = serverDraftId
 		self.attachments = attachments; self.state = state; self.createdAt = createdAt
+		self.linkExpiryDays = linkExpiryDays; self.uploads = uploads
+	}
+
+	/// Whether a large attachment still has to finish uploading. Sending must wait for that.
+	public var hasUnfinishedUploads: Bool {
+		attachments.contains { $0.large && uploads[$0.id]?.isComplete != true }
 	}
 
 	public var payload: DraftPayload {
