@@ -4,7 +4,7 @@ import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
 import { agentDraftMetadata, messageAttachments, messageLinkedFiles, messages } from "@/db/schema";
 import { requireUser } from "@/lib/auth/cookies";
-import { deleteMessageAttachment, removeLinkedReference } from "@/lib/email/attachments";
+import { deleteMessageAttachment, isHeldReference, removeLinkedReference } from "@/lib/email/attachments";
 import { commitAgentDraftMutation, DRAFT_CHANGED_ERROR } from "@/lib/agent/draft-mutation";
 import { settleDraftReferences, UNCERTAIN_AFTER_MS } from "@/lib/email/linked-attachments";
 import { userOwnsDraft } from "../../../utils";
@@ -49,7 +49,10 @@ export async function DELETE(request: Request, { params }: DraftAttachmentRouteP
 			throw error;
 		}
 		if (file) await Promise.allSettled([env.BUCKET.delete(file.r2Key)]);
+		// A send that published its hold after the check above keeps the reference (the delete skips "pending").
+		if (!file && await isHeldReference(env, id, attachmentId)) return NextResponse.json({ error: "This draft was already sent" }, { status: 409 });
 	} else if (!await deleteMessageAttachment(env, id, attachmentId) && !await removeLinkedReference(env, id, attachmentId)) {
+		if (await isHeldReference(env, id, attachmentId)) return NextResponse.json({ error: "This draft was already sent" }, { status: 409 });
 		return NextResponse.json({ error: "Attachment not found" }, { status: 404 });
 	}
 	return NextResponse.json({ ok: true });

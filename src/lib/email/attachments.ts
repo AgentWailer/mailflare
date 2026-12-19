@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messageAttachments, messageLinkedFiles, messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
@@ -214,12 +214,23 @@ async function selectReferencedRows(env: CloudflareEnv, messageId: string) {
 	return rows.map(({ file }) => file);
 }
 
-/** Drop one reference from a message; the referenced file and its original message stay. False when there is none. */
+/**
+ * Drop one reference from a message; the referenced file and its original message stay. False when there is none.
+ * A "pending" reference (a send of the draft holds the file) is never removed here, in the same statement that
+ * deletes, so a send that publishes its hold after the caller checked for one still keeps it.
+ */
 export async function removeLinkedReference(env: CloudflareEnv, messageId: string, attachmentId: string): Promise<boolean> {
 	const removed = await getDb(env).delete(messageLinkedFiles)
-		.where(and(eq(messageLinkedFiles.messageId, messageId), eq(messageLinkedFiles.attachmentId, attachmentId)))
+		.where(and(eq(messageLinkedFiles.messageId, messageId), eq(messageLinkedFiles.attachmentId, attachmentId), ne(messageLinkedFiles.kind, "pending")))
 		.returning({ attachmentId: messageLinkedFiles.attachmentId });
 	return removed.length > 0;
+}
+
+/** Whether a send of this draft holds the file through a "pending" reference. */
+export async function isHeldReference(env: CloudflareEnv, messageId: string, attachmentId: string): Promise<boolean> {
+	const [row] = await getDb(env).select({ id: messageLinkedFiles.attachmentId }).from(messageLinkedFiles)
+		.where(and(eq(messageLinkedFiles.messageId, messageId), eq(messageLinkedFiles.attachmentId, attachmentId), eq(messageLinkedFiles.kind, "pending"))).limit(1);
+	return Boolean(row);
 }
 
 /**

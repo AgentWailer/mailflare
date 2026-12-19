@@ -1039,3 +1039,44 @@ test('removing the held file of a draft while its first send is under way is ref
 	await ok(await first);
 	assert.equal(f.sent.length, 1, 'exactly one provider call');
 });
+
+// R4-2b, interleaved (Sol r5): the DELETE checks for a hold, a send then publishes its hold, the DELETE goes on.
+test('a file removal that checked before a send held the draft still leaves the held reference: 409, one provider call', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	let pause, reachedDelete;
+	const deleteReached = new Promise(resolve => { reachedDelete = resolve; });
+	const deleteGate = new Promise(resolve => { pause = resolve; });
+	let gated = false;
+	const DB = f.env.DB;
+	const gate = statement => new Proxy(statement, { get(target, name) {
+		const value = target[name];
+		if (name === 'bind') return (...args) => gate(value.apply(target, args));
+		if (['all', 'raw', 'run', 'first'].includes(name)) return async (...args) => { reachedDelete(); await deleteGate; return value.apply(target, args); };
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	f.env.DB = new Proxy(DB, { get(target, name) {
+		if (name === 'prepare') return sql => {
+			const statement = target.prepare(sql);
+			if (!gated && /^delete from "message_attachments"/i.test(sql)) { gated = true; return gate(statement); }
+			return statement;
+		};
+		const value = target[name];
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	const removal = app.deleteDraftAttachment(new Request(`https://mailflare.test/api/drafts/${draftId}/attachments/att_big`, { method: 'DELETE' }), { params: Promise.resolve({ id: draftId, attachmentId: 'att_big' }) });
+	await deleteReached;
+	const hold = holdFirstProviderCall();
+	const first = send(draftId);
+	await hold.reached;
+	pause();
+	const removed = await removal;
+	assert.equal(removed.status, 409, JSON.stringify(await removed.clone().json()));
+	assert.deepEqual(references(f, draftId), ['att_big'], 'the draft keeps its held reference');
+	const second = await send(draftId);
+	assert.equal(second.status, 409, JSON.stringify(await second.clone().json()));
+	hold.release();
+	await ok(await first);
+	assert.equal(f.sent.length, 1, 'exactly one provider call');
+});

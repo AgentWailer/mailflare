@@ -39,7 +39,7 @@ export async function commitAgentDraftMutation(env: CloudflareEnv, input: {
 		statements.push(env.DB.prepare(`DELETE FROM message_attachments WHERE message_id=? AND id=? AND EXISTS (${condition.sql})`).bind(input.draftId, id, ...condition.params));
 	}
 	for (const id of input.removeReferenceIds ?? []) {
-		statements.push(env.DB.prepare(`DELETE FROM message_linked_files WHERE message_id=? AND attachment_id=? AND EXISTS (${condition.sql})`).bind(input.draftId, id, ...condition.params));
+		statements.push(env.DB.prepare(`DELETE FROM message_linked_files WHERE message_id=? AND attachment_id=? AND kind<>'pending' AND EXISTS (${condition.sql})`).bind(input.draftId, id, ...condition.params));
 	}
 	for (const [ids, trashedAt] of [[input.trashIds, Math.floor(Date.now() / 1000)], [input.restoreIds, null]] as const) {
 		for (const id of ids ?? []) statements.push(env.DB.prepare(`UPDATE message_attachments SET trashed_at=?
