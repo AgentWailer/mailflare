@@ -118,6 +118,28 @@ import Testing
 		#expect(late.calls == 1)
 	}
 
+	@Test func `an end of events left from an earlier wake does not run the next wake's handler`() {
+		final class Counter: @unchecked Sendable { var calls = 0 }
+		let start = Date(timeIntervalSince1970: 1_000_000)
+
+		// The events of a wake ended without a handler, and none came for that wake.
+		let next = Counter()
+		var signal = BackgroundEventsSignal()
+		#expect(signal.finished(at: start) == nil)
+		// The next wake's handler, minutes later, waits for that wake's own end.
+		#expect(signal.set({ next.calls += 1 }, at: start.addingTimeInterval(5 * 60)) == nil)
+		#expect(next.calls == 0)
+		signal.finished(at: start.addingTimeInterval(5 * 60 + 1))?()
+		#expect(next.calls == 1)
+
+		// A handler that follows its own wake's end within moments still runs at once.
+		let prompt = Counter()
+		var quick = BackgroundEventsSignal()
+		#expect(quick.finished(at: start) == nil)
+		quick.set({ prompt.calls += 1 }, at: start.addingTimeInterval(2))?()
+		#expect(prompt.calls == 1)
+	}
+
 	@Test func `a dropped answer reaches the server but sends no event`() async throws {
 		let server = FakeServer()
 		await server.addDraft(id: "d1")

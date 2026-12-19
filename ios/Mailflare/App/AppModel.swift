@@ -94,7 +94,9 @@ final class AppModel {
 
 	// MARK: Start
 
-	func start() async {
+	/// `syncing` false is for a launch by a background wake of the uploads: the account's mail
+	/// is opened and its uploads resumed, but nothing is pulled; the wake only sends.
+	func start(syncing: Bool = true) async {
 		do {
 			access = try dependencies.credentials.loadAccess()
 			accounts = try dependencies.credentials.accounts()
@@ -104,7 +106,7 @@ final class AppModel {
 		guard access != nil else { phase = .needsServer; return }
 		let preferred = dependencies.defaults.string(forKey: Self.activeUserKey)
 		guard let account = accounts.first(where: { $0.userId == preferred }) ?? accounts.first else { phase = .needsSignIn; return }
-		activate(account)
+		activate(account, syncing: syncing)
 	}
 
 	// MARK: Setup
@@ -324,13 +326,14 @@ final class AppModel {
 		updateBadge()
 	}
 
-	/// iOS woke the app for an account's background uploads and gave `completion` to call when it
-	/// is done, or (without one) the transfer has delivered every event of that wake. Resumes the
-	/// account's uploads if it is the active one, runs one sending pass of the outbox (nothing is
-	/// pulled: the time of a background wake is short), and calls what iOS
-	/// gave once the events are handled.
+	/// iOS woke the app for an account's background uploads and gave `completion` to call once
+	/// they are handled. The handler is kept until the transfer has delivered every event of the
+	/// wake; then this runs again without one: the account's events are handled, what is ready is
+	/// sent (nothing is pulled: the time of a background wake is short), and only then is the
+	/// handler called, since iOS may suspend the app right after it.
 	func backgroundUploadsWoke(accountId: String, completion: (@Sendable () -> Void)? = nil) async {
-		if phase == .loading { await start() }
+		// A launch for the wake opens the mail without syncing it.
+		if phase == .loading { await start(syncing: false) }
 		// Making the transfer is what has the system deliver the wake's events to it.
 		guard let uploads = transfer(for: accountId) else {
 			completion?()
@@ -342,13 +345,13 @@ final class AppModel {
 			uploads.transfer.backgroundEventsFinished = { [weak self] in
 				Task { @MainActor in await self?.backgroundUploadsWoke(accountId: accountId) }
 			}
+			return
 		}
 		if let session, session.account.userId == accountId {
-			await session.uploads?.resume()
-			await session.engine.sendOutgoingNow()
+			await session.engine.sendAfterUploadEvents()
 			updateBadge()
 		}
-		if completion == nil { uploadsWakeHandlers.removeValue(forKey: accountId)?() }
+		uploadsWakeHandlers.removeValue(forKey: accountId)?()
 	}
 
 	// MARK: Session
@@ -370,7 +373,7 @@ final class AppModel {
 		if let account = session?.account { activate(account) }
 	}
 
-	private func activate(_ account: AccountCredentials) {
+	private func activate(_ account: AccountCredentials, syncing: Bool = true) {
 		guard let access else { phase = .needsServer; return }
 		statusTask?.cancel()
 		do {
@@ -403,7 +406,9 @@ final class AppModel {
 				}
 				// A coordinator replaced for the same account stops its parts before the new one starts them again.
 				await replaced?.cancelAll()
+				await engine.sendWhenUploadsFinish()
 				await uploads?.resume()
+				guard syncing else { return }
 				await engine.syncNow()
 				if let allowed = try? await api.externalContentAllowed() { try? store.setSetting(SettingKey.externalContent, allowed ? "1" : "0") }
 			}
@@ -528,4 +533,6 @@ private nonisolated struct RelayedTransfer: PartTransfer {
 	func start(_ request: URLRequest, file: URL, ref: PartRef) async { await base.start(request, file: file, ref: ref) }
 	func running() async -> Set<PartRef> { await base.running() }
 	func cancel(where matches: @Sendable (PartRef) -> Bool) async { await base.cancel(where: matches) }
+	// Into the transfer itself, so the marker comes behind the events it delivered before.
+	func mark(_ id: UUID) { base.mark(id) }
 }

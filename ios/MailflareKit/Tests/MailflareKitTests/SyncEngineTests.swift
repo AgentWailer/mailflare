@@ -574,6 +574,50 @@ import Testing
 		#expect(await rig.server.sent.map(\.subject) == ["Lost"], "sent once")
 	}
 
+	@Test func lastPartEndingDuringTheWakeSendPassIsSentInTheSameWake() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendOutgoingNow()
+		try await eventually("part 1 started") { await rig.transfer.running().contains(rig.ref(1)) }
+		// The last part's end arrives once the wake's send pass has brought the draft up to date,
+		// while the coordinator is working out what is left: that pass finds the file unfinished.
+		let server = rig.server
+		await rig.transfer.complete(rig.ref(1), status: 200, duringRunningOnce: {
+			await server.composeCalls.contains { $0.hasPrefix("update ") }
+		})
+		await rig.engine.sendAfterUploadEvents()
+
+		// Done when the wake's work returns: iOS's completion handler is called only after it.
+		#expect(await rig.server.sent.map(\.subject) == ["Large"])
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+		#expect(await rig.server.syncCursors.isEmpty, "nothing was pulled")
+	}
+
+	@Test func partEndsDeliveredBeforeTheWakeAreHandledBeforeItsSendPass() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendOutgoingNow()
+		try await eventually("part 1 started") { await rig.transfer.running().contains(rig.ref(1)) }
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.engine.sendAfterUploadEvents()
+
+		#expect(await rig.server.sent.map(\.subject) == ["Large"])
+		#expect(await rig.calls("send").count == 1)
+	}
+
+	@Test func uploadFinishedWhileTheAppIsOpenIsSentWithoutWaitingForASync() async throws {
+		let rig = try await UploadRig()
+		await rig.engine.sendWhenUploadsFinish()
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendOutgoingNow()
+		try await eventually("part 1 started") { await rig.transfer.running().contains(rig.ref(1)) }
+		await rig.transfer.complete(rig.ref(1), status: 200)
+
+		try await eventually("sent") { await rig.server.sent.count == 1 }
+		#expect(await rig.calls("send").count == 1)
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+	}
+
 	@Test func uploadThatKeepsFailingReachesMaxAttempts() async throws {
 		let rig = try await UploadRig()
 		var message = try rig.queue(uploadId, sizes: [25])

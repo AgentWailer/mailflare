@@ -45,6 +45,14 @@ public actor LargeUploadCoordinator {
 	private var needsSignIn = false
 	/// What a part's end decided for its message, handed out by the next `advance`.
 	private var verdicts: [String: UploadOutcome] = [:]
+	/// Calls waiting for the events delivered before them to be handled, by marker.
+	private var markerWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+	/// Set once `run()` has ended: no marker is read any more.
+	private var readingEnded = false
+	/// How often a part's end left a message with every large file on its draft.
+	public private(set) var readyCount = 0
+	/// Told the message id when a part's end left every large file of it on its draft.
+	private var onReady: (@Sendable (String) -> Void)?
 
 	public init(accountId: String, api: any MailAPI, store: MailStore, transfer: any PartTransfer, partsDirectory: URL,
 	            requestForPart: @escaping @Sendable (String, String, Int) throws -> URLRequest) {
@@ -167,11 +175,32 @@ public actor LargeUploadCoordinator {
 	/// Whether a part of the message waits for a connection.
 	public func isWaiting(messageId: String) -> Bool { waiting.contains(messageId) }
 
+	/// Sets what is told when a part's end leaves a message ready to send: nobody else is
+	/// waiting for that moment, so without it the message would wait for the next sync.
+	public func whenReady(_ handler: (@Sendable (String) -> Void)?) {
+		onReady = handler
+	}
+
+	/// Returns once every event the transfer delivered before this call has been handled,
+	/// including what handling it started: completes, and the parts that follow.
+	public func eventsHandled() async {
+		guard !readingEnded else { return }
+		let id = UUID()
+		await withCheckedContinuation { continuation in
+			markerWaiters[id] = continuation
+			transfer.mark(id)
+		}
+	}
+
 	// MARK: Events of the transfer
 
 	/// Reads the transfer's events for as long as the coordinator lives. The only reader of them.
 	public func run() async {
 		for await event in transfer.events { await handle(event) }
+		// Replaced or retired: no marker comes any more, so nobody waits for one.
+		readingEnded = true
+		for waiter in markerWaiters.values { waiter.resume() }
+		markerWaiters.removeAll()
 	}
 
 	public func handle(_ event: PartEvent) async {
@@ -187,6 +216,8 @@ public actor LargeUploadCoordinator {
 			guard ref.accountId == accountId else { return }
 			waiting.remove(ref.messageId)
 			await finished(ref, status: status, error: error)
+		case let .marker(id):
+			markerWaiters.removeValue(forKey: id)?.resume()
 		}
 	}
 
@@ -253,7 +284,15 @@ public actor LargeUploadCoordinator {
 			return
 		}
 		do {
-			if try await drive(messageId) == .draftGone { await decide(messageId, .draftGone) }
+			switch try await drive(messageId) {
+			case .draftGone:
+				await decide(messageId, .draftGone)
+			case .ready:
+				readyCount += 1
+				onReady?(messageId)
+			case .uploading, .failed:
+				break
+			}
 		} catch {
 			await absorb(error, of: messageId)
 		}

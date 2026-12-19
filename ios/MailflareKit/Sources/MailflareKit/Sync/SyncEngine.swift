@@ -96,6 +96,37 @@ public actor SyncEngine {
 		}
 	}
 
+	/// For a background wake of the uploads, once the system has delivered its events: starts
+	/// the parts that are missing, handles every delivered part end, and sends what is ready.
+	/// A part that ends during that pass and leaves its message ready gets another pass, so the
+	/// message goes in this wake: once this returns, iOS may suspend the app at any moment.
+	/// Sends only; nothing is pulled.
+	public func sendAfterUploadEvents() async {
+		guard let uploads else {
+			await sendOutgoingNow()
+			return
+		}
+		await uploads.resume()
+		for _ in 0..<Self.wakeSendPasses {
+			await uploads.eventsHandled()
+			let ready = await uploads.readyCount
+			await sendOutgoingNow()
+			await uploads.eventsHandled()
+			guard await uploads.readyCount != ready else { return }
+		}
+	}
+
+	/// More than a wake needs: each pass sends what became ready during the one before.
+	private static let wakeSendPasses = 3
+
+	/// Sends a message as soon as the end of its last part puts every large file on its draft,
+	/// instead of at the next sync. Joins a run that is under way, which sends too.
+	public func sendWhenUploadsFinish() async {
+		await uploads?.whenReady { [weak self] _ in
+			Task { await self?.sendOutgoingNow() }
+		}
+	}
+
 	/// Cancels the run under way and waits for it to end; afterwards nothing starts any more.
 	/// For an engine that is about to be thrown away, before its account's uploads are stopped.
 	public func stop() async {

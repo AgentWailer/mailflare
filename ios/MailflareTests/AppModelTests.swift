@@ -178,6 +178,22 @@ import MailflareKit
 		#expect(try credentials.accounts().count == 2)
 	}
 
+	@Test func `a launch by a background wake of the uploads opens the mail without syncing it`() async throws {
+		let transport = RouteTransport.signedIn()
+		let credentials = InMemoryCredentialStore()
+		try credentials.saveAccess(ServerAccess(baseURL: server, accessClientId: "id", accessClientSecret: "s"))
+		try credentials.save(AccountCredentials(userId: "u1", email: "anna@example.test", name: "Anna", role: "user", sessionToken: "dev_u1"))
+		let (model, _) = makeModel(transport, credentials: credentials)
+		nonisolated final class Calls: @unchecked Sendable { var count = 0 }
+		let calls = Calls()
+		await model.backgroundUploadsWoke(accountId: "u1", completion: { calls.count += 1 })
+		try await Task.sleep(for: .milliseconds(300))
+
+		#expect(model.phase == .ready)
+		#expect(calls.count == 1, "without a transfer the handler goes back at once")
+		#expect(!transport.paths().contains("/api/app/sync"), "the wake only sends; nothing is pulled")
+	}
+
 	@Test func `the web pages' sign-in leaves the device with the account, and with a replaced key`() async throws {
 		let (model, _, _, _) = try await twoAccounts()
 		removedWebData.withLock { $0 = [] }

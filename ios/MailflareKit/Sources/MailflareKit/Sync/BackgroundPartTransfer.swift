@@ -3,25 +3,32 @@ import Synchronization
 
 /// The end of a background wake's events and the handler waiting for it, in whichever order they
 /// come: a session recreated for a wake can deliver its events before the app has set the handler.
+/// An end kept without a handler counts only for a handler set soon after it: one left over from an
+/// earlier wake must not run the next wake's handler before that wake's own events are in.
 struct BackgroundEventsSignal {
-	private var handler: (@Sendable () -> Void)?
-	private var finishedWithoutHandler = false
+	/// How long an end without a handler waits for the handler of its wake.
+	static let earlyEndLifetime: TimeInterval = 30
 
-	/// Keeps the handler, or returns it to be run now if the events already ended.
-	mutating func set(_ newHandler: (@Sendable () -> Void)?) -> (@Sendable () -> Void)? {
-		if newHandler != nil, finishedWithoutHandler {
-			finishedWithoutHandler = false
-			handler = nil
-			return newHandler
+	private var handler: (@Sendable () -> Void)?
+	private var finishedWithoutHandlerAt: Date?
+
+	/// Keeps the handler, or returns it to be run now if the events of its wake already ended.
+	mutating func set(_ newHandler: (@Sendable () -> Void)?, at now: Date = Date()) -> (@Sendable () -> Void)? {
+		if newHandler != nil, let ended = finishedWithoutHandlerAt {
+			finishedWithoutHandlerAt = nil
+			if now.timeIntervalSince(ended) <= Self.earlyEndLifetime {
+				handler = nil
+				return newHandler
+			}
 		}
 		handler = newHandler
 		return nil
 	}
 
-	/// Returns the handler to be run now, or remembers the end until one is set.
-	mutating func finished() -> (@Sendable () -> Void)? {
+	/// Returns the handler to be run now, or remembers the end for a while until one is set.
+	mutating func finished(at now: Date = Date()) -> (@Sendable () -> Void)? {
 		guard let handler else {
-			finishedWithoutHandler = true
+			finishedWithoutHandlerAt = now
 			return nil
 		}
 		self.handler = nil
@@ -112,6 +119,10 @@ public final class BackgroundPartTransfer: NSObject, PartTransfer, URLSessionTas
 			guard let ref = task.taskDescription.flatMap(PartRef.init(taskDescription:)), matches(ref) else { continue }
 			task.cancel()
 		}
+	}
+
+	public func mark(_ id: UUID) {
+		continuation.yield(.marker(id))
 	}
 
 	// MARK: URLSessionTaskDelegate, on the session's delegate queue

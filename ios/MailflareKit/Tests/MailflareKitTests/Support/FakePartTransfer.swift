@@ -21,7 +21,24 @@ actor FakePartTransfer: PartTransfer {
 		started.append(ref)
 	}
 
-	func running() async -> Set<PartRef> { Set(requests.keys) }
+	func running() async -> Set<PartRef> {
+		if let (ref, status, condition) = pendingCompletion, await condition() {
+			pendingCompletion = nil
+			await complete(ref, status: status)
+		}
+		return Set(requests.keys)
+	}
+
+	private var pendingCompletion: (PartRef, Int, @Sendable () async -> Bool)?
+	/// Completes `ref` with `status` inside the first `running()` call for which `condition` holds:
+	/// the part's end then arrives while whoever asked is in the middle of its work.
+	func complete(_ ref: PartRef, status: Int, duringRunningOnce condition: @escaping @Sendable () async -> Bool) {
+		pendingCompletion = (ref, status, condition)
+	}
+
+	nonisolated func mark(_ id: UUID) {
+		continuation.yield(.marker(id))
+	}
 
 	/// Like a real session: a cancelled part ends with `URLError(.cancelled)`.
 	func cancel(where matches: @Sendable (PartRef) -> Bool) async {
