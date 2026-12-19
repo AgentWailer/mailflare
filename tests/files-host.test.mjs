@@ -107,6 +107,23 @@ test('every other path on the files host is a plain 404 decided before vinext', 
 	assert.deepEqual(globalThis.__vinextCalls, []);
 });
 
+test('the files host is recognised on any port, with a trailing dot and in any letter case', async t => {
+	const f = await fixture(t);
+	const hosts = ['https://files.example.test:8443', 'https://files.example.test:2053', 'http://files.example.test:8080', 'https://files.example.test.', 'https://FILES.Example.TEST'];
+	for (const host of hosts) {
+		assert.equal(app.isFilesHost(new Request(`${host}/login`), { FILES_ORIGIN: FILES }), true, host);
+		for (const path of ['/api/auth/me', '/login']) {
+			const response = await app.worker.fetch(new Request(`${host}${path}`), f.env, ctx);
+			assert.equal(response.status, 404, `${host}${path}`);
+			assert.equal(response.headers.get('set-cookie'), null, `${host}${path}`);
+		}
+	}
+	assert.deepEqual(globalThis.__vinextCalls, [], 'no request reached the app');
+	assert.equal(app.isFilesHost(new Request('https://files.example.test.evil.test/login'), { FILES_ORIGIN: FILES }), false);
+	assert.equal(app.isFilesHost(new Request('https://mail.example.test:8443/login'), { FILES_ORIGIN: FILES }), false);
+	assert.equal(app.isFilesHost(new Request(`${FILES}/login`), { FILES_ORIGIN: 'not a url' }), false);
+});
+
 test('the download page lists files, sizes and expiry, never the subject', async t => {
 	const f = await fixture(t);
 	const response = await f.fetch(`/d/${f.token}`, { headers: { 'Accept-Language': 'en-US,en;q=0.9' } });

@@ -19,11 +19,20 @@ const FILE_CSP = "default-src 'none'; sandbox";
 const TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
 const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-/** True only on the public download host; false whenever FILES_ORIGIN is unset, so the mail host is untouched. */
+/**
+ * True only on the public download host; false whenever FILES_ORIGIN is unset, so the mail host is untouched.
+ * The host name alone decides, without port or trailing dot: the platform delivers `files.<domain>:8443` and
+ * `files.<domain>.` to the Worker too, and those must not reach the app.
+ */
 export function isFilesHost(request: Request, env: Pick<CloudflareEnv, "FILES_ORIGIN">): boolean {
 	const origin = getFilesOrigin(env);
 	if (!origin) return false;
-	return new URL(request.url).host === new URL(origin).host;
+	return hostName(request.url) === hostName(origin);
+}
+
+/** URL already lowercases the host name; a fully qualified name's trailing dot names the same host. */
+function hostName(url: string): string {
+	return new URL(url).hostname.toLowerCase().replace(/\.$/, "");
 }
 
 /**
