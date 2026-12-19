@@ -2754,6 +2754,7 @@
 	"sharedLink.downloads.one": "downloaded {count} time",
 	"sharedLink.downloads.other": "downloaded {count} times",
 	"sharedLink.copy": "Copy link",
+	"sharedLink.copyManual": "Your browser did not allow copying. Select the link and copy it:",
 	"sharedLink.copied": "Copied",
 	"sharedLink.end": "End link",
 	"sharedLink.endConfirm": "End this download link? Recipients can no longer download the files.",

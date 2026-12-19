@@ -21,8 +21,11 @@ const COPIED_MS = 2000;
  */
 export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLinkFilesProps) {
 	const { t } = useLanguage();
-	const [revokedAt, setRevokedAt] = useState(sharedLink.revokedAt);
+	// Ended here wins; otherwise follow the props, so a refetch that brings a newer revokedAt shows "ended".
+	const [localRevokedAt, setLocalRevokedAt] = useState<string | null>(null);
+	const revokedAt = localRevokedAt ?? sharedLink.revokedAt;
 	const [copied, setCopied] = useState(false);
+	const [manualCopy, setManualCopy] = useState(false);
 	const [ending, setEnding] = useState(false);
 	const [endFailed, setEndFailed] = useState(false);
 	const copiedTimer = useRef<number | null>(null);
@@ -31,10 +34,14 @@ export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLink
 
 	async function copy() {
 		try {
+			if (!navigator.clipboard) throw new Error("Clipboard unavailable");
 			await navigator.clipboard.writeText(sharedLink.url);
 		} catch {
+			// Refused or missing clipboard: show the address to copy by hand.
+			setManualCopy(true);
 			return;
 		}
+		setManualCopy(false);
 		setCopied(true);
 		if (copiedTimer.current) window.clearTimeout(copiedTimer.current);
 		copiedTimer.current = window.setTimeout(() => setCopied(false), COPIED_MS);
@@ -49,7 +56,8 @@ export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLink
 			const response = await authFetch(`/api/messages/${encodeURIComponent(messageId)}/shared-link`, { method: "DELETE" });
 			if (!response.ok) throw new Error(`End link failed: ${response.status}`);
 			const data = (await response.json()) as { sharedLink?: SharedLinkView | null };
-			setRevokedAt(data.sharedLink?.revokedAt ?? new Date().toISOString());
+			setLocalRevokedAt(data.sharedLink?.revokedAt ?? new Date().toISOString());
+			setManualCopy(false);
 			// A cached detail would otherwise show the link as live when the message is opened again.
 			invalidateMessageDetails([messageId]);
 		} catch {
@@ -96,6 +104,19 @@ export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLink
 				)}
 				<span role="status" aria-live="polite" className="text-neutral-500">{copied ? t("sharedLink.copied") : ""}</span>
 			</div>
+			{manualCopy && state === "active" && (
+				<label className="mt-2 block text-neutral-600">
+					<span className="block">{t("sharedLink.copyManual")}</span>
+					<input
+						type="text"
+						readOnly
+						value={sharedLink.url}
+						autoFocus
+						onFocus={(event) => event.currentTarget.select()}
+						className="mt-1 w-full max-w-md rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-xs text-neutral-800"
+					/>
+				</label>
+			)}
 			{endFailed && <p role="alert" className="mt-1 text-red-700">{t("sharedLink.endFailed")}</p>}
 		</div>
 	);
