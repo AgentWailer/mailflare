@@ -174,7 +174,6 @@
 	"compose.error.deleteDraft": "无法删除草稿",
 	"compose.error.removeAttachment": "无法移除附件",
 	"compose.error.maxAttachments": "一封邮件最多可包含 10 个附件",
-	"compose.error.attachmentSize": "每个附件不得超过 {max} MB",
 	"compose.error.totalSize": "附件总大小不得超过 {max} MB",
 	"compose.scheduled": "邮件已定时发送",
 	"compose.sent": "邮件已发送",

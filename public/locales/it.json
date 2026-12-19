@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "Impossibile eliminare la bozza",
 	"compose.error.removeAttachment": "Impossibile rimuovere l'allegato",
 	"compose.error.maxAttachments": "Un messaggio può contenere al massimo 10 allegati",
-	"compose.error.attachmentSize": "Ogni allegato deve essere di {max} MB o meno",
 	"compose.error.totalSize": "Il totale degli allegati non deve superare {max} MB",
 	"compose.scheduled": "Messaggio programmato",
 	"compose.sent": "Messaggio inviato",

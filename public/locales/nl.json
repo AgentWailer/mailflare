@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "Concept kan niet worden verwijderd",
 	"compose.error.removeAttachment": "Bijlage kan niet worden verwijderd",
 	"compose.error.maxAttachments": "Een bericht kan maximaal 10 bijlagen bevatten",
-	"compose.error.attachmentSize": "Elke bijlage mag maximaal {max} MB zijn",
 	"compose.error.totalSize": "Bijlagen mogen samen maximaal {max} MB zijn",
 	"compose.scheduled": "Bericht ingepland",
 	"compose.sent": "Bericht verzonden",

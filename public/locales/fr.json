@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "Impossible de supprimer le brouillon",
 	"compose.error.removeAttachment": "Impossible de retirer la pièce jointe",
 	"compose.error.maxAttachments": "Un message peut contenir au maximum 10 pièces jointes",
-	"compose.error.attachmentSize": "Chaque pièce jointe doit faire {max} Mo ou moins",
 	"compose.error.totalSize": "Les pièces jointes doivent totaliser {max} Mo ou moins",
 	"compose.scheduled": "Message programmé",
 	"compose.sent": "Message envoyé",

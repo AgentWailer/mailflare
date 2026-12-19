@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "డ్రాఫ్ట్‌ను తొలగించలేకపోయాం",
 	"compose.error.removeAttachment": "అటాచ్‌మెంట్‌ను తీసివేయలేకపోయాం",
 	"compose.error.maxAttachments": "ఒక సందేశంలో గరిష్టంగా 10 అటాచ్‌మెంట్‌లు ఉండవచ్చు",
-	"compose.error.attachmentSize": "ప్రతి అటాచ్‌మెంట్ {max} MB లేదా అంతకంటే చిన్నదిగా ఉండాలి",
 	"compose.error.totalSize": "అటాచ్‌మెంట్‌ల మొత్తం {max} MB లేదా అంతకంటే తక్కువ ఉండాలి",
 	"compose.scheduled": "సందేశం షెడ్యూల్ చేయబడింది",
 	"compose.sent": "సందేశం పంపబడింది",

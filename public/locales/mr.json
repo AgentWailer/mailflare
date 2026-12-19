@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "मसुदा हटवता आला नाही",
 	"compose.error.removeAttachment": "संलग्नक काढता आले नाही",
 	"compose.error.maxAttachments": "एका संदेशात जास्तीत जास्त 10 संलग्नके असू शकतात",
-	"compose.error.attachmentSize": "प्रत्येक संलग्नक {max} MB किंवा त्यापेक्षा लहान असावे",
 	"compose.error.totalSize": "संलग्नकांचा एकूण आकार {max} MB किंवा त्यापेक्षा कमी असावा",
 	"compose.scheduled": "संदेश शेड्यूल केला",
 	"compose.sent": "संदेश पाठवला",

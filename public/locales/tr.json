@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "Taslak silinemedi",
 	"compose.error.removeAttachment": "Ek kaldırılamadı",
 	"compose.error.maxAttachments": "Bir iletide en fazla 10 ek bulunabilir",
-	"compose.error.attachmentSize": "Her ek {max} MB veya daha küçük olmalıdır",
 	"compose.error.totalSize": "Eklerin toplamı {max} MB veya daha az olmalıdır",
 	"compose.scheduled": "İleti zamanlandı",
 	"compose.sent": "İleti gönderildi",

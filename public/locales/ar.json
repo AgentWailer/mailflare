@@ -194,7 +194,6 @@
 	"compose.error.deleteDraft": "تعذّر حذف المسودة",
 	"compose.error.removeAttachment": "تعذّرت إزالة المرفق",
 	"compose.error.maxAttachments": "يمكن أن تتضمن الرسالة 10 مرفقات كحد أقصى",
-	"compose.error.attachmentSize": "يجب ألا يتجاوز حجم كل مرفق {max} ميغابايت",
 	"compose.error.totalSize": "يجب ألا يتجاوز مجموع حجم المرفقات {max} ميغابايت",
 	"compose.scheduled": "تمت جدولة الرسالة",
 	"compose.sent": "تم إرسال الرسالة",

@@ -174,7 +174,6 @@
 	"compose.error.deleteDraft": "Không thể xóa thư nháp",
 	"compose.error.removeAttachment": "Không thể gỡ tệp đính kèm",
 	"compose.error.maxAttachments": "Một thư có thể có tối đa 10 tệp đính kèm",
-	"compose.error.attachmentSize": "Mỗi tệp đính kèm phải từ {max} MB trở xuống",
 	"compose.error.totalSize": "Tổng dung lượng tệp đính kèm phải từ {max} MB trở xuống",
 	"compose.scheduled": "Đã lên lịch gửi thư",
 	"compose.sent": "Đã gửi thư",

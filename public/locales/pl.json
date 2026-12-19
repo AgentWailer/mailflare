@@ -181,7 +181,6 @@
 	"compose.error.deleteDraft": "Nie można usunąć wersji roboczej",
 	"compose.error.removeAttachment": "Nie można usunąć załącznika",
 	"compose.error.maxAttachments": "Wiadomość może zawierać maksymalnie 10 załączników",
-	"compose.error.attachmentSize": "Każdy załącznik może mieć maksymalnie {max} MB",
 	"compose.error.totalSize": "Łączny rozmiar załączników nie może przekraczać {max} MB",
 	"compose.scheduled": "Zaplanowano wiadomość",
 	"compose.sent": "Wiadomość wysłana",

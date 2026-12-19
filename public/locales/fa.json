@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "حذف پیش‌نویس ممکن نشد",
 	"compose.error.removeAttachment": "حذف پیوست ممکن نشد",
 	"compose.error.maxAttachments": "یک پیام حداکثر می‌تواند ۱۰ پیوست داشته باشد",
-	"compose.error.attachmentSize": "هر پیوست باید {max} مگابایت یا کمتر باشد",
 	"compose.error.totalSize": "مجموع پیوست‌ها باید {max} مگابایت یا کمتر باشد",
 	"compose.scheduled": "پیام زمان‌بندی شد",
 	"compose.sent": "پیام ارسال شد",

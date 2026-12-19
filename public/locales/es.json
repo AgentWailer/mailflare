@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "No se pudo eliminar el borrador",
 	"compose.error.removeAttachment": "No se pudo quitar el archivo adjunto",
 	"compose.error.maxAttachments": "Un mensaje puede incluir como máximo 10 archivos adjuntos",
-	"compose.error.attachmentSize": "Cada archivo adjunto debe pesar {max} MB o menos",
 	"compose.error.totalSize": "Los archivos adjuntos deben sumar {max} MB o menos",
 	"compose.scheduled": "Mensaje programado",
 	"compose.sent": "Mensaje enviado",

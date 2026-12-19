@@ -174,7 +174,6 @@
 	"compose.error.deleteDraft": "下書きを削除できませんでした",
 	"compose.error.removeAttachment": "添付ファイルを削除できませんでした",
 	"compose.error.maxAttachments": "1 通のメールに添付できるファイルは最大 10 件です",
-	"compose.error.attachmentSize": "各添付ファイルは {max} MB 以下にしてください",
 	"compose.error.totalSize": "添付ファイルの合計は {max} MB 以下にしてください",
 	"compose.scheduled": "メールを予約しました",
 	"compose.sent": "メールを送信しました",

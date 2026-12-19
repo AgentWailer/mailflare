@@ -182,7 +182,6 @@
 	"compose.error.deleteDraft": "Не удалось удалить черновик",
 	"compose.error.removeAttachment": "Не удалось удалить вложение",
 	"compose.error.maxAttachments": "В сообщение можно добавить не более 10 вложений",
-	"compose.error.attachmentSize": "Размер каждого вложения не должен превышать {max} МБ",
 	"compose.error.totalSize": "Общий размер вложений не должен превышать {max} МБ",
 	"compose.scheduled": "Сообщение запланировано",
 	"compose.sent": "Сообщение отправлено",

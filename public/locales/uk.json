@@ -181,7 +181,6 @@
 	"compose.error.deleteDraft": "Не вдалося видалити чернетку",
 	"compose.error.removeAttachment": "Не вдалося видалити вкладення",
 	"compose.error.maxAttachments": "Повідомлення може містити щонайбільше 10 вкладень",
-	"compose.error.attachmentSize": "Кожне вкладення має бути не більше {max} МБ",
 	"compose.error.totalSize": "Загальний розмір вкладень має бути не більше {max} МБ",
 	"compose.scheduled": "Повідомлення заплановано",
 	"compose.sent": "Повідомлення надіслано",

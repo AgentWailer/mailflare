@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "வரைவை நீக்க இயலவில்லை",
 	"compose.error.removeAttachment": "இணைப்பை அகற்ற இயலவில்லை",
 	"compose.error.maxAttachments": "ஒரு செய்தியில் அதிகபட்சம் 10 இணைப்புகள் இருக்கலாம்",
-	"compose.error.attachmentSize": "ஒவ்வொரு இணைப்பும் {max} MB அல்லது அதற்கும் குறைவாக இருக்க வேண்டும்",
 	"compose.error.totalSize": "இணைப்புகளின் மொத்த அளவு {max} MB அல்லது அதற்கும் குறைவாக இருக்க வேண்டும்",
 	"compose.scheduled": "செய்தி திட்டமிடப்பட்டது",
 	"compose.sent": "செய்தி அனுப்பப்பட்டது",

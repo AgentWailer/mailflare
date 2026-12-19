@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "Imeshindwa kufuta rasimu",
 	"compose.error.removeAttachment": "Imeshindwa kuondoa kiambatisho",
 	"compose.error.maxAttachments": "Ujumbe unaweza kuwa na viambatisho visivyozidi 10",
-	"compose.error.attachmentSize": "Kila kiambatisho lazima kiwe MB {max} au chini",
 	"compose.error.totalSize": "Jumla ya viambatisho lazima iwe MB {max} au chini",
 	"compose.scheduled": "Ujumbe umepangwa kutumwa",
 	"compose.sent": "Ujumbe umetumwa",

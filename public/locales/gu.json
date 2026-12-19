@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "ડ્રાફ્ટ કાઢી શકાયો નથી",
 	"compose.error.removeAttachment": "જોડાણ દૂર કરી શકાયું નથી",
 	"compose.error.maxAttachments": "એક સંદેશામાં વધુમાં વધુ 10 જોડાણો હોઈ શકે",
-	"compose.error.attachmentSize": "દરેક જોડાણ {max} MB અથવા તેનાથી નાનું હોવું જોઈએ",
 	"compose.error.totalSize": "જોડાણોનો કુલ કદ {max} MB અથવા ઓછું હોવું જોઈએ",
 	"compose.scheduled": "સંદેશો શેડ્યૂલ થયો",
 	"compose.sent": "સંદેશો મોકલાયો",

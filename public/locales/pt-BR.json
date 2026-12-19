@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "Não foi possível excluir o rascunho",
 	"compose.error.removeAttachment": "Não foi possível remover o anexo",
 	"compose.error.maxAttachments": "Uma mensagem pode ter no máximo 10 anexos",
-	"compose.error.attachmentSize": "Cada anexo deve ter {max} MB ou menos",
 	"compose.error.totalSize": "Os anexos devem somar {max} MB ou menos",
 	"compose.scheduled": "Mensagem agendada",
 	"compose.sent": "Mensagem enviada",

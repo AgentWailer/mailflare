@@ -20,14 +20,17 @@ import {ConfirmDialogHost} from '@/components/confirm-dialog';
 import {LanguageProvider} from '@/components/language-provider';
 import de from '../../public/locales/de.json';
 const params=new URLSearchParams(location.search);if(params.has('dark'))document.documentElement.classList.add('dark');
+// Closing unmounts the composer, as the floating composer does.
+function Composer(){const [open,setOpen]=React.useState(true);return open?<ComposeForm mode="popup" onClose={()=>{(window as any).__closed=true;setOpen(false);}}/>:null;}
 createRoot(document.getElementById('root')!).render(<LanguageProvider initialLocale="de" initialMessages={de}>{params.has('sent')
 	? <div style={{padding:16}}><SharedLinkFiles messageId="sent-1" sharedLink={(window as any).__sharedLink}/><ConfirmDialogHost/></div>
-	: <ComposeForm mode="popup" onClose={()=>{(window as any).__closed=true;}}/>}</LanguageProvider>);`);
+	: <Composer/>}</LanguageProvider>);`);
 const de = JSON.parse(readFileSync(join(root, 'public/locales/de.json'), 'utf8'));
 const MiB = 1024 * 1024, PART = 16 * MiB, VIDEO = 60_000_000, SECOND = 20_000_000;
 // Sparse files on disk: Playwright refuses in-memory buffers over 50 MB.
 const sparse = (name, size) => { const path = join(dir, name); const fd = openSync(path, 'w'); ftruncateSync(fd, size); closeSync(fd); return path; };
 const videoPath = sparse('Urlaub.mov', VIDEO), secondPath = sparse('Rohschnitt.mov', SECOND);
+const previewPath = sparse('Vorschau.mov', 9_000_000), cutPath = sparse('Schnitt.mov', 10_000_000), farewellPath = sparse('Abschied.mov', 12_000_000);
 const field = (body, name) => body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([\\s\\S]*?)\\r\\n--`))?.[1];
 const directory = [{ email: 'maya.chen@lumen.test', name: 'Maya Chen', sends: 9, lastSentAt: 5, lastSeenAt: 5, source: 'outbound' }];
 
@@ -55,7 +58,9 @@ try {
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
 		// What the composer asked the server, and the switches that hold or fail a part.
-		const calls = { draftCreates: 0, starts: [], puts: [], completes: [], deletes: [], sends: [], linkEnds: 0 };
+		const calls = { draftCreates: 0, starts: [], puts: [], completes: [], deletes: [], attachmentDeletes: [], sends: [], linkEnds: 0 };
+		// Server upload ids by file name, and the uploads whose complete already turned them into attachments.
+		const idOf = new Map(), completed = new Set();
 		const held = new Map();
 		const holds = new Set(), failOnce = new Set();
 		const uploads = new Map();
@@ -72,11 +77,13 @@ try {
 			if (path === '/api/drafts/draft/uploads' && method === 'POST') {
 				const body = request.postDataJSON();
 				calls.starts.push(body);
+				if (holds.has('start:' + body.name)) await new Promise(resolve => held.set('start:' + body.name, resolve));
 				// The same file picked again continues where it stopped, as the server does by fingerprint.
 				const known = [...uploads.values()].find(item => item.fingerprint === body.fingerprint);
 				if (known) return json({ id: known.id, partSize: PART, parts: Math.ceil(body.size / PART), uploaded: [...known.parts].sort(), resumed: true });
 				const id = 'att_up' + nextUpload++;
 				uploads.set(id, { id, fingerprint: body.fingerprint, size: body.size, name: body.name, parts: new Set() });
+				idOf.set(body.name, id);
 				return json({ id, partSize: PART, parts: Math.ceil(body.size / PART), uploaded: [] });
 			}
 			const part = path.match(/^\/api\/drafts\/draft\/uploads\/(att_up\d+)$/);
@@ -87,12 +94,22 @@ try {
 					const key = `${part[1]}:${number}`;
 					calls.puts.push({ id: part[1], part: number, bytes: request.postDataBuffer()?.length ?? 0 });
 					if (failOnce.delete(key)) return json({ error: 'Upload not found' }, 404);
+					const named = `part:${upload.name}:${number}`;
 					if (holds.has(key)) await new Promise(resolve => held.set(key, resolve));
+					else if (holds.has(named)) await new Promise(resolve => held.set(named, resolve));
 					upload.parts.add(number);
 					return json({ partNumber: number, etag: 'etag-' + number }).catch(() => {});
 				}
-				if (method === 'POST') { calls.completes.push(part[1]); return json({ attachment: { id: upload.id, messageId: 'draft', filename: upload.name, size: upload.size, type: 'video/quicktime', disposition: 'attachment', contentId: null } }); }
-				if (method === 'DELETE') { calls.deletes.push(part[1]); uploads.delete(part[1]); return json({ ok: true }); }
+				if (method === 'POST') {
+					calls.completes.push(part[1]); completed.add(part[1]);
+					if (holds.has('complete:' + upload.name)) await new Promise(resolve => held.set('complete:' + upload.name, resolve));
+					return json({ attachment: { id: upload.id, messageId: 'draft', filename: upload.name, size: upload.size, type: 'video/quicktime', disposition: 'attachment', contentId: null } }).catch(() => {});
+				}
+				// An upload that became an attachment is no longer an upload, as on the server.
+				if (method === 'DELETE') { calls.deletes.push(part[1]); if (completed.has(part[1])) return json({ error: 'Upload not found' }, 404); uploads.delete(part[1]); return json({ ok: true }); }
+			}
+			const attachment = path.match(/^\/api\/drafts\/draft\/attachments\/(att_up\d+)$/);
+			if (attachment && method === 'DELETE') { calls.attachmentDeletes.push(attachment[1]); return json({ ok: true });
 			}
 			if (path === '/api/send') {
 				const body = request.postData() ?? '';
@@ -159,6 +176,27 @@ try {
 		await chip('Rohschnitt.mov').waitFor({ state: 'detached' });
 		release('att_up2:1');
 		assert.equal(await send.isDisabled(), false);
+		assert.deepEqual(calls.attachmentDeletes, [], `${tag}: a plain upload is discarded as an upload`);
+
+		// 3b. Cancelled before the start request answered: once it answers, the upload it created is discarded.
+		holds.add('start:Vorschau.mov');
+		await fileInput.setInputFiles(previewPath);
+		await until(() => held.has('start:Vorschau.mov'), 'third file did not start');
+		await chip('Vorschau.mov').getByRole('button', { name: de['compose.upload.cancel'], exact: true }).click();
+		await chip('Vorschau.mov').waitFor({ state: 'detached' });
+		release('start:Vorschau.mov');
+		await until(() => idOf.has('Vorschau.mov') && calls.deletes.includes(idOf.get('Vorschau.mov')), 'the late upload was not discarded');
+
+		// 3c. Cancelled while complete was under way: the upload is gone (404), so the attachment it became goes.
+		holds.add('complete:Schnitt.mov');
+		await fileInput.setInputFiles(cutPath);
+		await until(() => held.has('complete:Schnitt.mov'), 'complete was not sent');
+		await chip('Schnitt.mov').getByRole('button', { name: de['compose.upload.cancel'], exact: true }).click();
+		await until(() => calls.attachmentDeletes.includes(idOf.get('Schnitt.mov')), 'the completed upload stayed on the draft');
+		assert(calls.deletes.includes(idOf.get('Schnitt.mov')), `${tag}: the upload DELETE came first`);
+		release('complete:Schnitt.mov');
+		await chip('Schnitt.mov').waitFor({ state: 'detached' });
+		assert.equal(await send.isDisabled(), false);
 
 		// 4. Seven days, then send: the request carries the choice and the draft holding the file.
 		await form.locator('#popup-to').fill('maya.chen@lumen.test,');
@@ -192,8 +230,20 @@ try {
 		assert.equal(await card.getAttribute('data-shared-link-state'), 'ended');
 		await page.screenshot({ path: `/tmp/mailflare-large-link-card-${tag}.png` });
 
+		// 6. Closing the composer mid-upload discards the server's upload, so the kept draft can still be sent.
+		await page.goto(origin + '/' + (dark ? '?dark=1' : ''));
+		await editor.waitFor();
+		holds.add('part:Abschied.mov:1');
+		await fileInput.setInputFiles(farewellPath);
+		await until(() => held.has('part:Abschied.mov:1'), 'its part was not sent');
+		const farewell = idOf.get('Abschied.mov');
+		await form.getByRole('button', { name: de['compose.close'], exact: true }).click();
+		await form.waitFor({ state: 'detached' });
+		await until(() => calls.deletes.includes(farewell), 'closing did not discard the upload');
+		release('part:Abschied.mov:1');
+
 		assert.deepEqual(errors, [], `${tag}: page errors`);
-		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, resumed: true, cancelDeletes: true, expiry: 7, linkCard: true }));
+		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, resumed: true, cancelDeletes: true, cancelBeforeStart: true, cancelDuringComplete: true, closeDiscards: true, expiry: 7, linkCard: true }));
 		await context.close();
 	}
 } finally {

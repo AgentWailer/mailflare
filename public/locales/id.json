@@ -174,7 +174,6 @@
 	"compose.error.deleteDraft": "Tidak dapat menghapus draf",
 	"compose.error.removeAttachment": "Tidak dapat menghapus lampiran",
 	"compose.error.maxAttachments": "Satu pesan dapat berisi maksimal 10 lampiran",
-	"compose.error.attachmentSize": "Setiap lampiran harus berukuran {max} MB atau kurang",
 	"compose.error.totalSize": "Total lampiran harus {max} MB atau kurang",
 	"compose.scheduled": "Pesan dijadwalkan",
 	"compose.sent": "Pesan terkirim",

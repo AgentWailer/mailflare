@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "임시보관 메일을 삭제할 수 없습니다",
 	"compose.error.removeAttachment": "첨부파일을 제거할 수 없습니다",
 	"compose.error.maxAttachments": "메시지에는 첨부파일을 최대 10개까지 포함할 수 있습니다",
-	"compose.error.attachmentSize": "각 첨부파일은 {max}MB 이하여야 합니다",
 	"compose.error.totalSize": "첨부파일 총 용량은 {max}MB 이하여야 합니다",
 	"compose.scheduled": "메시지가 예약되었습니다",
 	"compose.sent": "메시지를 보냈습니다",

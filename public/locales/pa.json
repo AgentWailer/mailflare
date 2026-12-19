@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "ਡਰਾਫਟ ਮਿਟਾਇਆ ਨਹੀਂ ਜਾ ਸਕਿਆ",
 	"compose.error.removeAttachment": "ਅਟੈਚਮੈਂਟ ਹਟਾਇਆ ਨਹੀਂ ਜਾ ਸਕਿਆ",
 	"compose.error.maxAttachments": "ਇੱਕ ਸੁਨੇਹੇ ਵਿੱਚ ਵੱਧ ਤੋਂ ਵੱਧ 10 ਅਟੈਚਮੈਂਟ ਹੋ ਸਕਦੇ ਹਨ",
-	"compose.error.attachmentSize": "ਹਰ ਅਟੈਚਮੈਂਟ {max} MB ਜਾਂ ਇਸ ਤੋਂ ਛੋਟਾ ਹੋਣਾ ਚਾਹੀਦਾ ਹੈ",
 	"compose.error.totalSize": "ਅਟੈਚਮੈਂਟਾਂ ਦਾ ਕੁੱਲ ਆਕਾਰ {max} MB ਜਾਂ ਘੱਟ ਹੋਣਾ ਚਾਹੀਦਾ ਹੈ",
 	"compose.scheduled": "ਸੁਨੇਹਾ ਨਿਯਤ ਕੀਤਾ ਗਿਆ",
 	"compose.sent": "ਸੁਨੇਹਾ ਭੇਜਿਆ ਗਿਆ",

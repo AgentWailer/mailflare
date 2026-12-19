@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "ไม่สามารถลบแบบร่างได้",
 	"compose.error.removeAttachment": "ไม่สามารถลบไฟล์แนบได้",
 	"compose.error.maxAttachments": "ข้อความหนึ่งมีไฟล์แนบได้สูงสุด 10 ไฟล์",
-	"compose.error.attachmentSize": "ไฟล์แนบแต่ละไฟล์ต้องมีขนาดไม่เกิน {max} MB",
 	"compose.error.totalSize": "ไฟล์แนบรวมกันต้องไม่เกิน {max} MB",
 	"compose.scheduled": "ตั้งเวลาส่งข้อความแล้ว",
 	"compose.sent": "ส่งข้อความแล้ว",

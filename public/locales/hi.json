@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "ड्राफ़्ट हटाया नहीं जा सका",
 	"compose.error.removeAttachment": "अटैचमेंट हटाया नहीं जा सका",
 	"compose.error.maxAttachments": "एक संदेश में अधिकतम 10 अटैचमेंट हो सकते हैं",
-	"compose.error.attachmentSize": "प्रत्येक अटैचमेंट {max} MB या उससे छोटा होना चाहिए",
 	"compose.error.totalSize": "अटैचमेंट का कुल आकार {max} MB या उससे कम होना चाहिए",
 	"compose.scheduled": "संदेश शेड्यूल हो गया",
 	"compose.sent": "संदेश भेज दिया गया",

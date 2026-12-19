@@ -178,7 +178,6 @@
 	"compose.error.deleteDraft": "Tidak dapat memadam draf",
 	"compose.error.removeAttachment": "Tidak dapat mengalih keluar lampiran",
 	"compose.error.maxAttachments": "Satu mesej boleh mengandungi paling banyak 10 lampiran",
-	"compose.error.attachmentSize": "Setiap lampiran mestilah {max} MB atau lebih kecil",
 	"compose.error.totalSize": "Jumlah lampiran mestilah {max} MB atau kurang",
 	"compose.scheduled": "Mesej dijadualkan",
 	"compose.sent": "Mesej dihantar",
