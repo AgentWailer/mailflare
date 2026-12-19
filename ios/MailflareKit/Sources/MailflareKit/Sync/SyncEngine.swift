@@ -9,13 +9,15 @@ public actor SyncEngine {
 	private let now: @Sendable () -> Date
 	private let attachments: AttachmentCache?
 	private let isOnWiFi: @Sendable () -> Bool
+	/// Moves the large files of queued messages up; nil leaves such messages waiting.
+	private let uploads: LargeUploadCoordinator?
 
 	private var running: Task<Void, Never>?
 	/// Set when something was done on the device after the current run had passed the outbox.
 	private var hasLocalChanges = false
 	private var failureObservers: [UUID: AsyncStream<ActionFailure>.Continuation] = [:]
 	/// A server error is tried again this often before the action is given up.
-	private static let maxAttempts = 5
+	static let maxAttempts = 5
 	private var observers: [UUID: AsyncStream<SyncStatus>.Continuation] = [:]
 	public private(set) var currentStatus: SyncStatus
 
@@ -36,8 +38,9 @@ public actor SyncEngine {
 
 	public init(
 		api: any MailAPI, store: MailStore, settings: SyncSettings = SyncSettings(), attachments: AttachmentCache? = nil,
-		isOnWiFi: @escaping @Sendable () -> Bool = { false }, now: @escaping @Sendable () -> Date = { Date() }
+		uploads: LargeUploadCoordinator? = nil, isOnWiFi: @escaping @Sendable () -> Bool = { false }, now: @escaping @Sendable () -> Date = { Date() }
 	) {
+		self.uploads = uploads
 		self.attachments = attachments
 		self.isOnWiFi = isOnWiFi
 		self.api = api
@@ -110,15 +113,25 @@ public actor SyncEngine {
 
 	// MARK: Sending mail
 
+	/// Why a message stays whose server draft vanished while its large files were going up.
+	static let draftGoneReason = "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."
+	/// Why a message stays whose large files kept running into server errors.
+	static let uploadFailedReason = "upload failed"
+
 	/// Sends the messages that wait to go out, oldest first. Each one becomes a draft on the
 	/// server and is sent from it: the draft goes with the send, so trying again after a lost
-	/// answer finds no draft and sends nothing a second time.
+	/// answer finds no draft and sends nothing a second time. A message with large files is sent
+	/// once they are all on its draft; until then it is skipped and the next one goes.
+	///
+	/// The composer and the upload coordinator write the stored message meanwhile, so every
+	/// decision reads it again and every change goes through `updateOutgoing`, never an older copy.
 	private func sendOutgoing() async throws {
-		for var message in try store.outgoingMessages(in: [.queued]) {
+		for listed in try store.outgoingMessages(in: [.queued]) {
 			try Task.checkCancellation()
+			let id = listed.id
+			guard let message = try store.outgoing(id: id), message.state == .queued else { continue }
 			if let missing = message.attachments.first(where: { !FileManager.default.fileExists(atPath: $0.file.path) }) {
-				message.state = .failed(reason: "attachment missing: \(missing.filename)")
-				try store.saveOutgoing(message)
+				try fail(id, reason: "attachment missing: \(missing.filename)")
 				continue
 			}
 			do {
@@ -126,40 +139,191 @@ public actor SyncEngine {
 					// The draft exists from an earlier try or was opened from the server: bring it up to date.
 					try await api.updateDraft(id: draftId, message.payload)
 				} else {
-					message.serverDraftId = try await api.createDraft(message.payload, requestId: message.id)
-					try store.saveOutgoing(message)
+					let draftId = try await api.createDraft(message.payload, requestId: id)
+					// The same message's earlier draft, discarded but not yet deleted: wait until it is.
+					if try store.pendingDraftDeletions().contains(draftId) { continue }
+					guard try store.updateOutgoing(id: id, { $0.serverDraftId = draftId }) != nil else {
+						// Discarded while the draft was being made.
+						try store.queueDraftDeletion(draftId, at: now())
+						continue
+					}
 				}
-				try await api.send(message.payload, draftId: message.serverDraftId ?? "", attachments: message.attachments, linkExpiryDays: message.linkExpiryDays)
+				try await removePendingFiles(of: id)
+				guard var current = try store.outgoing(id: id), current.state == .queued else { continue }
+				if current.attachments.contains(where: \.large), let uploads {
+					let outcome = try await uploads.advance(messageId: id)
+					guard let after = try store.outgoing(id: id), after.state == .queued else { continue }
+					current = after
+					switch outcome {
+					case .ready:
+						break
+					case .uploading:
+						// Server errors of parts count as attempts too; a file that keeps failing is not tried for ever.
+						if current.attempts >= Self.maxAttempts {
+							await uploads.pause(messageId: id)
+							try fail(id, reason: Self.uploadFailedReason)
+						}
+						continue
+					case .failed(let reason):
+						try fail(id, reason: reason)
+						continue
+					case .draftGone:
+						// Not "it already went": nothing was sent from this device. The files stay.
+						try failDraftGone(id)
+						continue
+					}
+				}
+				// Never while a large file is not on the draft, or a removed one may still be.
+				guard !current.hasUnfinishedUploads, current.pendingRemovals.isEmpty, let draftId = current.serverDraftId else { continue }
+				try await api.send(current.payload, draftId: draftId, attachments: current.attachments, linkExpiryDays: current.linkExpiryDays)
 				countsOutdated = true
-				try finishOutgoing(message)
+				try finishOutgoing(current)
 			} catch {
 				switch error {
 				case APIError.offline, APIError.accessDenied, APIError.signedOut, is CancellationError:
 					throw error
 				case APIError.notFound:
-					// The draft is gone: this message went out on an earlier try whose answer never arrived.
-					try finishOutgoing(message)
+					guard let stored = try store.outgoing(id: id) else { continue }
+					if stored.hasUnfinishedUploads || !stored.pendingRemovals.isEmpty {
+						// The draft vanished before this device could send it: deleted or sent elsewhere.
+						try failDraftGone(id)
+					} else {
+						// The draft is gone: this message went out on an earlier try whose answer never arrived.
+						try finishOutgoing(stored)
+					}
 				case APIError.tooLarge, APIError.linksUnavailable:
 					// Trying again changes nothing: the message says why it stays.
-					message.state = .failed(reason: Self.reason(for: error))
-					try store.saveOutgoing(message)
+					try fail(id, reason: Self.reason(for: error))
 				case APIError.server(let status, _) where (400..<500).contains(status) && status != 408:
-					message.state = .failed(reason: Self.reason(for: error))
-					try store.saveOutgoing(message)
+					try fail(id, reason: Self.reason(for: error))
 				default:
 					// A server error leaves the message waiting; the next run tries again, safely.
 					// A server that keeps failing is not tried for ever: the user is told instead.
-					message.attempts += 1
-					if message.attempts >= Self.maxAttempts { message.state = .failed(reason: Self.reason(for: error)) }
-					try store.saveOutgoing(message)
+					let saved = try store.updateOutgoing(id: id) { message in
+						message.attempts += 1
+						if message.attempts >= Self.maxAttempts, message.state == .queued { message.state = .failed(reason: Self.reason(for: error)) }
+					}
+					if let saved, saved.state != .queued, saved.attachments.contains(where: \.large) { await uploads?.pause(messageId: id) }
 				}
 			}
+		}
+	}
+
+	/// Marks a waiting message as refused, unless it was taken back into the composer meanwhile.
+	private func fail(_ id: String, reason: String) throws {
+		try store.updateOutgoing(id: id) { message in
+			if message.state == .queued { message.state = .failed(reason: reason) }
+		}
+	}
+
+	/// Fails a message whose server draft vanished before it was sent, keeping its files. The
+	/// draft and its uploads are forgotten, so trying again makes a new draft: the server refuses
+	/// that for a draft that was sent elsewhere, and nothing goes twice.
+	private func failDraftGone(_ id: String) throws {
+		try store.updateOutgoing(id: id) { message in
+			guard message.state == .queued else { return }
+			message.state = .failed(reason: Self.draftGoneReason)
+			message.serverDraftId = nil
+			message.uploads = [:]
+			message.pendingRemovals = []
+		}
+	}
+
+	/// Removes from the draft the large files taken off the message while removing them failed:
+	/// the upload if it is unfinished, and the file it became. Either being gone already is fine.
+	private func removePendingFiles(of id: String) async throws {
+		guard let message = try store.outgoing(id: id), let draftId = message.serverDraftId else { return }
+		for serverId in message.pendingRemovals {
+			do { try await api.abandonUpload(draftId: draftId, uploadId: serverId) } catch APIError.notFound {}
+			do { try await api.removeDraftAttachment(draftId: draftId, attachmentId: serverId) } catch APIError.notFound {}
+			try store.updateOutgoing(id: id) { $0.pendingRemovals.removeAll { $0 == serverId } }
 		}
 	}
 
 	private func finishOutgoing(_ message: OutgoingMessage) throws {
 		try store.deleteOutgoing(id: message.id)
 		for attachment in message.attachments { try? FileManager.default.removeItem(at: attachment.file) }
+	}
+
+	/// Deletes the server drafts of discarded messages. Runs before anything is sent, so a message
+	/// queued again gets a fresh draft instead of the one about to go. A server error waits for the next run.
+	private func flushDraftDeletions() async throws {
+		for draftId in try store.pendingDraftDeletions() {
+			try Task.checkCancellation()
+			do {
+				try await api.deleteDraft(id: draftId)
+				try store.completeDraftDeletion(draftId)
+			} catch {
+				switch error {
+				case APIError.offline, APIError.accessDenied, APIError.signedOut, is CancellationError:
+					throw error
+				case APIError.notFound:
+					try store.completeDraftDeletion(draftId)
+				default:
+					continue
+				}
+			}
+		}
+	}
+
+	// MARK: For the composer
+
+	/// Stops the message's uploads while it is open in the composer. Finished parts stay on the server.
+	public func pauseUploads(messageId: String) async {
+		await uploads?.pause(messageId: messageId)
+	}
+
+	/// Takes the large files removed in the composer off the server draft and returns `current`
+	/// without their upload state. Never fails: a removal that cannot be made now is kept in
+	/// `pendingRemovals`, and the message is not sent until the outbox has made it.
+	public func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage {
+		var result = current
+		let kept = Set(current.attachments.filter(\.large).map(\.id))
+		for attachment in previous.attachments where attachment.large && !kept.contains(attachment.id) {
+			result.uploads[attachment.id] = nil
+			var removal = previous
+			removal.attachments = [attachment]
+			var removed = false
+			if let uploads { removed = (try? await uploads.reconcile(previous: removal, current: current)) != nil }
+			if !removed {
+				let state = (try? store.outgoing(id: previous.id))?.uploads[attachment.id] ?? previous.uploads[attachment.id]
+				if let serverId = state?.completedAttachmentId ?? state?.serverUploadId, !result.pendingRemovals.contains(serverId) {
+					result.pendingRemovals.append(serverId)
+				}
+			}
+		}
+		return result
+	}
+
+	/// Queues the deletion of the message's server draft and returns the message without it, its
+	/// upload state and its pending removals: kept on the device as a draft, it holds no files on the server.
+	public func discardServerDraft(of message: OutgoingMessage) async -> OutgoingMessage {
+		await uploads?.pause(messageId: message.id)
+		guard let draftId = message.serverDraftId ?? (try? store.outgoing(id: message.id))?.serverDraftId else { return message }
+		guard (try? store.queueDraftDeletion(draftId, at: now())) != nil else { return message }
+		hasLocalChanges = true
+		func clear(_ message: inout OutgoingMessage) {
+			message.serverDraftId = nil
+			message.uploads = [:]
+			message.pendingRemovals = []
+		}
+		_ = try? store.updateOutgoing(id: message.id, clear)
+		var kept = message
+		clear(&kept)
+		return kept
+	}
+
+	/// Throws a waiting or refused message away: its uploads stop, its server draft is queued for
+	/// deletion, and the message goes with its files.
+	public func discardOutgoing(id: String) async {
+		await uploads?.pause(messageId: id)
+		guard let message = try? store.outgoing(id: id) else { return }
+		if let draftId = message.serverDraftId {
+			// Without the queued deletion the draft would stay on the server for good: keep the message then.
+			guard (try? store.queueDraftDeletion(draftId, at: now())) != nil else { return }
+			hasLocalChanges = true
+		}
+		try? finishOutgoing(message)
 	}
 
 	/// Sends what waits in the outbox, oldest first, before anything is pulled: the server must
@@ -229,6 +393,7 @@ public actor SyncEngine {
 		set(.syncing(firstRun: firstRun))
 		hasLocalChanges = false
 		do {
+			try await flushDraftDeletions()
 			try await sendOutgoing()
 			try await flushOutbox()
 			try await pullChanges()

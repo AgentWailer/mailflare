@@ -135,6 +135,14 @@ enum Schema {
 				try db.execute(sql: "UPDATE message_search SET body = ? WHERE rowid = ?", arguments: [text, position])
 			}
 		}
+		migrator.registerMigration("v5") { db in
+			// Server drafts of discarded outbox messages, deleted on the server by the next sync.
+			// Not synced mail, so a reset of the synced mail leaves it alone.
+			try db.create(table: "draft_deletions") { t in
+				t.primaryKey("draftId", .text)
+				t.column("createdAt", .datetime).notNull()
+			}
+		}
 		return migrator
 	}
 }

@@ -94,9 +94,12 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 	public var linkExpiryDays: Int?
 	/// Upload progress of the large attachments, keyed by `OutgoingAttachment.id`.
 	public var uploads: [String: UploadState] = [:]
+	/// Server ids (upload id, which is also the attachment id) of removed large files the draft may
+	/// still hold, because removing them failed. The message is not sent while any remain.
+	public var pendingRemovals: [String] = []
 
 	enum CodingKeys: String, CodingKey {
-		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, attachments, state, createdAt, attempts, linkExpiryDays, uploads
+		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, attachments, state, createdAt, attempts, linkExpiryDays, uploads, pendingRemovals
 	}
 
 	public init(from decoder: any Decoder) throws {
@@ -121,6 +124,7 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 		attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
 		linkExpiryDays = try c.decodeIfPresent(Int.self, forKey: .linkExpiryDays)
 		uploads = try c.decodeIfPresent([String: UploadState].self, forKey: .uploads) ?? [:]
+		pendingRemovals = try c.decodeIfPresent([String].self, forKey: .pendingRemovals) ?? []
 	}
 
 	public init(id: String, mailboxId: String, from: String, to: [String], cc: [String], bcc: [String], subject: String, html: String, text: String,

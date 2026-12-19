@@ -218,6 +218,20 @@ public final class MailStore: Sendable {
 		}
 	}
 
+	/// Changes the message as stored now, in one transaction, so what others wrote meanwhile is
+	/// kept. Returns the saved message, or nil when it is no longer stored.
+	@discardableResult
+	public func updateOutgoing(id: String, _ change: (inout OutgoingMessage) -> Void) throws -> OutgoingMessage? {
+		try writer.write { db in
+			guard let json = try String.fetchOne(db, sql: "SELECT json FROM outgoing WHERE id = ?", arguments: [id]) else { return nil }
+			var message = try JSONDecoder().decode(OutgoingMessage.self, from: Data(json.utf8))
+			change(&message)
+			try db.execute(sql: "UPDATE outgoing SET json = ?, state = ? WHERE id = ?",
+			               arguments: [String(decoding: try JSONEncoder().encode(message), as: UTF8.self), message.state.kind.rawValue, id])
+			return message
+		}
+	}
+
 	public func outgoing(id: String) throws -> OutgoingMessage? {
 		try writer.read { db in
 			try String.fetchOne(db, sql: "SELECT json FROM outgoing WHERE id = ?", arguments: [id]).map { try JSONDecoder().decode(OutgoingMessage.self, from: Data($0.utf8)) }
@@ -237,6 +251,20 @@ public final class MailStore: Sendable {
 
 	public func deleteOutgoing(id: String) throws {
 		try writer.write { try $0.execute(sql: "DELETE FROM outgoing WHERE id = ?", arguments: [id]) }
+	}
+
+	/// Notes a server draft to delete; the sync sends the deletion, so it survives being offline.
+	public func queueDraftDeletion(_ id: String, at date: Date = Date()) throws {
+		try writer.write { try $0.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt) VALUES (?, ?)", arguments: [id, date]) }
+	}
+
+	/// Server drafts that still have to be deleted, oldest first.
+	public func pendingDraftDeletions() throws -> [String] {
+		try writer.read { try String.fetchAll($0, sql: "SELECT draftId FROM draft_deletions ORDER BY createdAt, rowid") }
+	}
+
+	public func completeDraftDeletion(_ id: String) throws {
+		try writer.write { try $0.execute(sql: "DELETE FROM draft_deletions WHERE draftId = ?", arguments: [id]) }
 	}
 
 	public func observeOutgoing() -> AsyncStream<[OutgoingMessage]> {

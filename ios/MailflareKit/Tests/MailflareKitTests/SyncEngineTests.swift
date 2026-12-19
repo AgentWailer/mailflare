@@ -318,4 +318,301 @@ import Testing
 		await engine.syncNow()
 		#expect(cache.file(for: small) == nil)
 	}
+
+	// MARK: Large files in the outbox
+
+	@Test func largeUploadDoesNotBlockLaterMessage() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [25])
+		try rig.store.saveOutgoing(outgoing(plainId, subject: "Plain"))
+		await rig.engine.syncNow()
+
+		#expect(await rig.server.sent.map(\.subject) == ["Plain"])
+		#expect(await rig.calls("send").count == 1)
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .queued)
+		#expect(try rig.store.outgoing(id: plainId) == nil)
+		#expect(await !rig.transfer.started.isEmpty, "the upload was started")
+	}
+
+	@Test func noSendWhileUploadUnfinished() async throws {
+		let rig = try await UploadRig()
+		var message = try rig.queue(uploadId, sizes: [25])
+		message.attempts = SyncEngine.maxAttempts - 1
+		try rig.store.saveOutgoing(message)
+		await rig.server.failCalls("startUpload", [.server(status: 500, message: "Upload failed")])
+		await rig.engine.syncNow()
+
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .failed(reason: "500 Upload failed"))
+		#expect(await rig.calls("send").isEmpty)
+		#expect(await rig.server.sent.isEmpty)
+		// Tried again by the user: still nothing goes while the file is not up.
+		var retried = try #require(try rig.store.outgoing(id: uploadId))
+		retried.state = .queued
+		retried.attempts = 0
+		try rig.store.saveOutgoing(retried)
+		await rig.engine.syncNow()
+		#expect(await rig.calls("send").isEmpty)
+	}
+
+	@Test func draftDeletedOnWebFailsMessageAndKeepsFiles() async throws {
+		let rig = try await UploadRig()
+		let message = try rig.queue(uploadId, sizes: [25])
+		await rig.engine.syncNow()
+		let draftId = try #require(try rig.store.outgoing(id: uploadId)?.serverDraftId)
+		await rig.server.failCalls("draft", [.notFound])
+		await rig.transfer.complete(rig.ref(1), status: 404)
+		try await eventually("draft asked for") { await rig.calls("get-draft").count == 1 }
+		await rig.engine.syncNow()
+
+		let stored = try #require(try rig.store.outgoing(id: uploadId), "the message is not finished")
+		#expect(stored.state == .failed(reason: "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."))
+		#expect(FileManager.default.fileExists(atPath: message.attachments[0].file.path))
+		#expect(await rig.calls("send").isEmpty)
+		#expect(await rig.calls("update \(draftId)").count == 1, "the draft was there for the update")
+	}
+
+	@Test func draftGoneBeforeUpdateFailsMessageInsteadOfFinishingIt() async throws {
+		let rig = try await UploadRig()
+		let message = try rig.queue(uploadId, sizes: [25])
+		await rig.engine.syncNow()
+		let draftId = try #require(try rig.store.outgoing(id: uploadId)?.serverDraftId)
+		try await rig.server.deleteDraft(id: draftId)
+		await rig.engine.syncNow()
+
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .failed(reason: "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."))
+		#expect(FileManager.default.fileExists(atPath: message.attachments[0].file.path))
+		#expect(await rig.calls("send").isEmpty)
+
+		// Tried again: a new draft, and the file goes up again from the start.
+		var retried = try #require(try rig.store.outgoing(id: uploadId))
+		#expect(retried.serverDraftId == nil)
+		#expect(retried.uploads.isEmpty)
+		retried.state = .queued
+		try rig.store.saveOutgoing(retried)
+		await rig.engine.syncNow()
+		#expect(await rig.calls("draft ").count == 2)
+		#expect(await rig.calls("start-upload").count == 2)
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .queued)
+		#expect(await rig.calls("send").isEmpty)
+	}
+
+	@Test func readyMessageSendsWithLinkExpiry() async throws {
+		let rig = try await UploadRig()
+		var message = try rig.queue(uploadId, sizes: [25])
+		let small = rig.directory.appending(path: "small.txt")
+		try Data("hello".utf8).write(to: small)
+		message.attachments.append(OutgoingAttachment(id: "s1", filename: "small.txt", type: "text/plain", file: small, size: 5))
+		message.linkExpiryDays = 7
+		try rig.store.saveOutgoing(message)
+		await rig.engine.syncNow()
+		#expect(await rig.calls("send").isEmpty)
+
+		for part in 1...3 {
+			try await eventually("part \(part) started") { await rig.transfer.running().contains(rig.ref(part)) }
+			await rig.transfer.complete(rig.ref(part), status: 200)
+		}
+		try await eventually("upload completed") { try rig.store.outgoing(id: uploadId)?.hasUnfinishedUploads == false }
+		await rig.engine.syncNow()
+
+		let sent = try #require(await rig.server.sent.first)
+		#expect(sent.linkExpiryDays == 7)
+		#expect(sent.attachments == ["small.txt:5"], "the large file is not inline")
+		#expect(sent.linked == ["file1.bin"])
+		#expect(!sent.unfinishedUploads)
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+	}
+
+	@Test func uploadThatKeepsFailingReachesMaxAttempts() async throws {
+		let rig = try await UploadRig()
+		var message = try rig.queue(uploadId, sizes: [25])
+		message.attempts = SyncEngine.maxAttempts - 1
+		try rig.store.saveOutgoing(message)
+		await rig.engine.syncNow()
+		await rig.transfer.complete(rig.ref(1), status: 503)
+		try await eventually("attempt counted") { try rig.store.outgoing(id: uploadId)?.attempts == SyncEngine.maxAttempts }
+		await rig.engine.syncNow()
+
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .failed(reason: SyncEngine.uploadFailedReason))
+		#expect(await rig.calls("send").isEmpty)
+		#expect(await rig.transfer.running().isEmpty, "its parts stop")
+	}
+
+	@Test func savingAfterAdvanceKeepsTheUploadProgress() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [25, 25])
+		// The first file starts, the second answers 500: the message counts an attempt and is saved.
+		await rig.server.failCalls("startUpload", [nil, .server(status: 500, message: nil)])
+		await rig.engine.syncNow()
+
+		let stored = try #require(try rig.store.outgoing(id: uploadId))
+		#expect(stored.attempts == 1)
+		#expect(stored.uploads["a1"]?.serverUploadId != nil, "what the coordinator stored meanwhile is kept")
+		#expect(stored.serverDraftId != nil)
+	}
+
+	@Test func removedFileOfflineIsRemovedOnlineBeforeSending() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [10, 10])
+		await rig.engine.syncNow()
+		await rig.transfer.complete(rig.ref(uploadId, "a1", 1), status: 200)
+		await rig.transfer.complete(rig.ref(uploadId, "a2", 1), status: 200)
+		try await eventually("both files complete") { try rig.store.outgoing(id: uploadId)?.hasUnfinishedUploads == false }
+		let previous = try #require(try rig.store.outgoing(id: uploadId))
+		let removedId = try #require(previous.uploads["a2"]?.completedAttachmentId)
+
+		// The composer opens the message and removes the second file without a connection.
+		await rig.engine.pauseUploads(messageId: uploadId)
+		await rig.server.setFailure(.offline)
+		var edited = previous
+		edited.attachments.removeAll { $0.id == "a2" }
+		let reconciled = await rig.engine.reconcileUploads(previous: previous, current: edited)
+		#expect(reconciled.pendingRemovals == [removedId])
+		#expect(reconciled.uploads["a2"] == nil)
+		#expect(reconciled.uploads["a1"] != nil)
+		try rig.store.saveOutgoing(reconciled)
+		await rig.engine.syncNow()
+		#expect(await rig.server.sent.isEmpty)
+
+		await rig.server.setFailure(nil)
+		await rig.engine.syncNow()
+		let calls = await rig.server.composeCalls
+		let removal = try #require(calls.firstIndex(of: "remove-attachment \(removedId)"))
+		let send = try #require(calls.firstIndex { $0.hasPrefix("send") })
+		#expect(removal < send)
+		#expect(await rig.server.sent.first?.linked == ["file1.bin"])
+	}
+
+	@Test func pendingRemovalThatFailsHoldsTheMessageBack() async throws {
+		let rig = try await UploadRig()
+		var message = try rig.queue(uploadId, sizes: [])
+		message.pendingRemovals = ["att_gone"]
+		try rig.store.saveOutgoing(message)
+		await rig.server.failCalls("removeDraftAttachment", [.server(status: 500, message: nil)])
+		await rig.engine.syncNow()
+		#expect(await rig.calls("send").isEmpty)
+		#expect(try rig.store.outgoing(id: uploadId)?.pendingRemovals == ["att_gone"])
+		#expect(try rig.store.outgoing(id: uploadId)?.attempts == 1)
+
+		await rig.engine.syncNow()
+		#expect(await rig.calls("send").count == 1)
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+	}
+
+	@Test func discardQueuesServerDraftDeletion() async throws {
+		let rig = try await UploadRig()
+		let message = try rig.queue(uploadId, sizes: [25])
+		await rig.engine.syncNow()
+		let draftId = try #require(try rig.store.outgoing(id: uploadId)?.serverDraftId)
+
+		await rig.engine.discardOutgoing(id: uploadId)
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+		#expect(!FileManager.default.fileExists(atPath: message.attachments[0].file.path))
+		#expect(try rig.store.pendingDraftDeletions() == [draftId])
+		#expect(await rig.transfer.running().isEmpty)
+
+		await rig.engine.syncNow()
+		#expect(await rig.calls("delete-draft") == ["delete-draft \(draftId)"])
+		#expect(try rig.store.pendingDraftDeletions().isEmpty)
+		await rig.engine.syncNow()
+		#expect(await rig.calls("delete-draft").count == 1)
+
+		// A draft the server no longer has counts as deleted; a server error waits for the next run.
+		try rig.store.queueDraftDeletion("msg_gone")
+		try rig.store.queueDraftDeletion("msg_later")
+		await rig.server.failCalls("deleteDraft", [.notFound, .server(status: 500, message: nil)])
+		await rig.engine.syncNow()
+		#expect(try rig.store.pendingDraftDeletions() == ["msg_later"])
+		await rig.engine.syncNow()
+		#expect(try rig.store.pendingDraftDeletions().isEmpty)
+	}
+
+	@Test func discardServerDraftClearsTheMessage() async throws {
+		let rig = try await UploadRig()
+		var message = try rig.queue(uploadId, sizes: [25])
+		await rig.engine.syncNow()
+		message = try #require(try rig.store.outgoing(id: uploadId))
+		message.pendingRemovals = ["att_x"]
+		let draftId = try #require(message.serverDraftId)
+
+		let kept = await rig.engine.discardServerDraft(of: message)
+		#expect(kept.serverDraftId == nil)
+		#expect(kept.uploads.isEmpty)
+		#expect(kept.pendingRemovals.isEmpty)
+		#expect(kept.attachments == message.attachments)
+		#expect(try rig.store.pendingDraftDeletions() == [draftId])
+	}
+
+	@Test func outboxDraftIsHiddenFromDrafts() throws {
+		let store = try MailStore.inMemory()
+		try store.apply(page([
+			mail("msg_outbox", direction: "outbound", status: "draft"),
+			mail("msg_web", direction: "outbound", status: "draft"),
+		]))
+		try store.saveOutgoing(outgoing(uploadId, serverDraftId: "msg_outbox"))
+		try store.saveOutgoing(outgoing(plainId))
+		#expect(try ids(store, .drafts) == ["msg_web"])
+	}
+}
+
+private let uploadId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+private let plainId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+/// An engine with an upload coordinator over a `FakeServer` with parts of 10 bytes.
+private struct UploadRig {
+	let server = FakeServer()
+	let store: MailStore
+	let transfer: FakePartTransfer
+	let coordinator: LargeUploadCoordinator
+	let engine: SyncEngine
+	let directory: URL
+	private let runner: Task<Void, Never>
+
+	init() async throws {
+		await server.setPartSize(10)
+		store = try MailStore.inMemory()
+		transfer = FakePartTransfer(server: server)
+		directory = FileManager.default.temporaryDirectory.appending(path: "engine-uploads-\(UUID().uuidString)")
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		coordinator = LargeUploadCoordinator(accountId: "acc", api: server, store: store, transfer: transfer,
+			partsDirectory: directory.appending(path: "parts"),
+			requestForPart: { draftId, uploadId, part in
+				var request = URLRequest(url: URL(string: "https://mail.example.test/api/drafts/\(draftId)/uploads/\(uploadId)?part=\(part)")!)
+				request.httpMethod = "PUT"
+				return request
+			})
+		engine = SyncEngine(api: server, store: store, settings: SyncSettings(pageSize: 50), uploads: coordinator, now: { testNow })
+		let coordinator = coordinator
+		runner = Task { await coordinator.run() }
+	}
+
+	/// A queued message without a server draft, with large files of the given sizes, ids `a1`, `a2`, ….
+	@discardableResult
+	func queue(_ id: String, sizes: [Int]) throws -> OutgoingMessage {
+		let attachments = try sizes.enumerated().map { index, size in
+			let file = directory.appending(path: "\(id)-file\(index + 1).bin")
+			try Data(repeating: UInt8(index), count: size).write(to: file)
+			return OutgoingAttachment(id: "a\(index + 1)", filename: "file\(index + 1).bin", type: "application/octet-stream", file: file, size: size, large: true)
+		}
+		let message = outgoing(id, subject: "Large", attachments: attachments)
+		try store.saveOutgoing(message)
+		return message
+	}
+
+	func ref(_ messageId: String, _ attachmentId: String, _ part: Int) -> PartRef {
+		PartRef(accountId: "acc", messageId: messageId, attachmentId: attachmentId, part: part)
+	}
+
+	func ref(_ part: Int) -> PartRef { ref(uploadId, "a1", part) }
+
+	func calls(_ prefix: String) async -> [String] {
+		await server.composeCalls.filter { $0.hasPrefix(prefix) }
+	}
+}
+
+private func eventually(_ what: String, _ condition: @Sendable () async throws -> Bool) async throws {
+	for _ in 0..<400 {
+		if try await condition() { return }
+		try await Task.sleep(for: .milliseconds(5))
+	}
+	Issue.record("never happened: \(what)")
 }
