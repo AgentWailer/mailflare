@@ -7,12 +7,17 @@ import { LINK_FILE_MAX_COUNT, LINK_MESSAGE_MAX_BYTES } from "@/lib/email/large-f
 
 type PendingUpload = Pick<typeof attachmentUploads.$inferSelect, "id" | "r2Key" | "uploadId">;
 
-/** Aborts the multipart uploads in storage, then removes their rows (the parts go by cascade). */
-export async function abortUploads(env: CloudflareEnv, uploads: PendingUpload[]): Promise<void> {
-	if (!uploads.length) return;
+/**
+ * Aborts the multipart uploads in storage, then removes their rows (the parts go by cascade). Returns how many
+ * rows it removed: an upload whose complete went through meanwhile has none left to remove.
+ */
+export async function abortUploads(env: CloudflareEnv, uploads: PendingUpload[]): Promise<number> {
+	if (!uploads.length) return 0;
 	await Promise.allSettled(uploads.map((upload) => env.BUCKET.resumeMultipartUpload(upload.r2Key, upload.uploadId).abort()));
 	const db = getDb(env);
-	for (const upload of uploads) await db.delete(attachmentUploads).where(eq(attachmentUploads.id, upload.id));
+	let removed = 0;
+	for (const upload of uploads) removed += (await db.delete(attachmentUploads).where(eq(attachmentUploads.id, upload.id)).returning({ id: attachmentUploads.id })).length;
+	return removed;
 }
 
 /** The uploads still pending for a message, to abort before its row (and theirs, by cascade) is deleted. */

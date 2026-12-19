@@ -97,10 +97,13 @@ export async function POST(request: Request, { params }: DraftUploadParams) {
 	return NextResponse.json({ attachment: toDraftAttachment(row) });
 }
 
-/** Abandons an upload and discards what was sent. */
+/**
+ * Abandons an upload and discards what was sent. 404 when its complete went through meanwhile and there was
+ * nothing left to discard: the file it became is on the draft and is removed as an attachment.
+ */
 export async function DELETE(request: Request, { params }: DraftUploadParams) {
 	const ctx = await loadPending(request, params);
 	if (ctx.error) return ctx.error;
-	await abortUploads(ctx.env, [ctx.item]);
+	if (!(await abortUploads(ctx.env, [ctx.item]))) return NextResponse.json({ error: "Upload not found" }, { status: 404 });
 	return NextResponse.json({ ok: true });
 }

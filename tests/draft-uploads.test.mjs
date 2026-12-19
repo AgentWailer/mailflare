@@ -265,3 +265,24 @@ test('a cancel that discards the upload while complete runs leaves no attachment
 	assert.deepEqual((await f.BUCKET.list({ prefix: `attachments/${f.draftId}/` })).objects, [], 'no object');
 	assert.equal(f.rows('SELECT * FROM attachment_uploads').length, 0);
 });
+
+test('a cancel whose upload complete already turned into an attachment is told 404, and the attachment stays for its own removal', async t => {
+	const f = await fixture(t);
+	const small = { name: 'kurz.mp4', size: 12_345, contentType: 'video/mp4', fingerprint: 'kurz-2' };
+	const { id } = await (await start(f.draftId, small)).json();
+	assert.equal((await putPart(f.draftId, id, 1, 0, small.size)).status, 200);
+	// The DELETE found the upload, then complete won: the upload row is gone before the DELETE removes it.
+	const resume = f.BUCKET.resumeMultipartUpload.bind(f.BUCKET);
+	f.BUCKET.resumeMultipartUpload = (key, uploadId) => {
+		const upload = resume(key, uploadId);
+		upload.abort = async () => {
+			f.DB.db.prepare(`INSERT INTO message_attachments(id,message_id,filename,content_type,size,disposition,delivery,r2_key,created_at) VALUES(?,?,?,?,?,'attachment','attached',?,1)`)
+				.run(id, f.draftId, small.name, small.contentType, small.size, key);
+			f.DB.db.prepare('DELETE FROM attachment_uploads WHERE id=?').run(id);
+		};
+		return upload;
+	};
+	const aborted = await app.abortUpload(json('DELETE', `/api/drafts/${f.draftId}/uploads/${id}`), params({ id: f.draftId, uploadId: id }));
+	assert.equal(aborted.status, 404, 'nothing was discarded');
+	assert.equal(f.rows('SELECT id FROM message_attachments WHERE id=?', id).length, 1, 'the file the complete made is still on the draft');
+});
