@@ -48,6 +48,14 @@ test('the block goes above the first quoted block in text, with its "wrote:" lin
 	assert.ok(plain.endsWith(`Download files: ${URL_A}\n---------- End of download links ----------`), plain);
 });
 
+test('a reply written in the iPhone app gets the block above its "schrieb:" line and the quote', () => {
+	// ReplyBuilder.plainText(fromHTML:) of a reply, exactly as ios/MailflareKit's ReplyBuilderTests pins it.
+	const native = 'Danke, hier ist es.\n\nAm Fr., 18. Dez. 2026, 09:30 schrieb Maya <maya@partner.test>:\n\n> Schickst du mir das Video?\n>\n> > Frühere Frage';
+	const text = utils.insertLinkBlock({ text: native }, block('de')).text;
+	assert.ok(text.startsWith('Danke, hier ist es.\n\n---------- Download-Links ----------\n'), text);
+	assert.ok(text.endsWith('---------- Ende der Download-Links ----------\n\nAm Fr., 18. Dez. 2026, 09:30 schrieb Maya <maya@partner.test>:\n\n> Schickst du mir das Video?\n>\n> > Frühere Frage'), text);
+});
+
 test('stripping removes exactly the block, in either language, and keeps the rest', () => {
 	for (const locale of ['de', 'en']) {
 		const body = utils.insertLinkBlock({ html: '<p>Vorher</p>', text: 'Vorher\n\nOn Mon, a@b.test wrote:\n> Alt' }, block(locale));

@@ -197,9 +197,16 @@ public enum ReplyBuilder {
 		return "\(QuoteSplitter.marker)\(header)\(original(text: text, html: html) ?? "")</div>"
 	}
 
-	/// The text/plain part that goes out beside the HTML.
+	/// The text/plain part that goes out beside the HTML. A quote gets "> " before each of its lines, as the web
+	/// composer writes it (`htmlToPlainText` in `src/components/compose/rich-text-utils.ts`), so the server puts a
+	/// download block above the quote and its "wrote:" line, and text-only readers see what is quoted.
 	public static func plainText(fromHTML html: String) -> String {
 		var text = html.replacing(/<(style|script)\b[^>]*>[\s\S]*?<\/(style|script)\s*>/.ignoresCase(), with: "")
+		// Innermost first: a quote's text, prefixed, takes its place as escaped HTML for the steps below.
+		while let quote = text.firstMatch(of: /<blockquote\b[^>]*>((?:(?!<blockquote\b)[\s\S])*?)<\/blockquote\s*>/.ignoresCase()) {
+			let quoted = plainText(fromHTML: String(quote.output.1)).components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n")
+			text.replaceSubrange(quote.range, with: "<div>\(MailHTML.escape(quoted).replacingOccurrences(of: "\n", with: "<br>"))</div>")
+		}
 		text = text.replacing(/<br\s*\/?>/.ignoresCase(), with: "\n")
 		text = text.replacing(/<li\b[^>]*>/.ignoresCase(), with: "- ")
 		text = text.replacing(/<\/(p|div|ul|ol|blockquote|h[1-6]|tr)\s*>/.ignoresCase(), with: "\n\n")

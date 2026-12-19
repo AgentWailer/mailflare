@@ -136,6 +136,16 @@ import Testing
 		#expect(ReplyBuilder.withoutLinkBlock(text: wrongLanguage) == wrongLanguage, "the lines belong to the language of the start line")
 	}
 
+	/// The text part of a reply written in the app, as it goes to the server. `tests/link-block.test.mjs` feeds this
+	/// exact string to the server's link block placement; change both together.
+	@Test func `a reply's text part quotes the original with ">" under its "wrote:" line`() throws {
+		let quote = try #require(ReplyBuilder.replyQuoteHTML(sender: "Maya <maya@partner.test>", sentAt: "Fr., 18. Dez. 2026, 09:30", text: nil,
+		                                                     html: "<p>Schickst du mir das Video?</p><blockquote><p>Frühere Frage</p></blockquote>", phrases: .german))
+		let text = ReplyBuilder.plainText(fromHTML: "<p>Danke, hier ist es.</p>" + quote)
+		#expect(text == "Danke, hier ist es.\n\nAm Fr., 18. Dez. 2026, 09:30 schrieb Maya <maya@partner.test>:\n\n> Schickst du mir das Video?\n>\n> > Frühere Frage")
+		#expect(ReplyBuilder.plainText(fromHTML: "<blockquote>a &lt;b&gt;<br>c</blockquote>") == "> a <b>\n> c")
+	}
+
 	@Test func `plain text is derived from the HTML that is sent`() {
 		#expect(ReplyBuilder.plainText(fromHTML: "<p>Hallo <b>Anna</b>,</p><p>Zeile&nbsp;2 &amp; mehr<br>Zeile 3</p><ul><li>eins</li><li>zwei</li></ul>") == "Hallo Anna,\n\nZeile 2 & mehr\nZeile 3\n\n- eins\n- zwei")
 		#expect(ReplyBuilder.plainText(fromHTML: "<style>p{}</style><p>x</p><script>y</script>") == "x")
