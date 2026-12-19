@@ -10,7 +10,7 @@ import { selectDraftWithBody } from "./utils";
 import { readJsonBody } from "@/lib/http/request";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { getDraftSender, userOwnsDraft } from "../utils";
-import { listMessageAttachments } from "@/lib/email/attachments";
+import { listMessageAttachments, listReferencedAttachments } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { commitAgentDraftMutation, discardAgentDraft, DRAFT_CHANGED_ERROR } from "@/lib/agent/draft-mutation";
 import { parseAgentScheduledAt } from "@/lib/agent/schedule";
@@ -26,7 +26,7 @@ export async function GET(request: Request, { params }: DraftRouteParams) {
 		return NextResponse.json({ error: "Draft not found" }, { status: 404 });
 	}
 
-	const attachments = await listMessageAttachments(env, id);
+	const attachments = [...await listMessageAttachments(env, id), ...await listReferencedAttachments(env, id)];
 	const [agent] = await db.select().from(agentDraftMetadata).where(eq(agentDraftMetadata.draftId, id)).limit(1);
 	return NextResponse.json({ draft: { ...draft, attachments, agent: agent ? { revision: agent.revision, origin: agent.origin, scheduledAt: agent.scheduledAt?.toISOString() ?? null } : null } });
 }

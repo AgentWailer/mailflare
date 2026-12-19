@@ -18,6 +18,8 @@ export async function commitAgentDraftMutation(env: CloudflareEnv, input: {
 	draftId: string; revision: number;
 	patch?: Partial<typeof messages.$inferInsert>;
 	added?: StoredAttachment[]; removeIds?: string[]; trashIds?: string[]; restoreIds?: string[];
+	/** Referenced files (a forward's linked files) to drop; only the reference goes, never the file. */
+	removeReferenceIds?: string[];
 	human?: boolean; scheduledAt?: Date | null;
 }) {
 	const db = getDb(env), guard = editableAgentRevision(input.draftId, input.revision);
@@ -35,6 +37,9 @@ export async function commitAgentDraftMutation(env: CloudflareEnv, input: {
 	}
 	for (const id of input.removeIds ?? []) {
 		statements.push(env.DB.prepare(`DELETE FROM message_attachments WHERE message_id=? AND id=? AND EXISTS (${condition.sql})`).bind(input.draftId, id, ...condition.params));
+	}
+	for (const id of input.removeReferenceIds ?? []) {
+		statements.push(env.DB.prepare(`DELETE FROM message_linked_files WHERE message_id=? AND attachment_id=? AND EXISTS (${condition.sql})`).bind(input.draftId, id, ...condition.params));
 	}
 	for (const [ids, trashedAt] of [[input.trashIds, Math.floor(Date.now() / 1000)], [input.restoreIds, null]] as const) {
 		for (const id of ids ?? []) statements.push(env.DB.prepare(`UPDATE message_attachments SET trashed_at=?

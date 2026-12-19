@@ -149,9 +149,10 @@ export class MissingAttachmentError extends Error {
 }
 
 /**
- * Duplicate a message's attachments onto another message (a forward draft).
- * R2 keys are unique per row, so the objects are copied rather than shared,
- * which keeps deleting the draft from touching the original.
+ * Carry a message's attachments over to another message (a forward draft). Attached files are copied:
+ * R2 keys are unique per row, so deleting the draft never touches the original. Files the source delivers
+ * as a link (its rows marked "link" and the files it references itself) are referenced, never copied:
+ * they stay owned by their original message, and deleting it removes the reference by cascade.
  */
 export async function copyMessageAttachments(
 	env: CloudflareEnv,
@@ -160,9 +161,11 @@ export async function copyMessageAttachments(
 ): Promise<AttachmentMetadata[]> {
 	const db = getDb(env);
 	const rows = await db.select().from(messageAttachments).where(and(eq(messageAttachments.messageId, fromMessageId), isNull(messageAttachments.trashedAt)));
+	const linked = [...rows.filter(row => row.delivery === "link"), ...await selectReferencedRows(env, fromMessageId)];
 	const copied: StoredAttachment[] = [];
 	try {
 		for (const row of rows) {
+			if (row.delivery === "link") continue;
 			const object = await env.BUCKET.get(row.r2Key);
 			if (!object) throw new MissingAttachmentError(row.filename);
 			const id = newId("att");
@@ -176,11 +179,45 @@ export async function copyMessageAttachments(
 			await db.insert(messageAttachments).values({ id, messageId: toMessageId, filename: row.filename,
 				contentType: row.contentType, size: row.size, disposition: row.disposition, contentId: row.contentId, r2Key });
 		}
+		// Last, so a failed copy above leaves no reference behind.
+		if (linked.length) {
+			await db.insert(messageLinkedFiles).values(linked.map(row => ({ messageId: toMessageId, attachmentId: row.id }))).onConflictDoNothing();
+		}
 	} catch (error) {
 		await cleanupStoredAttachments(env, copied);
 		throw error;
 	}
-	return copied.map(file => ({ id: file.id, messageId: file.messageId, filename: file.filename, type: file.type, size: file.size, disposition: file.disposition, contentId: file.contentId }));
+	return [
+		...copied.map(file => ({ id: file.id, messageId: file.messageId, filename: file.filename, type: file.type, size: file.size, disposition: file.disposition, contentId: file.contentId })),
+		...linked.map(row => toReferencedAttachment(toMessageId, row)),
+	];
+}
+
+/** A file a message references without owning it, as the draft lists it. */
+function toReferencedAttachment(messageId: string, row: typeof messageAttachments.$inferSelect): AttachmentMetadata {
+	return { id: row.id, messageId, filename: row.filename, type: row.contentType, size: row.size,
+		disposition: row.disposition as "attachment" | "inline", contentId: row.contentId, linked: true, sourceMessageId: row.messageId };
+}
+
+/** The files a message references (a forward's linked files), with the message that owns each. */
+export async function listReferencedAttachments(env: CloudflareEnv, messageId: string): Promise<AttachmentMetadata[]> {
+	return (await selectReferencedRows(env, messageId)).map(row => toReferencedAttachment(messageId, row));
+}
+
+async function selectReferencedRows(env: CloudflareEnv, messageId: string) {
+	const rows = await getDb(env).select({ file: messageAttachments }).from(messageLinkedFiles)
+		.innerJoin(messageAttachments, eq(messageLinkedFiles.attachmentId, messageAttachments.id))
+		.where(and(eq(messageLinkedFiles.messageId, messageId), isNull(messageAttachments.trashedAt)))
+		.orderBy(messageLinkedFiles.createdAt, messageAttachments.id);
+	return rows.map(({ file }) => file);
+}
+
+/** Drop one reference from a message; the referenced file and its original message stay. False when there is none. */
+export async function removeLinkedReference(env: CloudflareEnv, messageId: string, attachmentId: string): Promise<boolean> {
+	const removed = await getDb(env).delete(messageLinkedFiles)
+		.where(and(eq(messageLinkedFiles.messageId, messageId), eq(messageLinkedFiles.attachmentId, attachmentId)))
+		.returning({ attachmentId: messageLinkedFiles.attachmentId });
+	return removed.length > 0;
 }
 
 /**

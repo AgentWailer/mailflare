@@ -30,6 +30,11 @@ await build({
 		export {POST as sendRoute} from './src/app/api/send/route';
 		export {POST as cancelSchedule} from './src/app/api/messages/[messageId]/cancel-schedule/route';
 		export {processOutboundQueue,sendEmail} from './src/lib/email/send';
+		export {GET as getDraft} from './src/app/api/drafts/[id]/route';
+		export {DELETE as deleteDraftAttachment} from './src/app/api/drafts/[id]/attachments/[attachmentId]/route';
+		export {deleteMessageWithObjects} from './src/lib/email/message-cleanup';
+		export {getDb} from './src/db';
+		export {handleFilesHostRequest} from './src/lib/files-host/handler';
 	`, resolveDir: root },
 	outfile: join(dir, 'entry.mjs'), bundle: true, format: 'esm', platform: 'node', packages: 'external', tsconfig: 'tsconfig.json',
 	alias: { '@/lib/auth/cookies': auth, 'cloudflare:workers': './server/runtime/cloudflare-workers.ts', 'next/headers': headersMock, 'next/server': 'next/server.js' },
@@ -61,7 +66,7 @@ async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = 
 				return objects.has(key) ? { size: objects.get(key).byteLength, body: new Response(objects.get(key)).body, arrayBuffer: async () => objects.get(key).slice(0) } : null;
 			},
 			head: async key => objects.has(key) ? { size: objects.get(key).byteLength } : null,
-			put: async (key, value) => { objects.set(key, value instanceof Blob ? await value.arrayBuffer() : value); },
+			put: async (key, value) => { objects.set(key, value instanceof Blob || value instanceof ReadableStream ? await new Response(value).arrayBuffer() : value); },
 			delete: async keys => { for (const key of [keys].flat()) objects.delete(key); },
 			list: async () => ({ objects: [], truncated: false }),
 		},
@@ -88,7 +93,7 @@ async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = 
 			.run(id, draftId, filename, 'application/octet-stream', declared ?? bytes, r2Key);
 		return r2Key;
 	};
-	return { DB, env, objects, sent, queued, row, draft, addFile };
+	return { DB, env, objects, sent, queued, row, draft, addFile, unreadable };
 }
 
 const fields = { mailboxId: 'box', from: 'owner@example.test', to: 'maya@partner.test', cc: '', bcc: '', subject: 'Unterlagen', html: '<p>Anbei.</p>', text: 'Anbei.' };
@@ -276,4 +281,114 @@ test('files carried by the request use up the in-memory budget, so a draft file 
 	assert.deepEqual(f.sent[0].attachments.map(file => file.filename), ['Report-1.pdf', 'Report-2.pdf']);
 	assert.deepEqual({ ...f.row('SELECT message_id, delivery FROM message_attachments WHERE id=?', 'att_mid') }, { message_id: messageId, delivery: 'link' });
 	assert.match(f.sent[0].text, /Scan\.pdf \(10\.0 MB\)/);
+});
+
+// Forwarding: a linked file of the source is referenced (message_linked_files), never copied.
+const forward = async sourceId => {
+	const created = await app.createDraft(post('/api/drafts', { ...fields, subject: 'Fwd: Unterlagen', forwardOfMessageId: sourceId }));
+	return ok(created);
+};
+const filesGet = (env, path) => app.handleFilesHostRequest(new Request(`${FILES_ORIGIN}${path}`), env, { waitUntil: () => {} });
+const linkToken = (f, messageId) => f.row('SELECT token FROM shared_links WHERE message_id=?', messageId).token;
+// A sent message with a 60 MB linked file and a small attached one, sent the real way.
+async function sentOriginal(f) {
+	const draftId = await f.draft();
+	const bigKey = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, bytes: 32, linkedRead: true });
+	await f.addFile(draftId, { id: 'att_small', filename: 'Note.txt', bytes: 1_000 });
+	const { messageId } = await ok(await send(draftId));
+	f.sent.length = 0;
+	return { messageId, bigKey };
+}
+
+test('forwarding a message with a linked file copies no bytes and the forward\'s link serves the original object', async t => {
+	const f = await fixture(t);
+	const original = await sentOriginal(f);
+	const objectsBefore = f.objects.size;
+	const { draft } = await forward(original.messageId);
+	const linked = draft.attachments.filter(file => file.linked);
+	assert.deepEqual(linked.map(file => ({ id: file.id, filename: file.filename, size: file.size, linked: file.linked, sourceMessageId: file.sourceMessageId })),
+		[{ id: 'att_big', filename: 'Video.mp4', size: 60_000_000, linked: true, sourceMessageId: original.messageId }]);
+	assert.deepEqual(draft.attachments.filter(file => !file.linked).map(file => file.filename), ['Note.txt'], 'the small file is copied as before');
+	assert.notEqual(draft.attachments.find(file => file.filename === 'Note.txt').id, 'att_small');
+	assert.equal(f.objects.size, objectsBefore + 1, 'only the small file was copied in storage');
+	assert.equal(f.row('SELECT count(*) n FROM message_attachments WHERE filename=?', 'Video.mp4').n, 1, 'no second row for the linked file');
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE message_id=? AND attachment_id=?', draft.id, 'att_big').n, 1);
+	// The draft as the composer reopens it lists the reference too.
+	const reopened = await ok(await app.getDraft(new Request(`https://mailflare.test/api/drafts/${draft.id}`), { params: Promise.resolve({ id: draft.id }) }));
+	assert.deepEqual(reopened.draft.attachments.filter(file => file.linked).map(file => [file.id, file.sourceMessageId]), [['att_big', original.messageId]]);
+	const { messageId } = await ok(await send(draft.id));
+	assert.equal(f.sent.length, 1);
+	assert.deepEqual(f.sent[0].attachments.map(file => file.filename), ['Note.txt']);
+	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
+	const token = linkToken(f, messageId);
+	assert.notEqual(token, linkToken(f, original.messageId), 'the forward has its own link');
+	assert.match(f.sent[0].text, new RegExp(`/d/${token}`));
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, original.messageId, 'the file stays with the original');
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE message_id=? AND attachment_id=?', messageId, 'att_big').n, 1, 'the reference moved to the sent forward');
+	f.unreadable.delete(original.bigKey); // the download streams the object
+	const page = await filesGet(f.env, `/d/${token}`);
+	assert.equal(page.status, 200);
+	assert.match(await page.text(), /Video\.mp4/);
+	const file = await filesGet(f.env, `/d/${token}/att_big`);
+	assert.equal(file.status, 200);
+	assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new Uint8Array(32).fill(7), 'the original object is served');
+});
+
+test('trashing the original makes the forward\'s link 404', async t => {
+	const f = await fixture(t);
+	const original = await sentOriginal(f);
+	const { draft } = await forward(original.messageId);
+	const { messageId } = await ok(await send(draft.id));
+	const token = linkToken(f, messageId);
+	f.unreadable.delete(original.bigKey);
+	assert.equal((await filesGet(f.env, `/d/${token}/att_big`)).status, 200);
+	f.DB.db.prepare("UPDATE messages SET status='trash' WHERE id=?").run(original.messageId);
+	assert.equal((await filesGet(f.env, `/d/${token}`)).status, 404);
+	assert.equal((await filesGet(f.env, `/d/${token}/att_big`)).status, 404);
+	f.DB.db.prepare("UPDATE messages SET status='sent' WHERE id=?").run(original.messageId);
+	assert.equal((await filesGet(f.env, `/d/${token}/att_big`)).status, 200, 'restoring the original serves the file again');
+});
+
+test('deleting the original removes the forward\'s reference row', async t => {
+	const f = await fixture(t);
+	const original = await sentOriginal(f);
+	const { draft } = await forward(original.messageId);
+	const { messageId } = await ok(await send(draft.id));
+	const { draft: pending } = await forward(original.messageId);
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE attachment_id=?', 'att_big').n, 2);
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), original.messageId, null);
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files').n, 0, 'both references went by cascade');
+	assert.ok(!f.objects.has(original.bigKey));
+	assert.equal((await filesGet(f.env, `/d/${linkToken(f, messageId)}`)).status, 404);
+	const reopened = await ok(await app.getDraft(new Request(`https://mailflare.test/api/drafts/${pending.id}`), { params: Promise.resolve({ id: pending.id }) }));
+	assert.deepEqual(reopened.draft.attachments.filter(file => file.linked), []);
+});
+
+test('forwarding a forward carries its references over without copying', async t => {
+	const f = await fixture(t);
+	const original = await sentOriginal(f);
+	const { draft } = await forward(original.messageId);
+	const { messageId } = await ok(await send(draft.id));
+	const objectsBefore = f.objects.size;
+	const { draft: second } = await forward(messageId);
+	assert.deepEqual(second.attachments.filter(file => file.linked).map(file => [file.id, file.sourceMessageId]), [['att_big', original.messageId]]);
+	assert.equal(f.objects.size, objectsBefore + 1, 'only Note.txt is copied again');
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE message_id=? AND attachment_id=?', second.id, 'att_big').n, 1);
+});
+
+test('removing a reference from a forward draft leaves the original untouched', async t => {
+	const f = await fixture(t);
+	const original = await sentOriginal(f);
+	const { draft } = await forward(original.messageId);
+	const remove = id => app.deleteDraftAttachment(new Request(`https://mailflare.test/api/drafts/${draft.id}/attachments/${id}`, { method: 'DELETE' }), { params: Promise.resolve({ id: draft.id, attachmentId: id }) });
+	assert.equal((await remove('att_big')).status, 200);
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE message_id=?', draft.id).n, 0);
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, original.messageId, 'the original row survives');
+	assert.ok(f.objects.has(original.bigKey), 'the original object survives');
+	assert.equal((await remove('att_big')).status, 404, 'a reference that is gone is not found');
+	// Deleting the draft never touches the referenced file either.
+	const { draft: other } = await forward(original.messageId);
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), other.id, null);
+	assert.ok(f.objects.has(original.bigKey));
+	assert.equal(f.row('SELECT count(*) n FROM message_attachments WHERE id=?', 'att_big').n, 1);
 });

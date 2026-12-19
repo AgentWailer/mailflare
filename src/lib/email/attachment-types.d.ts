@@ -22,6 +22,10 @@ export interface AttachmentMetadata {
 	type: string;
 	/** Present when the name or type marks the file as risky (`attachment-risk.ts`). */
 	risk?: AttachmentRisk;
+	/** A file the message references without owning it (a forward's linked file); it goes as a download link. */
+	linked?: true;
+	/** For a referenced file: the message that owns it. Deleting that message removes the reference. */
+	sourceMessageId?: string;
 }
 
 export interface StoredAttachment extends AttachmentMetadata {
