@@ -230,6 +230,9 @@ actor FakeServer: MailAPI {
 	private var loseCompleteAnswer = false
 	/// The next complete goes through on the server, but its answer never arrives.
 	func loseNextCompleteAnswer() { loseCompleteAnswer = true }
+	private var beforeComplete: (@Sendable () async -> Void)?
+	/// Runs when a complete arrives, before the server acts on it.
+	func onComplete(_ hook: (@Sendable () async -> Void)?) { beforeComplete = hook }
 	func refuseSend(subject: String, with error: APIError) { refusals[subject] = error }
 	func addDraft(id: String) { drafts.insert(id) }
 
@@ -313,6 +316,7 @@ actor FakeServer: MailAPI {
 
 	func completeUpload(draftId: String, uploadId: String) async throws -> String {
 		try gate("completeUpload", "complete-upload \(uploadId)")
+		await beforeComplete?()
 		guard let upload = uploads[uploadId], upload.draftId == draftId else { throw APIError.notFound }
 		guard upload.parts.count == upload.partCount else { throw APIError.server(status: 409, message: "Some parts are missing") }
 		uploads[uploadId] = nil

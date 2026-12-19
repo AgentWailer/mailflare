@@ -33,6 +33,10 @@ public actor LargeUploadCoordinator {
 	private var waiting: Set<String> = []
 	/// Files with a start, complete or settle call under way, as `messageId|attachmentId`.
 	private var busy: Set<String> = []
+	/// Calls waiting for a file to stop being busy, by the same key.
+	private var idleWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+	/// Files removed in the composer, by the same key: nothing of theirs starts again.
+	private var removedFiles: Set<String> = []
 	/// Messages open in the composer: nothing of theirs starts until they are advanced again.
 	private var paused: Set<String> = []
 	/// Set while another account is active: parts are recorded, none are started.
@@ -110,16 +114,22 @@ public actor LargeUploadCoordinator {
 		let removed = previous.attachments.filter { $0.large && !kept.contains($0.id) }
 		guard !removed.isEmpty else { return }
 		let messageId = previous.id
-		let stored = try store.outgoing(id: messageId)
-		let draftId = stored?.serverDraftId ?? previous.serverDraftId
 		for attachment in removed {
 			let attachmentId = attachment.id
+			let key = Self.key(messageId, attachmentId)
+			removedFiles.insert(key)
 			await cancelParts { $0.messageId == messageId && $0.attachmentId == attachmentId }
-			if let draftId, let state = stored?.uploads[attachmentId] ?? previous.uploads[attachmentId] {
+			// A start or complete under way lands first, so what it did is undone below.
+			await waitUntilIdle(key)
+			let stored = try store.outgoing(id: messageId)
+			if let draftId = stored?.serverDraftId ?? previous.serverDraftId, let state = stored?.uploads[attachmentId] ?? previous.uploads[attachmentId] {
 				if let done = state.completedAttachmentId {
 					try await api.removeDraftAttachment(draftId: draftId, attachmentId: done)
 				} else if let uploadId = state.serverUploadId {
+					// Its complete may have gone through with the answer lost: the file it became
+					// has the upload's id and is removed too. Either call finding nothing is fine.
 					try await api.abandonUpload(draftId: draftId, uploadId: uploadId)
+					try await api.removeDraftAttachment(draftId: draftId, attachmentId: uploadId)
 				}
 			}
 			try? FileManager.default.removeItem(at: directory(messageId, attachmentId))
@@ -214,7 +224,7 @@ public actor LargeUploadCoordinator {
 				return
 			}
 			await proceed(ref.messageId)
-		case let (status?, _) where (400..<500).contains(status) && status != 408 && status != 409:
+		case let (status?, _) where Self.isRefusal(status):
 			await decide(ref.messageId, .failed(reason: SyncEngine.reason(for: APIError.server(status: status, message: nil))))
 		default:
 			// A server or transport error: the part goes again, and the message counts the attempt.
@@ -254,12 +264,17 @@ public actor LargeUploadCoordinator {
 		await cancelParts { $0.messageId == messageId }
 	}
 
-	/// The reason for an answer that trying again does not change.
+	/// A part answer that trying again does not change. 408, 409 and 429 (ruling R6) are tried again.
+	private static func isRefusal(_ status: Int) -> Bool {
+		(400..<500).contains(status) && ![408, 409, 429].contains(status)
+	}
+
+	/// The reason for an answer that trying again does not change. A 429 (`rateLimited`) is not one.
 	private static func refusal(_ error: any Error) -> String? {
 		switch error {
 		case APIError.linksUnavailable, APIError.tooLarge:
 			return SyncEngine.reason(for: error)
-		case APIError.server(let status, _) where (400..<500).contains(status) && status != 408:
+		case APIError.server(let status, _) where Self.isRefusal(status) || status == 409:
 			return SyncEngine.reason(for: error)
 		default:
 			return nil
@@ -282,14 +297,14 @@ public actor LargeUploadCoordinator {
 
 	/// Starts the file's upload if it has none, and completes it once every part is recorded.
 	private func step(_ messageId: String, draftId: String, _ attachment: OutgoingAttachment) async throws -> UploadOutcome? {
-		let key = "\(messageId)|\(attachment.id)"
-		guard !busy.contains(key) else { return nil }
+		let key = Self.key(messageId, attachment.id)
+		guard !busy.contains(key), !removedFiles.contains(key) else { return nil }
 		busy.insert(key)
-		defer { busy.remove(key) }
+		defer { release(key) }
 		// A start can find every part on the server, and a refused complete starts over: a few rounds settle either.
 		for _ in 0..<3 {
 			// A message or file removed meanwhile has nothing left to do.
-			guard let message = try store.outgoing(id: messageId), message.attachments.contains(where: { $0.id == attachment.id && $0.large }) else { return nil }
+			guard !removedFiles.contains(key), let message = try store.outgoing(id: messageId), message.attachments.contains(where: { $0.id == attachment.id && $0.large }) else { return nil }
 			let state = message.uploads[attachment.id] ?? UploadState()
 			if state.isComplete { return nil }
 			guard let uploadId = state.serverUploadId, let parts = state.parts, state.partSize != nil else {
@@ -298,7 +313,8 @@ public actor LargeUploadCoordinator {
 					answer = try await api.startUpload(draftId: draftId, name: attachment.filename, size: attachment.size, contentType: attachment.type,
 					                                   fingerprint: "ios:\(messageId):\(attachment.id)")
 				} catch APIError.notFound {
-					return try await settle(messageId, attachment.id, locked: true)
+					if let gone = try await settle(messageId, attachment.id, locked: true) { return gone }
+					continue
 				}
 				// The server's list of parts is the truth: the device may have missed answers.
 				try update(messageId, attachment.id) { state in
@@ -317,7 +333,8 @@ public actor LargeUploadCoordinator {
 				try update(messageId, attachment.id) { $0.completedAttachmentId = id }
 				return nil
 			} catch APIError.notFound {
-				return try await settle(messageId, attachment.id, locked: true)
+				// Settled as complete, or reset so the next round starts the file again.
+				if let gone = try await settle(messageId, attachment.id, locked: true) { return gone }
 			} catch APIError.server(409, _) {
 				// The server misses a part this device recorded: a new start asks it which it holds.
 				try update(messageId, attachment.id) { $0 = UploadState() }
@@ -329,13 +346,13 @@ public actor LargeUploadCoordinator {
 	/// After a 404 for a file: the draft listing it means the file is complete; the draft without
 	/// it means the upload is gone and the file starts over; no draft means `.draftGone`.
 	private func settle(_ messageId: String, _ attachmentId: String, locked: Bool = false) async throws -> UploadOutcome? {
-		let key = "\(messageId)|\(attachmentId)"
+		let key = Self.key(messageId, attachmentId)
 		if !locked {
 			// Another call is starting, completing or settling the file: that one decides.
 			guard !busy.contains(key) else { return nil }
 			busy.insert(key)
 		}
-		defer { if !locked { busy.remove(key) } }
+		defer { if !locked { release(key) } }
 		guard let draftId = try store.outgoing(id: messageId)?.serverDraftId else { return nil }
 		let draft: ServerDraft
 		do {
@@ -362,7 +379,8 @@ public actor LargeUploadCoordinator {
 		if !messages.contains(where: { $0.id == messageId }), let message = try store.outgoing(id: messageId) { messages.insert(message, at: 0) }
 		let states = messages.filter { $0.serverDraftId != nil }.flatMap { message in
 			message.attachments.filter(\.large).compactMap { attachment in
-				message.uploads[attachment.id].map { (messageId: message.id, attachmentId: attachment.id, state: $0) }
+				removedFiles.contains(Self.key(message.id, attachment.id)) ? nil
+					: message.uploads[attachment.id].map { (messageId: message.id, attachmentId: attachment.id, state: $0) }
 			}
 		}
 		let refs = PartPlanner.next(states: states, inFlight: inFlight.union(running), accountId: accountId)
@@ -408,6 +426,19 @@ public actor LargeUploadCoordinator {
 		for ref in cancelled { sent[ref] = nil }
 		let accountId = accountId
 		await transfer.cancel { $0.accountId == accountId && matches($0) }
+	}
+
+	private static func key(_ messageId: String, _ attachmentId: String) -> String { "\(messageId)|\(attachmentId)" }
+
+	private func release(_ key: String) {
+		busy.remove(key)
+		for waiter in idleWaiters.removeValue(forKey: key) ?? [] { waiter.resume() }
+	}
+
+	private func waitUntilIdle(_ key: String) async {
+		while busy.contains(key) {
+			await withCheckedContinuation { idleWaiters[key, default: []].append($0) }
+		}
 	}
 
 	// MARK: Storage

@@ -299,13 +299,120 @@ private func eventually(_ what: String, _ condition: @Sendable () async throws -
 		current.attachments.removeFirst(2)
 		try await rig.coordinator.reconcile(previous: try #require(try rig.store.outgoing(id: "m1")), current: current)
 
-		#expect(await rig.calls("remove-attachment") == ["remove-attachment \(done)"])
+		// The pending upload's id is also removed as a file, in case its complete went through unseen.
+		#expect(await rig.calls("remove-attachment") == ["remove-attachment \(done)", "remove-attachment \(pending)"])
 		#expect(await rig.calls("abandon-upload") == ["abandon-upload \(pending)"])
 		#expect(await rig.server.draftFiles["d1"]?.isEmpty == true)
 		#expect(await rig.server.uploads[pending] == nil)
 		let stored = try #require(try rig.store.outgoing(id: "m1"))
 		#expect(stored.uploads["a1"] == nil && stored.uploads["a2"] == nil)
 		#expect(stored.uploads["a3"] != nil)
+	}
+
+	@Test func reconcileRemovesFileWhoseCompleteAnswerWasLost() async throws {
+		let rig = try await Rig()
+		try await rig.queue(sizes: [15])
+		let runner = rig.running()
+		defer { runner.cancel() }
+
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		await rig.server.loseNextCompleteAnswer()
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.transfer.complete(rig.ref(2), status: 200)
+		try await eventually("complete tried") { await rig.calls("complete-upload").count == 1 }
+		#expect(try rig.state()?.isComplete == false)
+		#expect(await rig.server.draftFiles["d1"]?.count == 1)
+
+		var current = try #require(try rig.store.outgoing(id: "m1"))
+		current.attachments = []
+		try await rig.coordinator.reconcile(previous: try #require(try rig.store.outgoing(id: "m1")), current: current)
+
+		#expect(await rig.server.draftFiles["d1"]?.isEmpty == true)
+		#expect(try rig.state() == nil)
+	}
+
+	@Test func reconcileWaitsForCompleteUnderWay() async throws {
+		let rig = try await Rig()
+		try await rig.queue(sizes: [15])
+		let (entered, enter) = AsyncStream.makeStream(of: Void.self)
+		let (gate, open) = AsyncStream.makeStream(of: Void.self)
+		await rig.server.onComplete {
+			enter.yield()
+			var waiting = gate.makeAsyncIterator()
+			_ = await waiting.next()
+		}
+		let runner = rig.running()
+		defer { runner.cancel() }
+
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.transfer.complete(rig.ref(2), status: 200)
+		var arrivals = entered.makeAsyncIterator()
+		_ = await arrivals.next()
+
+		// The file is removed while its complete has not reached the server yet.
+		let previous = try #require(try rig.store.outgoing(id: "m1"))
+		var current = previous
+		current.attachments = []
+		let coordinator = rig.coordinator
+		let reconciling = Task { try await coordinator.reconcile(previous: previous, current: current) }
+		try await Task.sleep(for: .milliseconds(30))
+		open.yield()
+		try await reconciling.value
+
+		#expect(await rig.calls("complete-upload").count == 1)
+		#expect(await rig.server.draftFiles["d1"]?.isEmpty == true, "the file the late complete made is removed")
+		#expect(try rig.state() == nil)
+		#expect(await rig.calls("start-upload").count == 1, "the removed file is not started again")
+	}
+
+	@Test func completeNotFoundWithDraftRestartsFile() async throws {
+		let rig = try await Rig()
+		try await rig.queue(sizes: [15])
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		let first = try #require(try rig.state()?.serverUploadId)
+		// Both parts reach the server, then the server discards the upload before the complete.
+		await rig.transfer.dropAnswer(rig.ref(1))
+		await rig.transfer.dropAnswer(rig.ref(2))
+		try await rig.server.abandonUpload(draftId: "d1", uploadId: first)
+		await rig.coordinator.handle(.finished(rig.ref(1), status: 200, error: nil))
+		await rig.coordinator.handle(.finished(rig.ref(2), status: 200, error: nil))
+
+		#expect(await rig.calls("complete-upload") == ["complete-upload \(first)"])
+		#expect(await rig.calls("get-draft").count == 1)
+		#expect(await rig.calls("start-upload").count == 2)
+		let second = try #require(try rig.state()?.serverUploadId)
+		#expect(second != first)
+		#expect(try rig.state()?.uploaded == [])
+		#expect(await rig.transfer.started == [rig.ref(1), rig.ref(2), rig.ref(1), rig.ref(2)])
+	}
+
+	@Test func rateLimitIsRetriedNotRefused() async throws {
+		let rig = try await Rig()
+		try await rig.queue(sizes: [25])
+		let runner = rig.running()
+		defer { runner.cancel() }
+
+		// A part answered 429 goes again and counts as an attempt.
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		await rig.transfer.complete(rig.ref(1), status: 429)
+		try await eventually("part 1 again") { await rig.transfer.started.count == 3 }
+		#expect(await rig.transfer.started.last == rig.ref(1))
+		#expect(try rig.store.outgoing(id: "m1")?.attempts == 1)
+		#expect(try await rig.coordinator.advance(messageId: "m1") == .uploading(fraction: 0))
+
+		// A start or complete answered 429 goes back to the engine, which counts it like a 5xx.
+		try await rig.queue("m2", draftId: "d2", sizes: [25])
+		await rig.server.failCalls("startUpload", [.rateLimited(retryAfter: 5)])
+		await #expect(throws: APIError.rateLimited(retryAfter: 5)) { try await rig.coordinator.advance(messageId: "m2") }
+		await rig.server.failCalls("completeUpload", [.rateLimited(retryAfter: 5)])
+		await rig.transfer.complete(rig.ref(2), status: 200)
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		try await eventually("part 3 started") { await rig.transfer.started.contains(rig.ref(3)) }
+		await rig.transfer.complete(rig.ref(3), status: 200)
+		try await eventually("complete refused") { await rig.calls("complete-upload").count == 1 }
+		await #expect(throws: Never.self) { try await rig.coordinator.advance(messageId: "m1") }
+		#expect(try rig.state()?.isComplete == true, "the next advance completes it")
 	}
 
 	@Test func windowNeverExceedsThreeInFlight() async throws {
