@@ -18,4 +18,6 @@ export interface SendRequestPayload {
 	scheduledAt?: string;
 	/** Hold the message this many seconds before delivery so the sender can take it back. */
 	undoSeconds?: string | number;
+	/** Days a download link for the message's large files stays valid: 7, 30 or 90 (others become 30). */
+	linkExpiryDays?: string | number;
 }

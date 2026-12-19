@@ -45,6 +45,7 @@ export async function parseSendRequest(request: Request): Promise<SendRequestPay
 		draftId: getOptionalFormValue(form, "draftId"),
 		scheduledAt: getOptionalFormValue(form, "scheduledAt"),
 		undoSeconds: getOptionalFormValue(form, "undoSeconds"),
+		linkExpiryDays: getOptionalFormValue(form, "linkExpiryDays"),
 		subject: String(form.get("subject") ?? ""),
 		text: getOptionalFormValue(form, "text"),
 		html: getOptionalFormValue(form, "html"),

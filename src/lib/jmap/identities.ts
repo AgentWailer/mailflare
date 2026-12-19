@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { sendEmail } from "@/lib/email/send";
-import { loadMessageAttachmentContents } from "@/lib/email/attachments";
+import { listLinkedReferenceIds, loadMessageAttachmentContents } from "@/lib/email/attachments";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { decodeIdentityId, identityId } from "./ids";
 import { listJmapMailboxes, listSendableAddresses } from "./access";
@@ -83,7 +83,8 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 			continue;
 		}
 		try {
-			const attachments = await loadMessageAttachmentContents(ctx.env, draft.id);
+			const { contents: attachments, linked } = await loadMessageAttachmentContents(ctx.env, draft.id);
+			const linkedReferenceIds = await listLinkedReferenceIds(ctx.env, draft.id);
 			const result = await sendEmail(ctx.env, {
 				userId: ctx.auth.userId,
 				from: identity.address,
@@ -98,6 +99,9 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 				threadId: draft.threadId,
 				mailboxId: identity.mailboxId,
 				attachments,
+				sourceDraftId: draft.id,
+				linkedAttachmentIds: linked,
+				linkedReferenceIds,
 				publicOrigin: ctx.origin,
 			});
 			try {

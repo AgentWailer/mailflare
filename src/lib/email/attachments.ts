@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
-import { messageAttachments, messages } from "@/db/schema";
+import { messageAttachments, messageLinkedFiles, messages } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { truncateUtf8 } from "@/lib/email/inbound-limits";
 import { assessAttachmentRisk, inspectZipDirectory, locateZipDirectory, MAX_ZIP_DIRECTORY_BYTES, mayBeZip, mergeRisks } from "@/lib/email/attachment-risk";
@@ -183,24 +183,38 @@ export async function copyMessageAttachments(
 	return copied.map(file => ({ id: file.id, messageId: file.messageId, filename: file.filename, type: file.type, size: file.size, disposition: file.disposition, contentId: file.contentId }));
 }
 
-/** Attachments with their bytes, for handing a draft's files to the send path. */
+/**
+ * A message's files for the send path: `contents` with their bytes, `linked` as ids of the rows that go as
+ * a download link and are never read. Rows already marked "link" are linked; of the rest, the largest that
+ * fit are read, keeping the bytes in memory at or under `budgetBytes` (the 25 MB total by default). A file
+ * over the 25 MB per-file cap, or one that would pass the budget, is linked. `contents` keeps row order.
+ */
 export async function loadMessageAttachmentContents(
 	env: CloudflareEnv,
 	messageId: string,
-): Promise<AttachmentContent[]> {
+	options?: { budgetBytes?: number },
+): Promise<{ contents: AttachmentContent[]; linked: string[] }> {
 	const db = getDb(env);
 	const rows = await db.select().from(messageAttachments).where(and(eq(messageAttachments.messageId, messageId), isNull(messageAttachments.trashedAt)));
-	if (rows.length > MAX_ATTACHMENT_COUNT || rows.reduce((total, row) => total + row.size, 0) > MAX_TOTAL_ATTACHMENT_SIZE) throw new Error("Attachments exceed the supported send size or count limit");
-	const result: AttachmentContent[] = [];
+	const budget = Math.min(MAX_TOTAL_ATTACHMENT_SIZE, Math.max(0, options?.budgetBytes ?? MAX_TOTAL_ATTACHMENT_SIZE));
+	const linked = new Set<string>();
+	let planned = 0;
+	for (const row of [...rows].sort((a, b) => b.size - a.size)) {
+		if (row.delivery === "link" || row.size > MAX_ATTACHMENT_SIZE || planned + row.size > budget) linked.add(row.id);
+		else planned += row.size;
+	}
+	const contents: AttachmentContent[] = [];
 	let bytes = 0;
 	for (const row of rows) {
+		if (linked.has(row.id)) continue;
 		const object = await env.BUCKET.get(row.r2Key);
 		if (!object) throw new MissingAttachmentError(row.filename);
-		if (object.size > MAX_ATTACHMENT_SIZE || bytes + object.size > MAX_TOTAL_ATTACHMENT_SIZE) throw new Error("Attachments exceed the supported send size limit");
+		// The row decided what is read; an object larger than its row must not slip past the budget.
+		if (object.size > MAX_ATTACHMENT_SIZE || bytes + object.size > budget) throw new Error("Attachments exceed the supported send size limit");
 		const content = await object.arrayBuffer();
 		bytes += content.byteLength;
-		if (bytes > MAX_TOTAL_ATTACHMENT_SIZE || content.byteLength > MAX_ATTACHMENT_SIZE) throw new Error("Attachments exceed the supported send size limit");
-		result.push({
+		if (bytes > budget || content.byteLength > MAX_ATTACHMENT_SIZE) throw new Error("Attachments exceed the supported send size limit");
+		contents.push({
 			storageId: row.id,
 			filename: row.filename,
 			type: row.contentType,
@@ -209,7 +223,13 @@ export async function loadMessageAttachmentContents(
 			contentId: row.contentId,
 		});
 	}
-	return result;
+	return { contents, linked: rows.filter((row) => linked.has(row.id)).map((row) => row.id) };
+}
+
+/** Attachment ids a message references without owning them (a forward's linked files). */
+export async function listLinkedReferenceIds(env: CloudflareEnv, messageId: string): Promise<string[]> {
+	const rows = await getDb(env).select({ attachmentId: messageLinkedFiles.attachmentId }).from(messageLinkedFiles).where(eq(messageLinkedFiles.messageId, messageId));
+	return rows.map((row) => row.attachmentId);
 }
 
 /** Remove one attachment (row and object). Returns false when it is not on that message. */

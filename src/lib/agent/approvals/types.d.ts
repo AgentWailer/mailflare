@@ -12,4 +12,7 @@ export type AgentSendSnapshot = {
 	mailboxId: string;
 	scheduledAt: string | null;
 	attachments: { id: string; filename: string; size: number; digest: string; type?: string; disposition?: "attachment" | "inline"; contentId?: string | null }[];
+	/** Files that go as a download link, never read for the digest: rows of the draft, then files it references. */
+	linkedAttachments: { id: string; filename: string; size: number }[];
+	linkedReferences: { id: string; filename: string; size: number }[];
 };

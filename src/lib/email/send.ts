@@ -1,6 +1,6 @@
-import { and, eq, ne, lte, or, like, isNotNull } from "drizzle-orm";
+import { and, eq, ne, lte, or, like, isNotNull, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
-import { auditLogs, messageAttachments, messages, outboundJobs } from "@/db/schema";
+import { auditLogs, messageAttachments, messageLinkedFiles, messages, outboundJobs } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { buildSnippet } from "@/lib/email/parse";
 import { dispatchWebhooks } from "@/lib/email/webhooks";
@@ -13,7 +13,9 @@ import { cleanupUnpublishedAttachments, loadMessageAttachmentContents, storeMess
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
-import { prepareCloudflareAttachments } from "@/lib/email/cloud-attachment-utils";
+import { LinksUnavailableError, prepareLinkedAttachments } from "@/lib/email/linked-attachments";
+import { getFilesOrigin } from "@/lib/email/large-file-policy";
+import type { LinkLocale } from "@/lib/email/link-block-utils";
 import { DeliveryOutcomeError } from "@/lib/email/send-errors";
 
 export type SendEmailInput = {
@@ -46,6 +48,16 @@ export type SendEmailInput = {
 	publicOrigin?: string;
 	/** An automatic reply: its recipient is whoever wrote in, so it earns no "previously emailed" trust. */
 	automatic?: boolean;
+	/** Files of `sourceDraftId` that go as a download link: their rows move to the sent message, never read. */
+	linkedAttachmentIds?: string[];
+	/** Files the draft references without owning them (a forward's linked files), carried to the sent message. */
+	linkedReferenceIds?: string[];
+	/** The draft the linked files come from. */
+	sourceDraftId?: string;
+	/** Days the download link stays valid, counted from delivery; 30 when not given. */
+	linkExpiryDays?: 7 | 30 | 90;
+	/** Language of the link block in the body. */
+	linkLocale?: LinkLocale;
 };
 
 const MAX_RECIPIENTS = 50;
@@ -95,6 +107,10 @@ export async function sendEmail(
 		throw new Error(`Attachments exceed the administrator's ${maxAttachmentMb} MB outgoing limit`);
 	}
 	if (input.subject.length > 998) throw new Error("Subject exceeds Cloudflare's 998-character limit");
+	const linkedAttachmentIds = [...new Set(input.linkedAttachmentIds ?? [])];
+	const linkedReferenceIds = [...new Set(input.linkedReferenceIds ?? [])];
+	if ((linkedAttachmentIds.length || linkedReferenceIds.length) && !input.sourceDraftId) throw new Error("Linked files need their source draft");
+	if ((linkedAttachmentIds.length || linkedReferenceIds.length) && !getFilesOrigin(env)) throw new LinksUnavailableError();
 
 	const to = toRecipientList(input.to);
 	const cc = toRecipientList(input.cc);
@@ -144,6 +160,8 @@ export async function sendEmail(
 
 	// Store bytes first, then publish the message, membership and durable outbox
 	// together. A failed publication must not leave queued mail with no job.
+	// Linked files are not copied: their rows move from the draft to the message in the same batch, so the
+	// draft's removal afterwards no longer finds them, and the cleanup below only ever sees the new copies.
 	const stored = await storeMessageAttachments(env, messageId, attachments, { persist: false });
 	stored.forEach((attachment, index) => { attachments[index].storageId = attachment.id; });
 	const undoUntil = !chosenTime && input.undoSeconds && input.undoSeconds > 0 ? new Date(Date.now() + input.undoSeconds * 1000) : null;
@@ -171,6 +189,10 @@ export async function sendEmail(
 			}),
 			...stored.map(file => db.insert(messageAttachments).values({ id: file.id, messageId, filename: file.filename,
 				contentType: file.type, size: file.size, disposition: file.disposition, contentId: file.contentId, r2Key: file.r2Key })),
+			...(linkedAttachmentIds.length ? [db.update(messageAttachments).set({ messageId, delivery: "link" })
+				.where(and(inArray(messageAttachments.id, linkedAttachmentIds), eq(messageAttachments.messageId, input.sourceDraftId!)))] : []),
+			...(linkedReferenceIds.length ? [db.update(messageLinkedFiles).set({ messageId })
+				.where(and(inArray(messageLinkedFiles.attachmentId, linkedReferenceIds), eq(messageLinkedFiles.messageId, input.sourceDraftId!)))] : []),
 			db.insert(outboundJobs).values({
 				id: jobId,
 				userId: input.userId,
@@ -180,6 +202,10 @@ export async function sendEmail(
 				payload: JSON.stringify({
 					...input,
 					undoSeconds: undefined,
+					// The rows have moved by now; delivery finds them on the message itself.
+					linkedAttachmentIds: undefined,
+					linkedReferenceIds: undefined,
+					sourceDraftId: undefined,
 					from: sender.fromAddr,
 					to,
 					cc,
@@ -240,9 +266,8 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 		await db.update(outboundJobs).set({ status: "sending", updatedAt: new Date(), error: null }).where(eq(outboundJobs.id, jobId));
 		await getAuthorizedSenderAddress(env, { userId: input.userId, mailboxId: delivery.mailboxId, from });
 		const provider = await getOutboundProviderConfig(env, from);
-		const prepared = provider.provider === "cloudflare"
-			? await prepareCloudflareAttachments(env, attachments, { subject: input.subject, html: input.html, text: input.text, headers, publicOrigin: input.publicOrigin })
-			: { attachments, html: input.html, text: input.text };
+		const prepared = await prepareLinkedAttachments(env, provider.provider, { messageId, userId: input.userId, attachments,
+			html: input.html, text: input.text, subject: input.subject, headers, expiryDays: input.linkExpiryDays, locale: input.linkLocale });
 		if (prepared.text !== input.text || prepared.html !== input.html) {
 			await db.update(messages).set({ textBody: prepared.text ?? null, htmlBody: prepared.html ?? null }).where(eq(messages.id, messageId));
 		}
@@ -407,8 +432,14 @@ export async function processOutboundQueue(
 		await enqueueScheduledDelivery(env, delivery, scheduledAt);
 		return;
 	}
-	// Attachment loading can fail safely before the claim; no provider call has begun.
-	try { delivery.attachments = await loadMessageAttachmentContents(env, payload.messageId); }
+	// Attachment loading can fail safely before the claim; no provider call has begun. Rows marked "link"
+	// are never read nor counted; a file that no longer fits in memory is marked to go as a link too.
+	try {
+		const { contents, linked } = await loadMessageAttachmentContents(env, payload.messageId);
+		if (linked.length) await db.update(messageAttachments).set({ delivery: "link" })
+			.where(and(inArray(messageAttachments.id, linked), eq(messageAttachments.messageId, payload.messageId), eq(messageAttachments.delivery, "attached")));
+		delivery.attachments = contents;
+	}
 	catch (error) {
 		const previous = Number(job.error?.match(/^attachment_retry:(\d+)$/)?.[1] ?? 0);
 		const permanent = error instanceof Error && error.name === "MissingAttachmentError";

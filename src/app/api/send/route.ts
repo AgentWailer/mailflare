@@ -7,9 +7,17 @@ import { getUndoSeconds, parseSendRequest } from "./utils";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { getSendErrorStatus } from "./error-utils";
 import { getDb } from "@/db";
-import { agentDraftMetadata, messages } from "@/db/schema";
+import { agentDraftMetadata, attachmentUploads, messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { loadMessageAttachmentContents, MissingAttachmentError } from "@/lib/email/attachments";
+import { listLinkedReferenceIds, loadMessageAttachmentContents, MissingAttachmentError } from "@/lib/email/attachments";
+import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
+import { getFilesOrigin } from "@/lib/email/large-file-policy";
+import { normalizeExpiryDays } from "@/lib/email/shared-links-utils";
+import { LinksUnavailableError } from "@/lib/email/linked-attachments";
+import { planCloudflareAttachments } from "@/lib/email/linked-attachments-utils";
+import { toLinkLocale } from "@/lib/email/link-block-utils";
+import { getOutboundProviderConfig } from "@/lib/email/outbound-provider";
+import { getRequestLocale } from "@/lib/i18n/server";
 import { userOwnsDraft } from "@/app/api/drafts/utils";
 import { DeliveryOutcomeError } from "@/lib/email/send-errors";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
@@ -30,7 +38,7 @@ export async function POST(request: Request) {
 		const tooLarge = error instanceof RequestBodyTooLargeError;
 		return NextResponse.json({ error: tooLarge ? "Request body is too large" : "Invalid send request" }, { status: tooLarge ? 413 : 400 });
 	}
-	const { attachments = [], draftId, undoSeconds, ...fields } = input;
+	const { attachments = [], draftId, undoSeconds, linkExpiryDays, ...fields } = input;
 	const parsed = sendEmailSchema.omit({ attachments: true }).safeParse(fields);
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
@@ -39,6 +47,8 @@ export async function POST(request: Request) {
 	// Files already stored on the draft (a forwarded message's attachments) ride
 	// along with whatever the composer uploaded in this request.
 	let sourceDraft: { id: string; rawR2Key: string | null } | null = null;
+	let linkedAttachmentIds: string[] = [];
+	let linkedReferenceIds: string[] = [];
 	try {
 		if (draftId) {
 			const db = getDb(env);
@@ -48,8 +58,19 @@ export async function POST(request: Request) {
 			}
 			const [agent] = await db.select({ draftId: agentDraftMetadata.draftId }).from(agentDraftMetadata).where(eq(agentDraftMetadata.draftId, draftId)).limit(1);
 			if (agent) return NextResponse.json({ error: "Review and confirm this AI draft before sending" }, { status: 409 });
-			attachments.push(...(await loadMessageAttachmentContents(env, draftId)));
+			const [pending] = await db.select({ id: attachmentUploads.id }).from(attachmentUploads).where(eq(attachmentUploads.messageId, draftId)).limit(1);
+			if (pending) return NextResponse.json({ code: "UPLOAD_PENDING", error: "A file is still uploading" }, { status: 409 });
+			// What this request carries takes its share of the in-memory budget first; the draft's files
+			// that do not fit go as a link and are never read.
+			const requestBytes = attachments.reduce((total, file) => total + file.content.byteLength, 0);
+			const { contents, linked } = await loadMessageAttachmentContents(env, draftId, { budgetBytes: (await getOutboundAttachmentMaxMb(env)) * 1_000_000 - requestBytes });
+			attachments.push(...contents);
+			linkedAttachmentIds = linked;
+			linkedReferenceIds = await listLinkedReferenceIds(env, draftId);
 			sourceDraft = { id: draftId, rawR2Key: draft.rawR2Key };
+		}
+		if (!getFilesOrigin(env) && (linkedAttachmentIds.length || linkedReferenceIds.length || await cloudflareWouldLink(env, parsed.data, attachments))) {
+			return linksUnavailable();
 		}
 
 		// An undo window is a short scheduled send: the durable job waits, and
@@ -63,6 +84,9 @@ export async function POST(request: Request) {
 			...(undoWindow ? { undoSeconds: undoWindow } : {}),
 			attachments,
 			publicOrigin: new URL(request.url).origin,
+			...(sourceDraft ? { sourceDraftId: sourceDraft.id, linkedAttachmentIds, linkedReferenceIds } : {}),
+			linkExpiryDays: normalizeExpiryDays(linkExpiryDays),
+			linkLocale: toLinkLocale(await getRequestLocale().catch(() => "en")),
 		});
 		// The message is out (or waiting): its draft goes with it, here and not only when the browser
 		// asks afterwards. A second request for the same draft then finds none ("Draft not found")
@@ -82,6 +106,7 @@ export async function POST(request: Request) {
 			? { ...result, undoUntil: result.undoUntil.toISOString(), undoRemainingMs: Math.max(0, result.undoUntil.getTime() - Date.now()) }
 			: result);
 	} catch (err) {
+		if (err instanceof LinksUnavailableError) return linksUnavailable();
 		if (err instanceof MissingAttachmentError) return NextResponse.json({ error: err.message, code: "attachment_unavailable", filename: err.filename }, { status: 409 });
 		if (err instanceof DeliveryOutcomeError) return NextResponse.json({ error: err.message, code: err.code, ...(err.detail ? { detail: err.detail } : {}) }, { status: getSendErrorStatus(err.message) });
 		const message = err instanceof Error ? err.message : "Send failed";
@@ -89,4 +114,17 @@ export async function POST(request: Request) {
 		if (status >= 500) console.error("POST /api/send failed", { status, error: message });
 		return NextResponse.json({ error: message }, { status });
 	}
+}
+
+function linksUnavailable() {
+	return NextResponse.json({ code: "LINKS_UNAVAILABLE", error: "Large files cannot be sent as download links on this installation" }, { status: 409 });
+}
+
+/** Whether Cloudflare would have to link one of the in-memory files (over 3 MB, or past its 5 MiB message). */
+async function cloudflareWouldLink(env: CloudflareEnv, message: { from: string; subject: string; html?: string; text?: string }, attachments: Parameters<typeof planCloudflareAttachments>[0]) {
+	if (!attachments.length) return false;
+	let provider: Awaited<ReturnType<typeof getOutboundProviderConfig>>["provider"];
+	try { provider = (await getOutboundProviderConfig(env, message.from)).provider; }
+	catch { return false; } // A domain that cannot send is refused by sendEmail with its own reason.
+	return provider === "cloudflare" && planCloudflareAttachments(attachments, { ...message, headers: {} }).link.length > 0;
 }

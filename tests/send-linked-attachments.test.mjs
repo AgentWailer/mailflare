@@ -1,0 +1,235 @@
+// Files too large to attach go out as one download link, for every provider. Real routes, real sendEmail,
+// queue consumer and storage over local SQLite with the actual migrations; only the provider is a probe
+// whose name each test chooses. A "60 MB" file is a stored row of that declared size next to a tiny object:
+// the send path decides from the row, and the bucket throws if anything tries to read that object.
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+const root = process.cwd(), dir = mkdtempSync(join(root, 'node_modules', 'send-linked-attachments-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
+const auth = join(dir, 'auth.ts');
+writeFileSync(auth, 'export const requireUser=async()=>globalThis.__linkUser;export const getCurrentUser=requireUser;export const resolveCurrentUser=async()=>({user:globalThis.__linkUser});');
+// Route handlers read the language from the request's cookie, as next/headers gives it inside a request.
+const headersMock = join(dir, 'headers.ts');
+writeFileSync(headersMock, 'export const cookies=async()=>({get:name=>globalThis.__linkCookies?.[name]===undefined?undefined:{name,value:globalThis.__linkCookies[name]}});export const headers=async()=>new Headers(globalThis.__linkHeaders??{});');
+const mocks = {
+	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>({provider:globalThis.__linkProviderName});export const sendThroughProvider=async(_env,provider,message)=>{globalThis.__linkProvider.push({provider:provider.provider,...message});return {messageId:"<provider-1@example.test>"};};',
+	'@/lib/email/webhooks': 'export const dispatchWebhooks=async()=>{};',
+	'@/lib/mailboxes/audit': 'export const createAuditLog=async()=>{};',
+	'@/lib/contacts/gravatar': 'export const importGravatarAvatar=async()=>null;',
+};
+await build({
+	stdin: { contents: `
+		export {SqliteDatabase} from './server/runtime/sqlite-database';
+		export {applyMigrations} from './server/runtime/migrate';
+		export {POST as createDraft} from './src/app/api/drafts/route';
+		export {POST as sendRoute} from './src/app/api/send/route';
+		export {POST as cancelSchedule} from './src/app/api/messages/[messageId]/cancel-schedule/route';
+		export {processOutboundQueue} from './src/lib/email/send';
+	`, resolveDir: root },
+	outfile: join(dir, 'entry.mjs'), bundle: true, format: 'esm', platform: 'node', packages: 'external', tsconfig: 'tsconfig.json',
+	alias: { '@/lib/auth/cookies': auth, 'cloudflare:workers': './server/runtime/cloudflare-workers.ts', 'next/headers': headersMock, 'next/server': 'next/server.js' },
+	plugins: [{ name: 'no-external-delivery', setup(b) {
+		b.onResolve({ filter: /^@\/lib\/(email\/(outbound-provider|webhooks)|mailboxes\/audit|contacts\/gravatar)$/ }, args => ({ path: args.path, namespace: 'mock' }));
+		b.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ contents: mocks[args.path], loader: 'js' }));
+	} }],
+	logLevel: 'silent',
+});
+const app = await import(pathToFileURL(join(dir, 'entry.mjs')).href);
+
+const DAY = 24 * 60 * 60_000;
+const FILES_ORIGIN = 'https://files.example.test';
+
+async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = {}) {
+	const DB = new app.SqliteDatabase(':memory:');
+	t.after(() => DB.db.close());
+	await app.applyMigrations(DB, join(root, 'drizzle/migrations'));
+	DB.db.exec(`INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES('owner','owner@example.test','x','Owner','user',1);
+	INSERT INTO domains(id,user_id,hostname,zone_id,status,created_at) VALUES('domain','owner','example.test','zone','active',1);
+	INSERT INTO mailboxes(id,user_id,domain_id,local_part,type,created_at) VALUES('box','owner','domain','owner','personal',1);`);
+	const objects = new Map(), sent = [], queued = [], unreadable = new Set();
+	const env = {
+		DB, FILES_ORIGIN: filesOrigin,
+		OUTBOUND_QUEUE: { send: async (body, options) => { queued.push({ body, options }); } },
+		BUCKET: {
+			get: async key => {
+				if (unreadable.has(key)) throw new Error(`linked file read into memory: ${key}`);
+				return objects.has(key) ? { size: objects.get(key).byteLength, body: new Response(objects.get(key)).body, arrayBuffer: async () => objects.get(key).slice(0) } : null;
+			},
+			head: async key => objects.has(key) ? { size: objects.get(key).byteLength } : null,
+			put: async (key, value) => { objects.set(key, value instanceof Blob ? await value.arrayBuffer() : value); },
+			delete: async keys => { for (const key of [keys].flat()) objects.delete(key); },
+			list: async () => ({ objects: [], truncated: false }),
+		},
+	};
+	globalThis.__mailflareNodeEnv = env;
+	globalThis.__linkUser = { id: 'owner', role: 'user', email: 'owner@example.test' };
+	globalThis.__linkProvider = sent;
+	globalThis.__linkProviderName = provider;
+	globalThis.__linkCookies = {};
+	t.after(() => { for (const key of ['__mailflareNodeEnv', '__linkUser', '__linkProvider', '__linkProviderName', '__linkCookies']) delete globalThis[key]; });
+	const row = (sql, ...args) => DB.db.prepare(sql).get(...args);
+	let requests = 0;
+	const draft = async () => {
+		const created = await app.createDraft(post('/api/drafts', { ...fields, requestId: `c0ffee00-0000-4000-8000-${String(++requests).padStart(12, '0')}` }));
+		assert.equal(created.status, 200, JSON.stringify(await created.clone().json()));
+		return (await created.json()).draft.id;
+	};
+	// A stored file on the draft. `declared` is the size the row records; the object holds `bytes`.
+	const addFile = async (draftId, { id, filename, declared, bytes = 16, linkedRead = false }) => {
+		const r2Key = `attachments/${draftId}/${id}/${filename}`;
+		objects.set(r2Key, new Uint8Array(bytes).fill(7).buffer);
+		if (linkedRead) unreadable.add(r2Key);
+		DB.db.prepare(`INSERT INTO message_attachments(id,message_id,filename,content_type,size,disposition,r2_key,created_at) VALUES(?,?,?,?,?,'attachment',?,1)`)
+			.run(id, draftId, filename, 'application/octet-stream', declared ?? bytes, r2Key);
+		return r2Key;
+	};
+	return { DB, env, objects, sent, queued, row, draft, addFile };
+}
+
+const fields = { mailboxId: 'box', from: 'owner@example.test', to: 'maya@partner.test', cc: '', bcc: '', subject: 'Unterlagen', html: '<p>Anbei.</p>', text: 'Anbei.' };
+const post = (path, body) => new Request(`https://mailflare.test${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mailflare-Session': 'dev_synthetic' }, body: JSON.stringify(body) });
+const send = (draftId, extra = {}) => app.sendRoute(post('/api/send', { ...fields, to: ['maya@partner.test'], cc: undefined, bcc: undefined, draftId, ...extra }));
+const ok = async response => { assert.equal(response.status, 200, JSON.stringify(await response.clone().json())); return response.json(); };
+const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 60_000, `${label}: ${new Date(actual).toISOString()} vs ${new Date(expected).toISOString()}`);
+
+test('a 60 MB draft file is linked and never read', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	const { messageId } = await ok(await send(draftId));
+	assert.equal(f.sent.length, 1);
+	assert.equal(f.sent[0].attachments.length, 0, 'the provider gets no attachment');
+	assert.match(f.sent[0].html, /https:\/\/files\.example\.test\/d\/[A-Za-z0-9_-]{43}/);
+	assert.match(f.sent[0].text, /https:\/\/files\.example\.test\/d\/[A-Za-z0-9_-]{43}/);
+	assert.match(f.sent[0].html, /Video\.mp4/);
+	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
+	const links = f.DB.db.prepare('SELECT * FROM shared_links').all();
+	assert.equal(links.length, 1);
+	assert.equal(links[0].message_id, messageId);
+	near(links[0].expires_at * 1000, Date.now() + 30 * DAY, 'default expiry');
+	assert.deepEqual({ ...f.row('SELECT message_id, delivery FROM message_attachments WHERE id=?', 'att_big') }, { message_id: messageId, delivery: 'link' });
+	assert.equal(f.row('SELECT count(*) n FROM shared_link_files WHERE attachment_id=?', 'att_big').n, 1);
+	// The sent view shows the block too.
+	assert.match(f.row('SELECT html_body FROM messages WHERE id=?', messageId).html_body, /files\.example\.test\/d\//);
+});
+
+test('linkExpiryDays 7 gives an expiry 7 days after delivery', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	await ok(await send(draftId, { linkExpiryDays: 7 }));
+	near(f.row('SELECT expires_at FROM shared_links').expires_at * 1000, Date.now() + 7 * DAY, 'chosen expiry');
+});
+
+test('cloudflare: a 4 MB in-memory file next to a linked one joins the same link', async t => {
+	const f = await fixture(t, { provider: 'cloudflare' });
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	await f.addFile(draftId, { id: 'att_mid', filename: 'Scan.pdf', bytes: 4_000_000 });
+	await f.addFile(draftId, { id: 'att_small', filename: 'Note.txt', bytes: 1_000 });
+	const { messageId } = await ok(await send(draftId));
+	assert.deepEqual(f.sent[0].attachments.map(file => file.filename), ['Note.txt'], 'only the small file stays attached');
+	assert.equal(f.DB.db.prepare('SELECT count(*) n FROM shared_links').get().n, 1, 'one link for both');
+	const linked = f.DB.db.prepare(`SELECT a.filename FROM shared_link_files l JOIN message_attachments a ON a.id=l.attachment_id ORDER BY a.filename`).all().map(r => r.filename);
+	assert.deepEqual(linked, ['Scan.pdf', 'Video.mp4']);
+	assert.equal(f.row(`SELECT delivery FROM message_attachments WHERE message_id=? AND filename='Scan.pdf'`, messageId).delivery, 'link');
+	assert.match(f.sent[0].text, /Scan\.pdf/);
+	assert.match(f.sent[0].text, /Video\.mp4/);
+	const size = new TextEncoder().encode(f.sent[0].html + f.sent[0].text).byteLength + f.sent[0].attachments.reduce((n, a) => n + a.content.byteLength, 0);
+	assert.ok(size < 5 * 1024 * 1024, 'the message stays under 5 MiB');
+});
+
+test('resend: a 4 MB file stays attached', async t => {
+	const f = await fixture(t, { provider: 'resend' });
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_mid', filename: 'Scan.pdf', bytes: 4_000_000 });
+	await ok(await send(draftId));
+	assert.deepEqual(f.sent[0].attachments.map(file => [file.filename, file.content.byteLength]), [['Scan.pdf', 4_000_000]]);
+	assert.equal(f.DB.db.prepare('SELECT count(*) n FROM shared_links').get().n, 0);
+	assert.equal(f.sent[0].html, '<p>Anbei.</p>', 'the body is unchanged when nothing is linked');
+});
+
+test('undoSeconds 10 then cancel-schedule creates no shared_links row', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	const result = await ok(await send(draftId, { undoSeconds: 10 }));
+	assert.ok(result.undoUntil);
+	assert.equal(f.sent.length, 0);
+	const cancelled = await app.cancelSchedule(new Request(`https://mailflare.test/api/messages/${result.messageId}/cancel-schedule`, { method: 'POST' }), { params: Promise.resolve({ messageId: result.messageId }) });
+	assert.equal(cancelled.status, 200, JSON.stringify(await cancelled.clone().json()));
+	assert.equal(f.DB.db.prepare('SELECT count(*) n FROM shared_links').get().n, 0);
+	assert.equal(f.row('SELECT status FROM messages WHERE id=?', result.messageId).status, 'draft');
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, result.messageId, 'the moved file is on the restored draft');
+	assert.equal(f.sent.length, 0);
+});
+
+test('queue delivery after undo window links without loading the linked row', async t => {
+	const f = await fixture(t, { provider: 'cloudflare' });
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	await f.addFile(draftId, { id: 'att_small', filename: 'Note.txt', bytes: 1_000 });
+	const result = await ok(await send(draftId, { undoSeconds: 10, linkExpiryDays: 90 }));
+	assert.equal(f.queued.length, 1);
+	assert.equal(f.DB.db.prepare('SELECT count(*) n FROM shared_links').get().n, 0, 'no link while the message waits');
+	f.DB.db.prepare('UPDATE outbound_jobs SET scheduled_at=? WHERE message_id=?').run(Math.floor(Date.now() / 1000) - 1, result.messageId);
+	await app.processOutboundQueue(f.env, f.queued[0].body);
+	assert.equal(f.sent.length, 1);
+	assert.deepEqual(f.sent[0].attachments.map(file => file.filename), ['Note.txt']);
+	assert.match(f.sent[0].text, /files\.example\.test\/d\//);
+	assert.equal(f.row('SELECT status FROM messages WHERE id=?', result.messageId).status, 'sent');
+	near(f.row('SELECT expires_at FROM shared_links WHERE message_id=?', result.messageId).expires_at * 1000, Date.now() + 90 * DAY, 'expiry kept through the queue');
+});
+
+test('no FILES_ORIGIN with a 60 MB draft file is 409 LINKS_UNAVAILABLE and nothing is sent', async t => {
+	const f = await fixture(t, { filesOrigin: null });
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	const response = await send(draftId);
+	assert.equal(response.status, 409);
+	assert.equal((await response.json()).code, 'LINKS_UNAVAILABLE');
+	assert.equal(f.sent.length, 0);
+	assert.equal(f.row('SELECT status FROM messages WHERE id=?', draftId).status, 'draft', 'the draft stays');
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, draftId);
+	assert.equal(f.DB.db.prepare("SELECT count(*) n FROM messages WHERE status<>'draft'").get().n, 0);
+});
+
+test('a pending upload on the draft is 409 UPLOAD_PENDING and nothing is sent', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	f.DB.db.prepare(`INSERT INTO attachment_uploads(id,message_id,filename,content_type,size,r2_key,upload_id,part_size,fingerprint,created_at,updated_at) VALUES('up','${draftId}','Video.mp4','video/mp4',60000000,'attachments/${draftId}/up/Video.mp4','mp',67108864,'fp',1,1)`).run();
+	const response = await send(draftId);
+	assert.equal(response.status, 409);
+	assert.deepEqual(await response.json(), { code: 'UPLOAD_PENDING', error: 'A file is still uploading' });
+	assert.equal(f.sent.length, 0);
+});
+
+test('the body block is German when the request locale is de', async t => {
+	const f = await fixture(t);
+	globalThis.__linkCookies = { 'mailflare-locale': 'de' };
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video <1>.mp4', declared: 60_000_000, linkedRead: true });
+	await ok(await send(draftId));
+	assert.match(f.sent[0].text, /Video <1>\.mp4 \(60,0 MB\)/);
+	assert.match(f.sent[0].text, /herunterladen/i);
+	const year = new Date(Date.now() + 30 * DAY).getUTCFullYear();
+	const month = new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' }).format(new Date(Date.now() + 30 * DAY));
+	assert.match(f.sent[0].text, new RegExp(`${month} ${year}`));
+	assert.match(f.sent[0].html, /Video &lt;1&gt;\.mp4/, 'names are escaped in HTML');
+	assert.doesNotMatch(f.sent[0].html, /Video <1>/);
+});
+
+test('the draft is gone after send and the linked object still exists', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	const key = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	const { messageId } = await ok(await send(draftId));
+	assert.equal(f.row('SELECT count(*) n FROM messages WHERE id=?', draftId).n, 0, 'the draft is gone');
+	assert.ok(f.objects.has(key), 'the linked object survives the draft removal');
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, messageId);
+});
