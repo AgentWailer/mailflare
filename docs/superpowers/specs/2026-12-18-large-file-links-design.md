@@ -1,6 +1,6 @@
 # Large files as download links
 
-Status: design, 2026-12-18. Approved approach: extend Mailflare's own link path, no Google Drive.
+Status: implemented, 2026-12-19 (designed 2026-12-18). Approved approach: extend Mailflare's own link path, no Google Drive.
 
 ## Intent
 

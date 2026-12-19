@@ -177,6 +177,29 @@ authentication is unchanged. Compatible authentication responses can still
 contain a token, which the browser discards; this change reduces persistent
 credential exposure and does not make arbitrary injected scripts safe.
 
+## Files host (download links)
+
+Files too large to attach (over 25 MB, or whatever does not fit the message) are sent as a download link. The link points at a separate public host, for this installation `https://files.steffenvonlindern.de`.
+
+- The host is public, with no Cloudflare Access in front. The Worker serves only `GET /d/<token>` and `GET /d/<token>/<attachmentId>` there; every other path gets a plain `404`, decided in `worker.ts` before the app is called.
+- `FILES_ORIGIN` (a `vars` entry in `wrangler.jsonc`, `keep_vars` stays `true`) names the host. Without it the feature is off: the composer refuses large files with an explanation and `/api/send` answers `409 { code: "LINKS_UNAVAILABLE" }`. Other installations set their own host, in the dashboard or in `wrangler.jsonc`.
+- The host is a Workers custom domain on the `mailflare` Worker (`PUT /accounts/<id>/workers/domains`). **Order matters:** attach the domain only after production runs the code with the files-host routing and has `FILES_ORIGIN` set. Attached earlier, the whole app is reachable on that host without Access. Check the live version is the merge commit or newer first.
+- No Access application may cover the host. Check `GET /accounts/<id>/access/apps` before and after attaching it.
+- `FILES_RATE_LIMIT` (namespace `1003`, 60 per minute per client) is charged on page views and unknown tokens, not on file downloads.
+- The nightly cleanup at 02:40 UTC removes links ended more than 90 days ago (at most 500 per run) and abandoned uploads.
+- The Node/Docker runtime does not serve the files host.
+- Links made before this feature (`/api/shared-files/`) are not repaired. Their table and route stay until a later cleanup.
+
+Live check after a deploy:
+
+```bash
+curl -sI https://files.steffenvonlindern.de/                # 404, no cf-access redirect
+curl -sI https://files.steffenvonlindern.de/api/auth/me     # 404
+curl -s -o /dev/null -w '%{http_code}' https://mail.steffenvonlindern.de/   # 302 or 401: Access still in front
+```
+
+Then send a 60 MB file to a mailbox you own. An anonymous `curl -r 0-99 <file URL>` answers `206`, and a full download matches the `sha256` shown on the page.
+
 ## Routine maintenance and incident diagnosis
 
 - Review [upstream reports](upstream-maintenance.md). The weekly watcher has read-only
