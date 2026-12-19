@@ -33,6 +33,7 @@ await build({
 		export {GET as getDraft} from './src/app/api/drafts/[id]/route';
 		export {DELETE as deleteDraftAttachment} from './src/app/api/drafts/[id]/attachments/[attachmentId]/route';
 		export {deleteMessageWithObjects} from './src/lib/email/message-cleanup';
+		export {listLinkedReferenceIds} from './src/lib/email/attachments';
 		export {getDb} from './src/db';
 		export {handleFilesHostRequest} from './src/lib/files-host/handler';
 	`, resolveDir: root },
@@ -411,6 +412,19 @@ test('forwarding a forward carries its references over without copying', async t
 	assert.deepEqual(second.attachments.filter(file => file.linked).map(file => [file.id, file.sourceMessageId]), [['att_big', original.messageId]]);
 	assert.equal(f.objects.size, objectsBefore + 1, 'only Note.txt is copied again');
 	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE message_id=? AND attachment_id=?', second.id, 'att_big').n, 1);
+});
+
+test('a referenced file in the trash is not linked again: the forward sends without it, also with links off', async t => {
+	const f = await fixture(t);
+	const original = await sentOriginal(f);
+	const { draft } = await forward(original.messageId);
+	f.DB.db.prepare('UPDATE message_attachments SET trashed_at=1 WHERE id=?').run('att_big');
+	assert.deepEqual(await app.listLinkedReferenceIds(f.env, draft.id), []);
+	f.env.FILES_ORIGIN = null;
+	const { messageId } = await ok(await send(draft.id));
+	assert.deepEqual(f.sent[0].attachments.map(file => file.filename), ['Note.txt']);
+	assert.doesNotMatch(f.sent[0].text, /Video\.mp4/);
+	assert.equal(f.row('SELECT count(*) n FROM shared_links WHERE message_id=?', messageId).n, 0);
 });
 
 test('removing a reference from a forward draft leaves the original untouched', async t => {

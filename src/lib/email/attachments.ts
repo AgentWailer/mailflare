@@ -265,9 +265,11 @@ export async function loadMessageAttachmentContents(
 	return { contents, linked: rows.filter((row) => linked.has(row.id)).map((row) => row.id) };
 }
 
-/** Attachment ids a message references without owning them (a forward's linked files). */
+/** Attachment ids a message references without owning them (a forward's linked files), leaving out trashed files. */
 export async function listLinkedReferenceIds(env: CloudflareEnv, messageId: string): Promise<string[]> {
-	const rows = await getDb(env).select({ attachmentId: messageLinkedFiles.attachmentId }).from(messageLinkedFiles).where(eq(messageLinkedFiles.messageId, messageId));
+	const rows = await getDb(env).select({ attachmentId: messageLinkedFiles.attachmentId }).from(messageLinkedFiles)
+		.innerJoin(messageAttachments, eq(messageLinkedFiles.attachmentId, messageAttachments.id))
+		.where(and(eq(messageLinkedFiles.messageId, messageId), isNull(messageAttachments.trashedAt)));
 	return rows.map((row) => row.attachmentId);
 }
 
