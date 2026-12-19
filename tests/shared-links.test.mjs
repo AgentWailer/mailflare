@@ -68,6 +68,21 @@ test('ensureSharedLink is idempotent per message', async t => {
 	assert.equal(await app.getSharedLinkSummary(f.env, 'missing', 'https://files.example.test'), null);
 });
 
+test('the summary names each file\'s type, and the risk of a flagged one, so the reader can warn before a download', async t => {
+	const f = await fixture(t);
+	f.DB.db.exec(`INSERT INTO message_attachments(id,message_id,r2_key,filename,content_type,size,delivery,created_at) VALUES
+		('setup','sent','attachments/sent/setup','Setup.exe','application/octet-stream',40000000,'link',1),
+		('archive','sent','attachments/sent/archive','Fotos.zip','application/zip',90000000,'link',1);`);
+	await app.ensureSharedLink(f.env, { messageId: 'sent', userId: 'owner', attachmentIds: ['video', 'setup', 'archive'], expiryDays: 30 });
+	const files = Object.fromEntries((await app.getSharedLinkSummary(f.env, 'sent', 'https://files.example.test')).files.map(file => [file.attachmentId, file]));
+	assert.equal(files.video.type, 'video/mp4');
+	assert.equal(files.video.risk, undefined, 'a harmless file carries no risk');
+	assert.equal(files.setup.risk.level, 'blocked');
+	assert.deepEqual(files.setup.risk.reasons.map(reason => reason.code), ['runs-code']);
+	assert.equal(files.archive.risk.level, 'warning');
+	assert.deepEqual(files.archive.risk.reasons.map(reason => reason.code), ['archive'], 'an archive is checked when it is opened');
+});
+
 test('token is 43 base64url characters and unique over 1000 draws', () => {
 	const tokens = new Set();
 	for (let index = 0; index < 1000; index += 1) {

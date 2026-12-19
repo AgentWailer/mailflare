@@ -304,7 +304,8 @@ try {
 		assert.equal(await expiry.count(), 0, `${tag}: the sent message's choice is gone with it`);
 
 		// 5. The sent message's link card: link icon, valid until the chosen day, no downloads yet, copy and end.
-		const sharedLink = { url: 'https://files.lumen.test/d/token', expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(), revokedAt: null, files: [{ attachmentId: 'att_up1', messageId: 'sent-1', filename: 'Urlaub.mov', size: VIDEO, downloadCount: 0 }] };
+		const sharedLink = { url: 'https://files.lumen.test/d/token', expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(), revokedAt: null, files: [{ attachmentId: 'att_up1', messageId: 'sent-1', filename: 'Urlaub.mov', type: 'video/quicktime', size: VIDEO, downloadCount: 0 },
+			{ attachmentId: 'att_setup', messageId: 'original-1', filename: 'Setup.exe', type: 'application/octet-stream', size: 40_000_000, downloadCount: 0, risk: { level: 'blocked', reasons: [{ code: 'runs-code', extension: 'exe' }] } }] };
 		await page.addInitScript(value => { window.__sharedLink = value; }, sharedLink);
 		await page.goto(origin + '/?sent=1' + (dark ? '&dark=1' : ''));
 		const card = page.locator('[data-shared-link-state]');
@@ -313,6 +314,20 @@ try {
 		assert(await card.locator('svg.lucide-link-2, svg.lucide-link2').count() >= 1, `${tag}: link icon`);
 		assert.match(await card.innerText(), /Downloadlink gültig bis/);
 		assert.match(await card.innerText(), /0-mal heruntergeladen/);
+		// A harmless file downloads directly; a flagged one opens the attachment viewer, whose warning must be agreed to
+		// first, and downloads from the message that owns it (the original of a forward).
+		assert.equal(await card.getByRole('link', { name: /Urlaub\.mov/ }).getAttribute('href'), '/api/messages/sent-1/attachments/att_up1');
+		assert.equal(await card.getByRole('link', { name: /Setup\.exe/ }).count(), 0, `${tag}: no direct download of a flagged file`);
+		await card.getByRole('button', { name: /Setup\.exe/ }).click();
+		const viewer = page.locator('[data-attachment-viewer]');
+		await viewer.locator('[role="alert"][data-attachment-risk="blocked"]').waitFor();
+		const downloads = role => viewer.getByRole(role, { name: de['attachment.download'], exact: true });
+		assert.equal(await downloads('link').count(), 0, `${tag}: no download before the agreement`);
+		assert.ok(await downloads('button').evaluateAll(buttons => buttons.length > 0 && buttons.every(button => button.disabled)));
+		await viewer.getByLabel(de['attachment.risk.acknowledge']).check();
+		assert.deepEqual([...new Set(await downloads('link').evaluateAll(links => links.map(link => link.getAttribute('href'))))], ['/api/messages/original-1/attachments/att_setup?download=1&acknowledge=1']);
+		await page.keyboard.press('Escape');
+		await viewer.waitFor({ state: 'detached' });
 		await card.getByRole('button', { name: de['sharedLink.copy'], exact: true }).click();
 		await card.getByText(de['sharedLink.copied'], { exact: true }).waitFor();
 		assert.equal(await page.evaluate(() => navigator.clipboard.readText()), sharedLink.url);
@@ -336,7 +351,7 @@ try {
 		release('part:Abschied.mov:1');
 
 		assert.deepEqual(errors, [], `${tag}: page errors`);
-		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, failedHolds: true, resumed: true, cancelDeletes: true, cancelHoldsSend: true, cancelBeforeStart: true, cancelDuringComplete: true, retryDiscardsEarlier: true, removeDoneHoldsSend: true, refusedRemoveRestores: true, doubleClickOnce: true, lateCompleteStaysRemoving: true, closeDiscards: true, expiry: 7, linkCard: true }));
+		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, failedHolds: true, resumed: true, cancelDeletes: true, cancelHoldsSend: true, cancelBeforeStart: true, cancelDuringComplete: true, retryDiscardsEarlier: true, removeDoneHoldsSend: true, refusedRemoveRestores: true, doubleClickOnce: true, lateCompleteStaysRemoving: true, closeDiscards: true, expiry: 7, linkCard: true, flaggedLinkedFileWarns: true }));
 		await context.close();
 	}
 } finally {

@@ -2,22 +2,25 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Link2 } from "lucide-react";
+import type { MessageAttachment } from "@/app/(dashboard)/inbox/[messageId]/types";
 import { confirmDialog } from "@/components/confirm-dialog";
 import { useLanguage } from "@/components/language-provider";
+import { MessageAttachmentViewer } from "@/components/message-attachment-viewer";
 import { formatAttachmentSize } from "@/app/(dashboard)/inbox/[messageId]/utils";
 import { authFetch } from "@/lib/auth/client";
 import { invalidateMessageDetails } from "@/lib/messages/detail-cache";
 import { formatUserDate } from "@/lib/time/utils";
 import { cn } from "@/lib/utils";
 import type { SharedLinkFilesProps, SharedLinkView } from "./shared-link-types";
-import { getSharedLinkState, linkedFileHref } from "./shared-link-utils";
+import { getSharedLinkState, linkedFileHref, toViewerAttachment } from "./shared-link-utils";
 
 const COPIED_MS = 2000;
 
 /**
  * The files a sent message delivered as a download link, with how often each was downloaded, how long
  * the link lasts, and the actions to copy or end it. The files still download here through the
- * signed-in attachment route; only the public link ends.
+ * signed-in attachment route; only the public link ends. A flagged file opens in the attachment viewer,
+ * whose warning must be agreed to before it downloads, as for an attachment card.
  */
 export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLinkFilesProps) {
 	const { t } = useLanguage();
@@ -28,6 +31,7 @@ export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLink
 	const [manualCopy, setManualCopy] = useState(false);
 	const [ending, setEnding] = useState(false);
 	const [endFailed, setEndFailed] = useState(false);
+	const [preview, setPreview] = useState<MessageAttachment | null>(null);
 	const copiedTimer = useRef<number | null>(null);
 	useEffect(() => () => { if (copiedTimer.current) window.clearTimeout(copiedTimer.current); }, []);
 	const state = getSharedLinkState({ expiresAt: sharedLink.expiresAt, revokedAt });
@@ -78,19 +82,23 @@ export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLink
 		<div className={cn("text-xs", className)} data-shared-link-state={state}>
 			{sharedLink.files.length > 0 && (
 				<ul className="flex flex-wrap gap-2">
-					{sharedLink.files.map((file) => (
-						<li key={file.attachmentId} className="min-w-0 max-w-full">
-							<a
-								href={linkedFileHref(file)}
-								className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-neutral-700 hover:bg-neutral-50"
-							>
-								<Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-								<span className="max-w-48 truncate">{file.filename}</span>
-								<span className="shrink-0 text-neutral-500">{formatAttachmentSize(file.size)}</span>
-								<span className="shrink-0 text-neutral-500">· {t("sharedLink.downloads", { count: file.downloadCount })}</span>
-							</a>
-						</li>
-					))}
+					{sharedLink.files.map((file) => {
+						const fileClass = "inline-flex max-w-full items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-left text-neutral-700 hover:bg-neutral-50";
+						const content = <>
+							<Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+							<span className="max-w-48 truncate">{file.filename}</span>
+							<span className="shrink-0 text-neutral-500">{formatAttachmentSize(file.size)}</span>
+							<span className="shrink-0 text-neutral-500">· {t("sharedLink.downloads", { count: file.downloadCount })}</span>
+							{file.risk && <span data-attachment-risk={file.risk.level} className={cn("shrink-0 font-medium", file.risk.level === "blocked" ? "text-red-700" : "text-amber-800")}>· {t("attachment.risk.flagged")}</span>}
+						</>;
+						return (
+							<li key={file.attachmentId} className="min-w-0 max-w-full">
+								{file.risk
+									? <button type="button" onClick={() => setPreview(toViewerAttachment(file))} className={fileClass}>{content}</button>
+									: <a href={linkedFileHref(file)} className={fileClass}>{content}</a>}
+							</li>
+						);
+					})}
 				</ul>
 			)}
 			<div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-neutral-600">
@@ -118,6 +126,12 @@ export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLink
 				</label>
 			)}
 			{endFailed && <p role="alert" className="mt-1 text-red-700">{t("sharedLink.endFailed")}</p>}
+			<MessageAttachmentViewer
+				attachment={preview}
+				messageId={preview?.messageId ?? messageId}
+				open={preview !== null}
+				onOpenChange={(open) => { if (!open) setPreview(null); }}
+			/>
 		</div>
 	);
 }

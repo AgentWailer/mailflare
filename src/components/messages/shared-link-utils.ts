@@ -1,3 +1,4 @@
+import type { MessageAttachment } from "@/app/(dashboard)/inbox/[messageId]/types";
 import type { SharedLinkState, SharedLinkView } from "./shared-link-types";
 
 /** Ended wins over expired: the sender ended it on purpose. */
@@ -9,6 +10,12 @@ export function getSharedLinkState(link: Pick<SharedLinkView, "expiresAt" | "rev
 /** The signed-in download goes through the message that owns the file, which for a forward is the original. */
 export function linkedFileHref(file: SharedLinkView["files"][number]): string {
 	return `/api/messages/${encodeURIComponent(file.messageId)}/attachments/${encodeURIComponent(file.attachmentId)}`;
+}
+
+/** A linked file as the attachment viewer takes it, so a flagged one is downloaded through its warning, from the message that owns it. */
+export function toViewerAttachment(file: SharedLinkView["files"][number]): MessageAttachment {
+	return { id: file.attachmentId, messageId: file.messageId, filename: file.filename, type: file.type ?? "application/octet-stream", size: file.size,
+		disposition: "attachment", contentId: null, ...(file.risk ? { risk: file.risk } : {}) };
 }
 
 /** The message's own attachments that are not part of its link; linked ones are listed with the link. */

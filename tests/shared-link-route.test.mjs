@@ -98,7 +98,7 @@ test('GET returns url, expiry and counts for the owner', async t => {
 	assert.equal(sharedLink.expiresAt, f.sentLink.expiresAt.toISOString());
 	assert.ok(Math.abs(new Date(sharedLink.expiresAt).getTime() - (Date.now() + 30 * DAY)) < 60_000);
 	assert.equal(sharedLink.revokedAt, null);
-	assert.deepEqual(sharedLink.files, [{ attachmentId: 'video', messageId: 'sent', filename: 'Video.mp4', size: 60000000, downloadCount: 3 }]);
+	assert.deepEqual(sharedLink.files, [{ attachmentId: 'video', messageId: 'sent', filename: 'Video.mp4', type: 'video/mp4', size: 60000000, downloadCount: 3 }]);
 
 	// A forward's referenced file names the message that owns it, so the reader downloads it from there.
 	const forwarded = await (await getLink('forward')).json();

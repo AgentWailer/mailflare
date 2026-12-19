@@ -2,6 +2,7 @@ import { and, eq, exists, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { mailboxes, messageAttachments, messageLinkedFiles, messages, sharedLinkFiles, sharedLinks } from "@/db/schema";
 import { getEmailAddress } from "@/lib/email/address";
+import { assessAttachmentRisk } from "@/lib/email/attachment-risk";
 import { newId } from "@/lib/ids";
 import { getFilesOrigin } from "./large-file-policy";
 import { newLinkToken, normalizeExpiryDays, sharedLinkUrl } from "./shared-links-utils";
@@ -112,6 +113,7 @@ export async function getSharedLinkSummaries(env: LinkEnv, messageIds: string[],
 			attachmentId: messageAttachments.id,
 			messageId: messageAttachments.messageId,
 			filename: messageAttachments.filename,
+			type: messageAttachments.contentType,
 			size: messageAttachments.size,
 			downloadCount: sharedLinkFiles.downloadCount,
 		})
@@ -124,8 +126,12 @@ export async function getSharedLinkSummaries(env: LinkEnv, messageIds: string[],
 				url: sharedLinkUrl(origin, link.token),
 				expiresAt: link.expiresAt,
 				revokedAt: link.revokedAt,
-				files: files.filter(file => file.linkId === link.id)
-					.map(file => ({ attachmentId: file.attachmentId, messageId: file.messageId, filename: file.filename, size: file.size, downloadCount: file.downloadCount })),
+				files: files.filter(file => file.linkId === link.id).map(file => {
+					// Judged from the name and type, as the attachment list does; an archive's contents are read when it is opened.
+					const risk = assessAttachmentRisk({ filename: file.filename, type: file.type });
+					return { attachmentId: file.attachmentId, messageId: file.messageId, filename: file.filename, type: file.type, size: file.size,
+						downloadCount: file.downloadCount, ...(risk.level === "ok" ? {} : { risk }) };
+				}),
 			});
 		}
 	}
