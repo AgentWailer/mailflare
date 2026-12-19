@@ -202,15 +202,18 @@ export async function sendEmail(
 					.where(and(inArray(messageAttachments.id, linkedAttachmentIds), eq(messageAttachments.messageId, input.sourceDraftId!))),
 				// Only the rows that did move, so a draft another send emptied first gets no reference.
 				db.insert(messageLinkedFiles).select(db.select({ messageId: sql<string>`${input.sourceDraftId!}`.as("message_id"), attachmentId: messageAttachments.id,
-					createdAt: linkedAt.as("created_at"), kind: sql<"pending">`'pending'`.as("kind"), viaMessageId: sql<string>`${messageId}`.as("via_message_id") })
+					createdAt: linkedAt.as("created_at"), kind: sql<"pending">`'pending'`.as("kind"), viaMessageId: sql<string>`${messageId}`.as("via_message_id"),
+					priorKind: sql<"recovery">`'recovery'`.as("prior_kind") })
 					.from(messageAttachments).where(and(inArray(messageAttachments.id, linkedAttachmentIds), eq(messageAttachments.messageId, messageId)))).onConflictDoNothing(),
 			] : []),
 			...(linkedReferenceIds.length ? [
 				// Only references no other send of the draft holds; a forward's stays a forward's.
 				db.insert(messageLinkedFiles).select(db.select({ messageId: sql<string>`${messageId}`.as("message_id"), attachmentId: messageLinkedFiles.attachmentId, createdAt: linkedAt.as("created_at"),
-					kind: sql<"forward" | "recovery">`case when ${messageLinkedFiles.kind} = 'forward' then 'forward' else 'recovery' end`.as("kind"), viaMessageId: sql<string | null>`null`.as("via_message_id") })
+					kind: sql<"forward" | "recovery">`case when ${messageLinkedFiles.kind} = 'forward' then 'forward' else 'recovery' end`.as("kind"), viaMessageId: sql<string | null>`null`.as("via_message_id"),
+					priorKind: sql<null>`null`.as("prior_kind") })
 					.from(messageLinkedFiles).where(and(inArray(messageLinkedFiles.attachmentId, linkedReferenceIds), eq(messageLinkedFiles.messageId, input.sourceDraftId!), ne(messageLinkedFiles.kind, "pending")))).onConflictDoNothing(),
-				db.update(messageLinkedFiles).set({ kind: "pending", viaMessageId: messageId })
+				db.update(messageLinkedFiles).set({ kind: "pending", viaMessageId: messageId,
+					priorKind: sql<"forward" | "recovery">`case when ${messageLinkedFiles.kind} = 'forward' then 'forward' else 'recovery' end` })
 					.where(and(inArray(messageLinkedFiles.attachmentId, linkedReferenceIds), eq(messageLinkedFiles.messageId, input.sourceDraftId!), ne(messageLinkedFiles.kind, "pending"))),
 			] : []),
 			db.insert(outboundJobs).values({

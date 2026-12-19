@@ -36,6 +36,7 @@ CREATE TABLE `message_linked_files` (
 	`created_at` integer NOT NULL,
 	`kind` text DEFAULT 'forward' NOT NULL,
 	`via_message_id` text,
+	`prior_kind` text,
 	PRIMARY KEY(`message_id`, `attachment_id`),
 	FOREIGN KEY (`message_id`) REFERENCES `messages`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`attachment_id`) REFERENCES `message_attachments`(`id`) ON UPDATE no action ON DELETE cascade,

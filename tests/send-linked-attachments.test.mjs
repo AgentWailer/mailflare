@@ -959,3 +959,24 @@ test('a second send whose check ran before the first send published is refused b
 	await ok(await first);
 	assert.equal(f.sent.length, 1, 'exactly one provider call');
 });
+
+// R4-1. Send A times out and keeps the file; retry B times out while its status write fails; B is deleted for good;
+// C goes out from the draft. Deleting A must not end C's download.
+test('a retry deleted after its unrecorded unknown outcome leaves the draft a recovery: deleting the first leftover keeps the sent link', async t => {
+	const f = await fixture(t);
+	const { draftId, key, leftover: a } = await unknownThenDraft(f);
+	const outage = failWritesAfterProviderFailure(f);
+	globalThis.__linkSendFailures = 1;
+	assert.equal((await send(draftId)).status, 500, 'retry B times out');
+	assert.ok(outage.down, 'and its status write fails');
+	outage.down = false;
+	const b = f.row("SELECT m.id FROM messages m JOIN outbound_jobs j ON j.message_id=m.id WHERE j.status='sending'").id;
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), b, null);
+	const { messageId: c } = await ok(await send(draftId));
+	f.unreadable.delete(key);
+	const token = linkToken(f, c);
+	assert.equal((await filesGet(f.env, `/d/${token}/att_big`)).status, 200, 'C\'s download before A is deleted');
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), a, null);
+	assert.ok(f.objects.has(key), 'the object survives deleting A');
+	assert.equal((await filesGet(f.env, `/d/${token}/att_big`)).status, 200, 'C\'s download after A is deleted');
+});

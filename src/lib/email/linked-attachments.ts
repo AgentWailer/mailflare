@@ -1,5 +1,4 @@
-import { and, eq, exists, gt, inArray, isNull, ne, notExists, or, sql, type SQL } from "drizzle-orm";
-import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
+import { and, eq, exists, gt, inArray, isNull, ne, notExists, or, sql } from "drizzle-orm";
 import { getDb, type AppDatabase } from "@/db";
 import { messageAttachments, messageLinkedFiles, messages, outboundJobs, sharedLinks } from "@/db/schema";
 import type { AttachmentContent } from "./attachment-types";
@@ -94,25 +93,19 @@ export async function prepareLinkedAttachments(
 }
 
 /**
- * The kind a draft's "pending" reference goes back to once the send `via` (an id, or the via column) no longer holds
- * the file: "forward" when that send carried it as a forward's file, "recovery" when that send owns it (the row moved
- * there) or carried it as a recovery. With that send gone there is no trace left, and "forward" is never taken over.
+ * The kind a draft's "pending" reference goes back to: the one written with it ("recovery" for a file the send took
+ * from the draft or carried as a recovery, "forward" for a forward's), also once that send has been deleted.
  */
-function settledKind(via: SQL | SQLiteColumn | string) {
-	const file = messageLinkedFiles.attachmentId;
-	return sql<"forward" | "recovery">`case
-		when exists (select 1 from message_linked_files c where c.message_id = ${via} and c.attachment_id = ${file} and c.kind = 'forward') then 'forward'
-		when exists (select 1 from message_attachments a where a.id = ${file} and a.message_id = ${via}) then 'recovery'
-		when exists (select 1 from message_linked_files c where c.message_id = ${via} and c.attachment_id = ${file}) then 'recovery'
-		else 'forward' end`;
+function settledKind() {
+	return sql<"forward" | "recovery">`coalesce(${messageLinkedFiles.priorKind}, 'recovery')`;
 }
 
 /**
  * The statement that, once the send `messageId` may have gone out but is not confirmed, lets its draft go again: the
- * draft's references pending on that send take their kind back ("recovery" for the files that send now owns).
+ * draft's references pending on that send take their kind back.
  */
 export function releaseDraftReferences(db: AppDatabase, draftId: string, messageId: string) {
-	return db.update(messageLinkedFiles).set({ kind: settledKind(messageId), viaMessageId: null })
+	return db.update(messageLinkedFiles).set({ kind: settledKind(), viaMessageId: null, priorKind: null })
 		.where(and(eq(messageLinkedFiles.messageId, draftId), eq(messageLinkedFiles.kind, "pending"), eq(messageLinkedFiles.viaMessageId, messageId)));
 }
 
@@ -134,7 +127,7 @@ export async function settleDraftReferences(env: CloudflareEnv, draftId: string,
 	const holding = waiting.some((row) => row.via && row.status && (row.status === "sent" || row.status === "draft" || jobs.some((job) => job.messageId === row.via &&
 		(job.status === "queued" || job.status === "sent" || (job.status === "sending" && job.updatedAt > uncertainBefore)))));
 	if (holding) throw new Error("This draft was already sent");
-	await db.update(messageLinkedFiles).set({ kind: settledKind(messageLinkedFiles.viaMessageId), viaMessageId: null })
+	await db.update(messageLinkedFiles).set({ kind: settledKind(), viaMessageId: null, priorKind: null })
 		.where(and(eq(messageLinkedFiles.messageId, draftId), eq(messageLinkedFiles.kind, "pending"),
 			or(isNull(messageLinkedFiles.viaMessageId), inArray(messageLinkedFiles.viaMessageId, sends))));
 }
@@ -188,7 +181,7 @@ export function takeOverRecoveredLinkedFiles(db: AppDatabase, messageId: string,
 		// Before the move, while the old owner is still on the row.
 		db.insert(messageLinkedFiles).select(db.select({ messageId: messageAttachments.messageId, attachmentId: messageAttachments.id,
 			createdAt: sql<Date>`${Math.floor(Date.now() / 1000)}`.as("created_at"), kind: sql<"forward">`'forward'`.as("kind"),
-			viaMessageId: sql<string | null>`null`.as("via_message_id") }).from(messageAttachments).where(takeable)).onConflictDoNothing(),
+			viaMessageId: sql<string | null>`null`.as("via_message_id"), priorKind: sql<null>`null`.as("prior_kind") }).from(messageAttachments).where(takeable)).onConflictDoNothing(),
 		db.update(messageAttachments).set({ messageId, delivery: "link" }).where(takeable),
 		// The message owns them now; a message never also references its own file.
 		db.delete(messageLinkedFiles).where(and(eq(messageLinkedFiles.messageId, messageId), inArray(messageLinkedFiles.attachmentId, owned))),

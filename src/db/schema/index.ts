@@ -465,6 +465,7 @@ export const sharedLinkFiles = sqliteTable(
  * came from and whether a send may take the file over:
  * - "forward": a forward's (or the sent copy of one). Never taken over.
  * - "pending": a draft's while a send of it (`viaMessageId`) holds the file; the draft is not sent again meanwhile.
+ *   `priorKind` is the kind it goes back to when that send settles without going out, also once that send is deleted.
  * - "recovery": a draft's (or its resend's) whose send failed or has an unknown outcome. A resend that is certainly
  *   out takes the file over from that leftover.
  */
@@ -476,6 +477,7 @@ export const messageLinkedFiles = sqliteTable(
 		createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
 		kind: text("kind", { enum: ["forward", "pending", "recovery"] }).notNull().default("forward"),
 		viaMessageId: text("via_message_id").references(() => messages.id, { onDelete: "set null" }),
+		priorKind: text("prior_kind", { enum: ["forward", "recovery"] }),
 	},
 	(t) => [
 		primaryKey({ columns: [t.messageId, t.attachmentId] }),
