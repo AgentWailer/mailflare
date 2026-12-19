@@ -1,9 +1,8 @@
 import { and, eq, gt, isNull, lt, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { attachmentUploads, messageAttachments } from "@/db/schema";
-import { MAX_ATTACHMENT_SIZE } from "@/lib/email/attachments";
 import type { AttachmentMetadata } from "@/lib/email/attachment-types";
-import { LINK_FILE_MAX_COUNT, LINK_MESSAGE_MAX_BYTES } from "@/lib/email/large-file-policy";
+import { LINK_FILE_MAX_COUNT, LINK_MESSAGE_MAX_BYTES, LINK_UPLOAD_THRESHOLD_BYTES } from "@/lib/email/large-file-policy";
 
 type PendingUpload = Pick<typeof attachmentUploads.$inferSelect, "id" | "r2Key" | "uploadId">;
 
@@ -42,14 +41,14 @@ export async function abortAbandonedUploads(env: CloudflareEnv, olderThan: Date)
 }
 
 /**
- * Files of a draft that can only go as links: stored files over the attachment cap and pending uploads.
- * Files at or under the cap are left out, since they may still be sent as attachments.
+ * The large files of a draft: stored files over the upload threshold (finished uploads among them) and pending
+ * uploads. Files at or under the threshold are left out, since they may still be sent as attachments.
  */
 async function getDraftLinkedUsage(env: CloudflareEnv, messageId: string, excludeUploadId?: string): Promise<{ bytes: number; count: number }> {
 	const db = getDb(env);
 	const usage = { total: sql<number>`coalesce(sum(size), 0)`, count: sql<number>`count(*)` };
 	const [stored] = await db.select(usage).from(messageAttachments)
-		.where(and(eq(messageAttachments.messageId, messageId), isNull(messageAttachments.trashedAt), gt(messageAttachments.size, MAX_ATTACHMENT_SIZE)));
+		.where(and(eq(messageAttachments.messageId, messageId), isNull(messageAttachments.trashedAt), gt(messageAttachments.size, LINK_UPLOAD_THRESHOLD_BYTES)));
 	const [pending] = await db.select(usage).from(attachmentUploads)
 		.where(and(eq(attachmentUploads.messageId, messageId), excludeUploadId ? ne(attachmentUploads.id, excludeUploadId) : undefined));
 	return { bytes: Number(stored?.total ?? 0) + Number(pending?.total ?? 0), count: Number(stored?.count ?? 0) + Number(pending?.count ?? 0) };

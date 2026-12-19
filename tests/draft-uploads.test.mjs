@@ -230,6 +230,25 @@ test('the 21st large file of a draft is 413', async t => {
 	assert.deepEqual(f.pendingParts(), []);
 });
 
+test('finished uploads between 8 and 25 MB count towards the 20 files and 10 GB of a draft', async t => {
+	const f = await fixture(t);
+	const stored = f.DB.db.prepare(`INSERT INTO message_attachments(id,message_id,filename,content_type,size,disposition,delivery,r2_key,created_at) VALUES(?,?,?,'video/mp4',?,'attachment','attached',?,1)`);
+	for (let index = 0; index < 20; index += 1) stored.run(`att_done${index}`, f.draftId, `Clip-${index}.mp4`, 9_000_000, `attachments/${f.draftId}/att_done${index}/Clip-${index}.mp4`);
+	const answer = await start(f.draftId, file);
+	assert.equal(answer.status, 413);
+	assert.equal((await answer.json()).error, 'Too many large files on this message');
+	f.DB.db.prepare(`DELETE FROM message_attachments WHERE id<>'att_done0'`).run();
+	f.DB.db.prepare(`UPDATE message_attachments SET size=15000000 WHERE id='att_done0'`).run();
+	stored.run('att_huge', f.draftId, 'Film.mp4', 9_990_000_000, `attachments/${f.draftId}/att_huge/Film.mp4`);
+	const over = await start(f.draftId, { ...file, size: 1_000_000, fingerprint: 'small' });
+	assert.equal(over.status, 413, 'the 15 MB file counts towards the 10 GB');
+	assert.equal((await over.json()).error, 'Linked files of this message exceed the limit');
+	// A file at or under 8 MB may still go attached and is left out.
+	f.DB.db.prepare(`UPDATE message_attachments SET size=8000000 WHERE id='att_done0'`).run();
+	assert.equal((await start(f.draftId, { ...file, size: 1_000_000, fingerprint: 'small' })).status, 200);
+	assert.equal(f.pendingParts().length, 1);
+});
+
 test('two uploads that each fit but together pass 10 GB: the second to complete is 413 and leaves nothing', async t => {
 	const f = await fixture(t);
 	const small = { ...file, name: 'Notiz.bin', size: 12_345, fingerprint: 'notiz' };
