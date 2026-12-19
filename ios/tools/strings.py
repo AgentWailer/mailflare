@@ -46,6 +46,8 @@ GERMAN = {
     "You have been signed out.": "Du wurdest abgemeldet.",
     "This no longer exists on the server.": "Das gibt es auf dem Server nicht mehr.",
     "Too many attempts. Try again in %lld seconds.": "Zu viele Versuche. Versuche es in %lld Sekunden noch einmal.",
+    "Download links are not set up on this server.": "Auf diesem Server sind Download-Links nicht eingerichtet.",
+    "This file is too large.": "Diese Datei ist zu groß.",
     "E-mail address or password is wrong.": "E-Mail-Adresse oder Passwort ist falsch.",
     "The server reported an error (%lld).": "Der Server hat einen Fehler gemeldet (%lld).",
     "The server answered in a way this version of the app does not understand.": "Der Server hat so geantwortet, dass diese Version der App es nicht versteht.",

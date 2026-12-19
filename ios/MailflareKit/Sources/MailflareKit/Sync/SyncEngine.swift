@@ -129,7 +129,7 @@ public actor SyncEngine {
 					message.serverDraftId = try await api.createDraft(message.payload, requestId: message.id)
 					try store.saveOutgoing(message)
 				}
-				try await api.send(message.payload, draftId: message.serverDraftId ?? "", attachments: message.attachments)
+				try await api.send(message.payload, draftId: message.serverDraftId ?? "", attachments: message.attachments, linkExpiryDays: message.linkExpiryDays)
 				countsOutdated = true
 				try finishOutgoing(message)
 			} catch {

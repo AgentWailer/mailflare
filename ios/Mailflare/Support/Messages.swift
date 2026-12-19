@@ -10,6 +10,8 @@ extension APIError {
 		case .signedOut: String(localized: "You have been signed out.")
 		case .notFound: String(localized: "This no longer exists on the server.")
 		case .rateLimited(let seconds): String(localized: "Too many attempts. Try again in \(seconds) seconds.")
+		case .linksUnavailable: String(localized: "Download links are not set up on this server.")
+		case .tooLarge(let message): message.isEmpty ? String(localized: "This file is too large.") : message
 		case .server(401, let message?) where message == "Invalid credentials": String(localized: "E-mail address or password is wrong.")
 		case .server(_, let message?): message
 		case .server(let status, nil): String(localized: "The server reported an error (\(status)).")

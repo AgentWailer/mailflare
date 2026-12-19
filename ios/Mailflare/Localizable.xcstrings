@@ -1249,6 +1249,22 @@
         }
       }
     },
+    "Download links are not set up on this server.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf diesem Server sind Download-Links nicht eingerichtet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download links are not set up on this server."
+          }
+        }
+      }
+    },
     "Draft": {
       "localizations": {
         "de": {
@@ -4429,6 +4445,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "This file is larger than 10 MB and cannot be attached."
+          }
+        }
+      }
+    },
+    "This file is too large.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Datei ist zu groß."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file is too large."
           }
         }
       }

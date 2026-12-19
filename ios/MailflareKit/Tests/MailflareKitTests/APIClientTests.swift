@@ -281,7 +281,7 @@ import Testing
 		try Data("hello".utf8).write(to: file)
 		defer { try? FileManager.default.removeItem(at: file) }
 		let sent = StubTransport.json(#"{"ok":true}"#)
-		try await client(sent).send(payload, draftId: "msg_1", attachments: [OutgoingAttachment(filename: "note.txt", type: "text/plain", file: file)])
+		try await client(sent).send(payload, draftId: "msg_1", attachments: [OutgoingAttachment(filename: "note.txt", type: "text/plain", file: file)], linkExpiryDays: nil)
 		let sendBody = try body(sent.requests.first)
 		#expect(sent.requests.first?.url?.path == "/api/send")
 		#expect(sendBody["draftId"] as? String == "msg_1")
@@ -291,12 +291,111 @@ import Testing
 		#expect(sendBody["mailboxId"] as? String == "box")
 		let attachments = try #require(sendBody["attachments"] as? [[String: String]])
 		#expect(attachments == [["filename": "note.txt", "type": "text/plain", "contentBase64": "aGVsbG8="]])
-		await #expect(throws: APIError.notFound) { try await client(.json(#"{"error":"Draft not found"}"#, status: 404)).send(payload, draftId: "gone", attachments: []) }
+		#expect(sendBody["linkExpiryDays"] == nil)
+		await #expect(throws: APIError.notFound) { try await client(.json(#"{"error":"Draft not found"}"#, status: 404)).send(payload, draftId: "gone", attachments: [], linkExpiryDays: nil) }
 
 		let patch = StubTransport.json(#"{"draft":{"id":"msg_1"}}"#)
 		try await client(patch).updateDraft(id: "msg_1", payload)
 		#expect(patch.requests.first?.httpMethod == "PATCH")
 		let book = StubTransport.json(#"{"recipients":[{"email":"anna@example.org","name":"Anna","sends":4,"lastSentAt":1,"lastSeenAt":null,"source":"manual"},{"email":"ben@example.org","name":null,"sends":1,"lastSentAt":null,"lastSeenAt":null,"source":null}]}"#)
 		#expect(try await client(book).recipients() == [RecipientCandidate(email: "anna@example.org", name: "Anna"), RecipientCandidate(email: "ben@example.org")])
+	}
+
+	// MARK: Uploads of large files
+
+	private func sentBody(_ transport: StubTransport) throws -> [String: Any] {
+		let data = try #require(transport.requests.first?.httpBody)
+		return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+	}
+
+	@Test func `startUpload posts the four fields and decodes the upload`() async throws {
+		let transport = StubTransport.json(#"{"id":"att_1","partSize":67108864,"parts":3,"uploaded":[1]}"#)
+		let start = try await client(transport).startUpload(draftId: "d1", name: "movie.mov", size: 150_000_000, contentType: "video/quicktime", fingerprint: "fp")
+		#expect(start == .upload(id: "att_1", partSize: 67_108_864, parts: 3, uploaded: [1]))
+		let request = try #require(transport.requests.first)
+		#expect(request.httpMethod == "POST")
+		#expect(request.url?.path == "/api/drafts/d1/uploads")
+		let sent = try sentBody(transport)
+		#expect(sent["name"] as? String == "movie.mov")
+		#expect(sent["size"] as? Int == 150_000_000)
+		#expect(sent["contentType"] as? String == "video/quicktime")
+		#expect(sent["fingerprint"] as? String == "fp")
+		#expect(sent.count == 4)
+	}
+
+	@Test func `an empty file is stored at once`() async throws {
+		let transport = StubTransport.json(#"{"attachment":{"id":"att_0","filename":"empty.txt"}}"#)
+		let start = try await client(transport).startUpload(draftId: "d1", name: "empty.txt", size: 0, contentType: "text/plain", fingerprint: "fp")
+		#expect(start == .stored(attachmentId: "att_0"))
+	}
+
+	@Test func `a missing link service and a file that is too large have their own errors`() async {
+		let off = StubTransport.json(#"{"error":"Download links are not set up","code":"LINKS_UNAVAILABLE"}"#, status: 409)
+		await #expect(throws: APIError.linksUnavailable) { try await client(off).startUpload(draftId: "d1", name: "a", size: 1, contentType: "x/y", fingerprint: "") }
+		let big = StubTransport.json(#"{"error":"File is too large"}"#, status: 413)
+		await #expect(throws: APIError.tooLarge("File is too large")) { try await client(big).startUpload(draftId: "d1", name: "a", size: 1, contentType: "x/y", fingerprint: "") }
+		// Any other 409 stays what it was.
+		let other = StubTransport.json(#"{"error":"Draft changed","code":"draft_changed"}"#, status: 409)
+		await #expect(throws: APIError.server(status: 409, message: "Draft changed")) { try await client(other).startUpload(draftId: "d1", name: "a", size: 1, contentType: "x/y", fingerprint: "") }
+	}
+
+	@Test func `a part request carries the auth headers and no body`() throws {
+		let request = try client(StubTransport.json("{}")).partRequest(draftId: "d1", uploadId: "att_1", part: 2)
+		#expect(request.httpMethod == "PUT")
+		#expect(request.url?.path == "/api/drafts/d1/uploads/att_1")
+		#expect(request.url?.query == "part=2")
+		#expect(request.value(forHTTPHeaderField: "CF-Access-Client-Id") == "id.access")
+		#expect(request.value(forHTTPHeaderField: "CF-Access-Client-Secret") == "secret")
+		#expect(request.value(forHTTPHeaderField: "X-Mailflare-Session") == "dev_token")
+		#expect(request.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream")
+		#expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+		#expect(request.httpBody == nil)
+	}
+
+	@Test func `completing an upload answers the attachment id`() async throws {
+		let transport = StubTransport.json(#"{"attachment":{"id":"att_1","filename":"movie.mov"}}"#)
+		#expect(try await client(transport).completeUpload(draftId: "d1", uploadId: "att_1") == "att_1")
+		#expect(transport.requests.first?.httpMethod == "POST")
+		#expect(transport.requests.first?.url?.path == "/api/drafts/d1/uploads/att_1")
+	}
+
+	@Test func `abandoning an upload, removing a file and deleting a draft treat 404 as done`() async throws {
+		let gone = StubTransport.json(#"{"error":"Upload not found"}"#, status: 404)
+		try await client(gone).abandonUpload(draftId: "d1", uploadId: "att_1")
+		try await client(gone).removeDraftAttachment(draftId: "d1", attachmentId: "att_1")
+		try await client(gone).deleteDraft(id: "d1")
+		#expect(gone.requests.map(\.httpMethod) == ["DELETE", "DELETE", "DELETE"])
+		#expect(gone.requests.map { $0.url?.path } == ["/api/drafts/d1/uploads/att_1", "/api/drafts/d1/attachments/att_1", "/api/drafts/d1"])
+		// Other failures still count.
+		let down = StubTransport.json(#"{"error":"boom"}"#, status: 500)
+		await #expect(throws: APIError.server(status: 500, message: "boom")) { try await client(down).abandonUpload(draftId: "d1", uploadId: "att_1") }
+	}
+
+	@Test func `a send holds back the large files and carries the link lifetime`() async throws {
+		let dir = FileManager.default.temporaryDirectory
+		let small = dir.appending(path: "mailflare-small-\(UUID().uuidString).txt")
+		try Data("hello".utf8).write(to: small)
+		defer { try? FileManager.default.removeItem(at: small) }
+		// The large file is not on disk at all: sending must not read it.
+		let large = dir.appending(path: "mailflare-large-\(UUID().uuidString).mov")
+		let payload = DraftPayload(mailboxId: "box", from: "me@example.test", to: ["a@example.org"], cc: [], bcc: [], subject: "s", html: "<p>x</p>", text: "x")
+		let transport = StubTransport.json(#"{"ok":true}"#)
+		try await client(transport).send(payload, draftId: "d1", attachments: [
+			OutgoingAttachment(filename: "note.txt", type: "text/plain", file: small, size: 5),
+			OutgoingAttachment(filename: "movie.mov", type: "video/quicktime", file: large, size: 150_000_000, large: true),
+		], linkExpiryDays: 7)
+		let sent = try sentBody(transport)
+		let attachments = try #require(sent["attachments"] as? [[String: String]])
+		#expect(attachments.map { $0["filename"] } == ["note.txt"])
+		#expect(sent["linkExpiryDays"] as? Int == 7)
+	}
+
+	@Test func `a send of only large files has no attachments entry`() async throws {
+		let payload = DraftPayload(mailboxId: "box", from: "me@example.test", to: ["a@example.org"], cc: [], bcc: [], subject: "s", html: "<p>x</p>", text: "x")
+		let transport = StubTransport.json(#"{"ok":true}"#)
+		try await client(transport).send(payload, draftId: "d1", attachments: [OutgoingAttachment(filename: "m.mov", type: "video/quicktime", file: URL(filePath: "/nonexistent"), size: 9_000_000, large: true)], linkExpiryDays: 30)
+		let sent = try sentBody(transport)
+		#expect(sent["attachments"] == nil)
+		#expect(sent["linkExpiryDays"] as? Int == 30)
 	}
 }

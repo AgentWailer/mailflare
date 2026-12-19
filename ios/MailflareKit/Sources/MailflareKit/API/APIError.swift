@@ -10,6 +10,10 @@ public enum APIError: Error, Equatable, Sendable {
 	case signedOut
 	case notFound
 	case rateLimited(retryAfter: Int)
+	/// The installation has no download links set up (409 `LINKS_UNAVAILABLE`).
+	case linksUnavailable
+	/// The server refused a file or a message as too large; `String` is its wording.
+	case tooLarge(String)
 	/// Mailflare answered with an error of its own; `message` is its wording, if it gave one.
 	case server(status: Int, message: String?)
 	/// The answer was not what this version of the app understands.

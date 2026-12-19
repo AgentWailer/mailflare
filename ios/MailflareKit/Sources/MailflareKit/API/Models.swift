@@ -248,3 +248,11 @@ public enum SignInResult: Equatable, Sendable {
 	case signedIn(AccountCredentials)
 	case secondFactor(challengeToken: String)
 }
+
+/// What the server answers when an upload of a file into a draft is started.
+public enum UploadStart: Equatable, Sendable {
+	/// The file goes up in `parts` parts of `partSize` bytes; `uploaded` are those the server already holds.
+	case upload(id: String, partSize: Int, parts: Int, uploaded: [Int])
+	/// An empty file: stored at once, there is nothing to upload.
+	case stored(attachmentId: String)
+}
