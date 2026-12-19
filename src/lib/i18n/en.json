@@ -2749,5 +2749,15 @@
 	"filesPage.expires": "The link works until {date}.",
 	"filesPage.expiredTitle": "Link expired",
 	"filesPage.expiredHeading": "This link has expired",
-	"filesPage.expiredBody": "The files can no longer be reached through this link. Ask the person who sent it to you for a new one."
+	"filesPage.expiredBody": "The files can no longer be reached through this link. Ask the person who sent it to you for a new one.",
+	"sharedLink.validUntil": "Download link valid until {date}",
+	"sharedLink.downloads.one": "downloaded {count} time",
+	"sharedLink.downloads.other": "downloaded {count} times",
+	"sharedLink.copy": "Copy link",
+	"sharedLink.copied": "Copied",
+	"sharedLink.end": "End link",
+	"sharedLink.endConfirm": "End this download link? Recipients can no longer download the files.",
+	"sharedLink.endFailed": "The link could not be ended. Try again.",
+	"sharedLink.ended": "Link ended",
+	"sharedLink.expired": "Link expired"
 }

@@ -1,3 +1,4 @@
+import type { SharedLinkView } from "@/components/messages/shared-link-types";
 import type { AttachmentRisk } from "@/lib/email/attachment-risk-types";
 import type { Message } from "@/hooks/types";
 import type { ReplyContentParts } from "@/lib/email/reply-content-types";
@@ -14,6 +15,8 @@ export type MessageDetailResponse = {
 	scheduledAt?: string | null;
 	deliveryStatus?: "queued" | "sending" | "failed" | "unknown";
 	deliveryError?: string | null;
+	/** Present on an outbound message whose files went out as a download link. */
+	sharedLink?: SharedLinkView;
 	error?: string;
 };
 

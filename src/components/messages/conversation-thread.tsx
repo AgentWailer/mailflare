@@ -13,6 +13,8 @@ import { useLanguage } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 import type { ConversationMessageCardProps, ConversationThreadProps } from "./conversation-thread-types";
 import { ThreadMessageActions } from "./thread-message-actions";
+import { SharedLinkFiles } from "./shared-link-files";
+import { withoutLinkedAttachments } from "./shared-link-utils";
 import {
 	getConversationRecipients,
 	getConversationSender,
@@ -141,7 +143,11 @@ export function ConversationMessageCard({
 	const recipients = getConversationRecipients(message, showFullRecipientAddresses ? "full" : "address");
 	// const href = `${getMessageBackHref(message.direction, message.status)}/${message.id}`;
 	const outbound = message.direction === "outbound";
+	const sharedLink = summary.sharedLink;
 	const attachments = message.attachments.filter((attachment) => attachment.disposition === "attachment");
+	// Linked files are listed with their link (marked, with downloads and the link's actions), not twice.
+	const attachedFiles = withoutLinkedAttachments(attachments, sharedLink);
+	const fileCount = attachedFiles.length + (sharedLink?.files.length ?? 0);
 
 	useEffect(() => {
 		if (!expanded || !needsBody) return;
@@ -203,7 +209,7 @@ export function ConversationMessageCard({
 						</span>
 					</button>
 					<span className={clsx(!locallyRead ? "font-semibold" : "", "flex shrink-0 items-center gap-2 text-xs mr-2 mt-2")}>
-						{attachments.length > 0 && <Paperclip className="h-3.5 w-3.5" aria-label={t("thread.attachmentCount", { count: attachments.length })} />}
+						{fileCount > 0 && <Paperclip className="h-3.5 w-3.5" aria-label={t("thread.attachmentCount", { count: fileCount })} />}
 						{formatUserDate(message.createdAt, { month: "short", day: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}
 					</span>
 					<ThreadMessageActions
@@ -226,9 +232,9 @@ export function ConversationMessageCard({
 							<pre className="max-w-[72ch] whitespace-pre-wrap break-words font-sans text-sm text-neutral-900">{body.text}</pre>
 						)}
 						{body.quotedHtml && <DeferredReaderHtml quoted messageId={message.id} attachments={message.attachments} html={body.quotedHtml} />}
-						{attachments.length > 0 && (
+						{attachedFiles.length > 0 && (
 							<ul className="mt-4 flex flex-wrap gap-2">
-								{attachments.map((attachment) => (
+								{attachedFiles.map((attachment) => (
 									<li key={attachment.id}>
 										<a
 											href={`/api/messages/${message.id}/attachments/${attachment.id}`}
@@ -241,6 +247,7 @@ export function ConversationMessageCard({
 								))}
 							</ul>
 						)}
+						{sharedLink && <SharedLinkFiles key={message.id} messageId={message.id} sharedLink={sharedLink} className={attachedFiles.length > 0 ? "mt-2" : "mt-4"} />}
 					</div>
 				)}
 			</div>

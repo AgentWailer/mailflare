@@ -35,6 +35,7 @@ import {
 } from "@/lib/realtime/utils";
 import { scheduleAutoDraft } from "@/lib/agent/jobs/utils";
 import { isOthersDraft } from "@/lib/email/draft-access";
+import { sharedLinkFieldFor } from "@/lib/email/shared-links";
 
 export type InboundQueueMessage = {
 	from: string;
@@ -357,16 +358,17 @@ export async function getMessageWithBodyForUser(env: CloudflareEnv, user: Sessio
 	mark?.("access");
 	if (!access?.canRead) return null;
 	const timed = measure ?? (<T>(_name: string, task: Promise<T>) => task);
-	const [contactNames, attachments, headerMetadata, scheduledState] = await Promise.all([
+	const [contactNames, attachments, headerMetadata, scheduledState, sharedLinkField] = await Promise.all([
 		timed("contacts", getMessageContactNames(env, message.userId, message.fromAddr, message.toAddr)),
 		timed("attachments", listMessageAttachments(env, messageId)),
 		timed("headers", getMessageHeaderMetadata(env, message.rawR2Key, message.headerMetadata)),
 		timed("delivery", message.direction === "outbound" ? getScheduledDeliveryState(db, messageId) : Promise.resolve({})),
+		sharedLinkFieldFor(env, message),
 	]);
 	const { unsubscribeUrl, replyTo } = headerMetadata;
 	message.replyTo ??= replyTo;
 	mark?.("metadata");
-	return { ...messageDetailPayload(message, contactNames), attachments, unsubscribeUrl, ...scheduledState };
+	return { ...messageDetailPayload(message, contactNames), attachments, unsubscribeUrl, ...scheduledState, ...sharedLinkField };
 }
 
 /** Serialize each body once; raw storage pointers stay on the server. */
@@ -379,16 +381,17 @@ function messageDetailPayload(message: typeof messages.$inferSelect, contactName
 export async function getMessageMetadataForUser(env: CloudflareEnv, user: SessionUser, messageId: string) {
 	const db = getDb(env);
 	const [message] = await db
-		.select({ mailboxId: messages.mailboxId, rawR2Key: messages.rawR2Key, headerMetadata: messages.headerMetadata, status: messages.status, userId: messages.userId })
+		.select({ id: messages.id, direction: messages.direction, mailboxId: messages.mailboxId, rawR2Key: messages.rawR2Key, headerMetadata: messages.headerMetadata, status: messages.status, userId: messages.userId })
 		.from(messages)
 		.where(eq(messages.id, messageId))
 		.limit(1);
 	if (!message?.mailboxId || isOthersDraft(message, user.id)) return null;
 	const access = await getMailboxAccessLevel(db, user, message.mailboxId);
 	if (!access?.canRead) return null;
-	const [attachments, headerMetadata] = await Promise.all([
+	const [attachments, headerMetadata, sharedLinkField] = await Promise.all([
 		listMessageAttachments(env, messageId),
 		getMessageHeaderMetadata(env, message.rawR2Key, message.headerMetadata),
+		sharedLinkFieldFor(env, message),
 	]);
-	return { attachments, ...headerMetadata };
+	return { attachments, ...headerMetadata, ...sharedLinkField };
 }

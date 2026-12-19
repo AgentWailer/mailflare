@@ -2749,5 +2749,15 @@
 	"filesPage.expires": "Der Link ist gültig bis {date}.",
 	"filesPage.expiredTitle": "Link abgelaufen",
 	"filesPage.expiredHeading": "Dieser Link ist abgelaufen",
-	"filesPage.expiredBody": "Die Dateien sind über diesen Link nicht mehr erreichbar. Bitten Sie die Person, die Ihnen den Link geschickt hat, um einen neuen."
+	"filesPage.expiredBody": "Die Dateien sind über diesen Link nicht mehr erreichbar. Bitten Sie die Person, die Ihnen den Link geschickt hat, um einen neuen.",
+	"sharedLink.validUntil": "Downloadlink gültig bis {date}",
+	"sharedLink.downloads.one": "{count}-mal heruntergeladen",
+	"sharedLink.downloads.other": "{count}-mal heruntergeladen",
+	"sharedLink.copy": "Link kopieren",
+	"sharedLink.copied": "Kopiert",
+	"sharedLink.end": "Link beenden",
+	"sharedLink.endConfirm": "Diesen Downloadlink beenden? Die Empfänger können die Dateien dann nicht mehr herunterladen.",
+	"sharedLink.endFailed": "Der Link konnte nicht beendet werden. Versuchen Sie es erneut.",
+	"sharedLink.ended": "Link beendet",
+	"sharedLink.expired": "Link abgelaufen"
 }

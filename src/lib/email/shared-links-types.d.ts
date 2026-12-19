@@ -21,7 +21,8 @@ export interface SharedLinkSummary {
 	url: string;
 	expiresAt: Date;
 	revokedAt: Date | null;
-	files: { attachmentId: string; filename: string; size: number; downloadCount: number }[];
+	/** messageId is the message that owns the file: the original, for a file a forward references. */
+	files: { attachmentId: string; messageId: string; filename: string; size: number; downloadCount: number }[];
 }
 
 export interface EnsureSharedLinkInput {

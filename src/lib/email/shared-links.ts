@@ -3,6 +3,7 @@ import { getDb } from "@/db";
 import { mailboxes, messageAttachments, messageLinkedFiles, messages, sharedLinkFiles, sharedLinks } from "@/db/schema";
 import { getEmailAddress } from "@/lib/email/address";
 import { newId } from "@/lib/ids";
+import { getFilesOrigin } from "./large-file-policy";
 import { newLinkToken, normalizeExpiryDays, sharedLinkUrl } from "./shared-links-utils";
 import type { EnsureSharedLinkInput, ResolvedSharedLink, SharedLinkSummary } from "./shared-links-types";
 
@@ -92,18 +93,49 @@ export async function recordDownload(env: LinkEnv, linkId: string, attachmentId:
 
 /** What the sender's view shows about a message's link, whatever its state; null without a link. */
 export async function getSharedLinkSummary(env: LinkEnv, messageId: string, origin: string): Promise<SharedLinkSummary | null> {
+	return (await getSharedLinkSummaries(env, [messageId], origin)).get(messageId) ?? null;
+}
+
+/**
+ * The summaries of several messages' links in two queries per 80 messages, keyed by message id; messages
+ * without a link are absent. Each file names the message that owns it, which for a forward is the original.
+ */
+export async function getSharedLinkSummaries(env: LinkEnv, messageIds: string[], origin: string): Promise<Map<string, SharedLinkSummary>> {
 	const db = getDb(env);
-	const [link] = await db.select().from(sharedLinks).where(eq(sharedLinks.messageId, messageId)).limit(1);
-	if (!link) return null;
-	const files = await db.select({
-		attachmentId: messageAttachments.id,
-		filename: messageAttachments.filename,
-		size: messageAttachments.size,
-		downloadCount: sharedLinkFiles.downloadCount,
-	})
-		.from(sharedLinkFiles)
-		.innerJoin(messageAttachments, eq(sharedLinkFiles.attachmentId, messageAttachments.id))
-		.where(and(eq(sharedLinkFiles.linkId, link.id), isNull(messageAttachments.trashedAt)))
-		.orderBy(messageAttachments.createdAt, messageAttachments.id);
-	return { url: sharedLinkUrl(origin, link.token), expiresAt: link.expiresAt, revokedAt: link.revokedAt, files };
+	const summaries = new Map<string, SharedLinkSummary>();
+	const ids = [...new Set(messageIds)];
+	for (let offset = 0; offset < ids.length; offset += 80) {
+		const links = await db.select().from(sharedLinks).where(inArray(sharedLinks.messageId, ids.slice(offset, offset + 80)));
+		if (!links.length) continue;
+		const files = await db.select({
+			linkId: sharedLinkFiles.linkId,
+			attachmentId: messageAttachments.id,
+			messageId: messageAttachments.messageId,
+			filename: messageAttachments.filename,
+			size: messageAttachments.size,
+			downloadCount: sharedLinkFiles.downloadCount,
+		})
+			.from(sharedLinkFiles)
+			.innerJoin(messageAttachments, eq(sharedLinkFiles.attachmentId, messageAttachments.id))
+			.where(and(inArray(sharedLinkFiles.linkId, links.map(link => link.id)), isNull(messageAttachments.trashedAt)))
+			.orderBy(messageAttachments.createdAt, messageAttachments.id);
+		for (const link of links) {
+			summaries.set(link.messageId, {
+				url: sharedLinkUrl(origin, link.token),
+				expiresAt: link.expiresAt,
+				revokedAt: link.revokedAt,
+				files: files.filter(file => file.linkId === link.id)
+					.map(file => ({ attachmentId: file.attachmentId, messageId: file.messageId, filename: file.filename, size: file.size, downloadCount: file.downloadCount })),
+			});
+		}
+	}
+	return summaries;
+}
+
+/** The reader payload's `sharedLink` field: present only for an outbound message that has a link while links are on. */
+export async function sharedLinkFieldFor(env: LinkEnv & Pick<CloudflareEnv, "FILES_ORIGIN">, message: { id: string; direction: string }): Promise<{ sharedLink?: SharedLinkSummary }> {
+	const origin = getFilesOrigin(env);
+	if (!origin || message.direction !== "outbound") return {};
+	const sharedLink = await getSharedLinkSummary(env, message.id, origin);
+	return sharedLink ? { sharedLink } : {};
 }

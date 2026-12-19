@@ -1,3 +1,4 @@
+import type { SharedLinkView } from "@/components/messages/shared-link-types";
 import type { Message } from "@/hooks/types";
 
 export type CachedMessageDetail = {
@@ -14,5 +15,6 @@ export type CachedMessageDetail = {
 	}>;
 	unsubscribeUrl?: string | null;
 	scheduledAt?: string | null;
+	sharedLink?: SharedLinkView;
 	error?: string;
 };

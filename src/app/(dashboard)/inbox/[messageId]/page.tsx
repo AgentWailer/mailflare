@@ -34,6 +34,8 @@ import { useLatestMessagesFirst } from "@/components/messages/use-latest-message
 import { splitEmailAddressList } from "@/lib/email/address";
 import { RecipientList } from "@/components/messages/recipient-list";
 import { useShowFullRecipientAddresses } from "@/components/messages/use-show-full-recipient-addresses";
+import { SharedLinkFiles } from "@/components/messages/shared-link-files";
+import { withoutLinkedAttachments } from "@/components/messages/shared-link-utils";
 import type { MessageAttachment, MessageDetailResponse } from "./types";
 import {
   fetchMessageDetail,
@@ -130,7 +132,9 @@ export default function MessageDetailPage() {
     );
   }
 
-  const { message, body, attachments = [], scheduledAt, deliveryStatus } = data;
+  const { message, body, attachments = [], scheduledAt, deliveryStatus, sharedLink } = data;
+  // Linked files are listed with their link, not again as attachment cards.
+  const attachedFiles = withoutLinkedAttachments(attachments, sharedLink);
   const currentThreadMessage = {
     ...message,
     textBody: body?.textBody ?? null,
@@ -319,13 +323,13 @@ export default function MessageDetailPage() {
               </div>
             </section>
           )}
-          {attachments.length > 0 && (
+          {attachedFiles.length > 0 && (
             <section className="mt-8 border-t border-neutral-100 py-6">
               <h2 className="mb-3 text-sm font-semibold text-neutral-900">
-                {t("message.attachments", { count: attachments.length })}
+                {t("message.attachments", { count: attachedFiles.length })}
               </h2>
               <div className="grid gap-2 sm:grid-cols-2">
-                {attachments.map((attachment) => (
+                {attachedFiles.map((attachment) => (
                   <MessageAttachmentCard
                     key={attachment.id}
                     attachment={attachment}
@@ -334,6 +338,11 @@ export default function MessageDetailPage() {
                   />
                 ))}
               </div>
+            </section>
+          )}
+          {sharedLink && (
+            <section className={attachedFiles.length > 0 ? "pb-6" : "mt-8 border-t border-neutral-100 py-6"}>
+              <SharedLinkFiles key={message.id} messageId={message.id} sharedLink={sharedLink} />
             </section>
           )}
         </div>

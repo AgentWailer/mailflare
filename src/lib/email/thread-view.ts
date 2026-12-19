@@ -5,7 +5,10 @@ import { getContactMaps } from "@/lib/contacts/service";
 import { getFirstEmailAddressEntry, normalizeEmailAddress } from "@/lib/email/address";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
 import { draftsVisibleTo, isOthersDraft } from "@/lib/email/draft-access";
+import { getFilesOrigin } from "@/lib/email/large-file-policy";
+import { getSharedLinkSummaries } from "@/lib/email/shared-links";
 import type { SessionUser } from "@/lib/auth/types";
+import type { SharedLinkSummary } from "@/lib/email/shared-links-types";
 
 /**
  * The conversation a message belongs to: every stored message in the same
@@ -85,6 +88,11 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 		attachmentsByMessage.set(attachment.messageId, list);
 	}
 
+	// One batched lookup for the whole conversation, never one per message.
+	const filesOrigin = getFilesOrigin(env);
+	const outboundIds = rows.filter((row) => row.direction === "outbound").map((row) => row.id);
+	const sharedLinks = filesOrigin && outboundIds.length ? await getSharedLinkSummaries(env, outboundIds, filesOrigin) : new Map<string, SharedLinkSummary>();
+
 	const { names: contactMap, avatars: contactAvatarMap } = await getContactMaps(
 		env,
 		message.userId,
@@ -102,6 +110,7 @@ export async function getMessageThreadForUser(env: CloudflareEnv, user: SessionU
 			fromContactHasAvatar: contactAvatarMap.get(normalizeEmailAddress(row.fromAddr)) ?? false,
 			toContactName: contactMap.get(normalizeEmailAddress(getFirstEmailAddressEntry(row.toAddr))) ?? null,
 			attachments: attachmentsByMessage.get(row.id) ?? [],
+			...(sharedLinks.has(row.id) ? { sharedLink: sharedLinks.get(row.id) } : {}),
 		})),
 	};
 }
