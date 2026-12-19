@@ -435,7 +435,7 @@ final class AppModel {
 		return uploads.coordinator(for: AccountUploads.Binding(store: ObjectIdentifier(store), access: access, sessionToken: account.sessionToken)) { transfer in
 			LargeUploadCoordinator(
 				accountId: account.userId, api: api, store: store, transfer: transfer, partsDirectory: directory.appending(path: "parts", directoryHint: .isDirectory),
-				requestForPart: { try api.partRequest(draftId: $0, uploadId: $1, part: $2) })
+				requestForPart: { try api.partRequest(draftId: $0, uploadId: $1, part: $2) }, isForeground: { ScenePresence.isActive })
 		}
 	}
 

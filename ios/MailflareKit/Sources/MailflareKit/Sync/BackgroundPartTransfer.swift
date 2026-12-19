@@ -71,6 +71,8 @@ public final class BackgroundPartTransfer: NSObject, PartTransfer, URLSessionTas
 		configuration.isDiscretionary = false
 		configuration.allowsCellularAccess = true
 		configuration.sessionSendsLaunchEvents = true
+		// Parts prepared on screen wait in the session; it sends a few at a time.
+		configuration.httpMaximumConnectionsPerHost = PartPlanner.maxOverall
 		configuration.httpCookieStorage = nil
 		configuration.httpShouldSetCookies = false
 		configuration.urlCache = nil
@@ -130,11 +132,6 @@ public final class BackgroundPartTransfer: NSObject, PartTransfer, URLSessionTas
 	public func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
 		guard let ref = task.taskDescription.flatMap(PartRef.init(taskDescription:)) else { return }
 		continuation.yield(.progress(ref, sent: totalBytesSent))
-	}
-
-	public func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
-		guard let ref = task.taskDescription.flatMap(PartRef.init(taskDescription:)) else { return }
-		continuation.yield(.waiting(ref))
 	}
 
 	public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {

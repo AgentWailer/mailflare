@@ -4,8 +4,6 @@ import Foundation
 public enum PartEvent: Sendable {
 	/// Bytes of the part sent so far.
 	case progress(PartRef, sent: Int64)
-	/// The system holds the part until there is a connection.
-	case waiting(PartRef)
 	/// The transfer ended. `status` is the server's answer if one arrived. `error` is the
 	/// transport's: `.cancelled` when the part was cancelled, `.userAuthenticationRequired` (with no
 	/// status) when the request was redirected, which means Cloudflare Access wants a sign-in.

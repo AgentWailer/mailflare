@@ -46,14 +46,14 @@ struct OutboxView: View {
 	}
 
 	/// Asks the coordinator how the uploads stand, twice a second while the outbox shows some.
+	/// Without a network they wait for one: a background session does not say so itself.
 	private func watchUploads(_ ids: [String]) async {
 		guard let uploads = session.uploads, !ids.isEmpty else { return }
 		while !Task.isCancelled {
 			var progress: [String: Double] = [:]
-			var waiting: Set<String> = []
+			let waiting: Set<String> = Connectivity.shared.isOnline ? [] : Set(ids)
 			for id in ids {
 				progress[id] = await uploads.progress(messageId: id)
-				if await uploads.isWaiting(messageId: id) { waiting.insert(id) }
 			}
 			self.progress = progress
 			self.waiting = waiting

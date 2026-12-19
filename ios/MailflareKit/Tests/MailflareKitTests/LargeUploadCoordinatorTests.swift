@@ -11,7 +11,8 @@ private struct Rig {
 	let coordinator: LargeUploadCoordinator
 	let directory: URL
 
-	init(accountId: String = "acc", server: FakeServer = FakeServer(), transfer: FakePartTransfer? = nil, partSize: Int = 10) async throws {
+	init(accountId: String = "acc", server: FakeServer = FakeServer(), transfer: FakePartTransfer? = nil, partSize: Int = 10,
+	     isForeground: @escaping @Sendable () -> Bool = { false }, freeSpace: @escaping @Sendable (URL) -> Int64? = { _ in nil }) async throws {
 		self.accountId = accountId
 		self.server = server
 		await server.setPartSize(partSize)
@@ -25,7 +26,7 @@ private struct Rig {
 				var request = URLRequest(url: URL(string: "https://mail.example.test/api/drafts/\(draftId)/uploads/\(uploadId)?part=\(part)")!)
 				request.httpMethod = "PUT"
 				return request
-			})
+			}, isForeground: isForeground, freeSpace: freeSpace)
 	}
 
 	/// A queued message with large files of the given sizes, ids `a1`, `a2`, …, on server draft `draftId`.
@@ -97,6 +98,20 @@ private func eventually(_ what: String, _ condition: @Sendable () async throws -
 		#expect(await rig.calls("start-upload").count == 1)
 		#expect(await rig.server.draftFiles["d1"]?.map(\.id) == [uploadId])
 		#expect(try rig.store.outgoing(id: "m1")?.hasUnfinishedUploads == false)
+	}
+
+	@Test func onScreenPartsArePreparedUpToTheDiskBudget() async throws {
+		// Room for the reserve and 40 bytes: four parts of 10 bytes on screen, two in the background.
+		let free = LargeUploadCoordinator.diskReserve + 40
+		let rig = try await Rig(isForeground: { true }, freeSpace: { _ in free })
+		try await rig.queue(sizes: [60])
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		#expect(await rig.transfer.started == (1...4).map { rig.ref($0) })
+
+		let background = try await Rig(freeSpace: { _ in free })
+		try await background.queue(sizes: [60])
+		_ = try await background.coordinator.advance(messageId: "m1")
+		#expect(await background.transfer.started == [background.ref(1), background.ref(2)])
 	}
 
 	@Test func resumesFromServerUploadedParts() async throws {
@@ -301,16 +316,12 @@ private func eventually(_ what: String, _ condition: @Sendable () async throws -
 		#expect(await rig.transfer.running() == [rig.ref(1), rig.ref(2)])
 	}
 
-	@Test func waitingAndProgressAreReported() async throws {
+	@Test func progressIsReported() async throws {
 		let rig = try await Rig()
 		try await rig.queue(sizes: [25])
 		_ = try await rig.coordinator.advance(messageId: "m1")
 
-		await rig.coordinator.handle(.waiting(rig.ref(1)))
-		#expect(await rig.coordinator.isWaiting(messageId: "m1"))
-		#expect(await rig.coordinator.isWaiting(messageId: "m2") == false)
 		await rig.coordinator.handle(.progress(rig.ref(1), sent: 5))
-		#expect(await rig.coordinator.isWaiting(messageId: "m1") == false)
 		await rig.coordinator.handle(.progress(rig.ref(2), sent: 10))
 		#expect(await rig.coordinator.progress(messageId: "m1") == 15.0 / 25.0)
 	}

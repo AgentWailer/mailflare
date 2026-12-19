@@ -22,6 +22,14 @@ public actor LargeUploadCoordinator {
 	private let transfer: any PartTransfer
 	private let partsDirectory: URL
 	private let requestForPart: @Sendable (String, String, Int) throws -> URLRequest
+	/// Whether the app is on screen; only then are parts prepared beyond the background window.
+	private let isForeground: @Sendable () -> Bool
+	/// Bytes free on the volume of a folder; nil when it cannot be told.
+	private let freeSpace: @Sendable (URL) -> Int64?
+
+	/// The most part files prepared at once while the app is on screen, and the room left free beside them.
+	static let foregroundPartBytes: Int64 = 1_000_000_000
+	static let diskReserve: Int64 = 500_000_000
 
 	/// Parts handed to the transfer, or about to be, whose end has not been handled.
 	private var inFlight: Set<PartRef> = []
@@ -29,8 +37,6 @@ public actor LargeUploadCoordinator {
 	private var starting: Set<PartRef> = []
 	/// Bytes sent of each part on its way.
 	private var sent: [PartRef: Int64] = [:]
-	/// Messages with a part that waits for a connection.
-	private var waiting: Set<String> = []
 	/// Files with a start, complete or settle call under way, as `messageId|attachmentId`.
 	private var busy: Set<String> = []
 	/// Calls waiting for a file to stop being busy, by the same key.
@@ -55,13 +61,31 @@ public actor LargeUploadCoordinator {
 	private var onReady: (@Sendable (String) -> Void)?
 
 	public init(accountId: String, api: any MailAPI, store: MailStore, transfer: any PartTransfer, partsDirectory: URL,
-	            requestForPart: @escaping @Sendable (String, String, Int) throws -> URLRequest) {
+	            requestForPart: @escaping @Sendable (String, String, Int) throws -> URLRequest,
+	            isForeground: @escaping @Sendable () -> Bool = { false },
+	            freeSpace: @escaping @Sendable (URL) -> Int64? = LargeUploadCoordinator.availableCapacity(at:)) {
+		self.isForeground = isForeground
+		self.freeSpace = freeSpace
 		self.accountId = accountId
 		self.api = api
 		self.store = store
 		self.transfer = transfer
 		self.partsDirectory = partsDirectory
 		self.requestForPart = requestForPart
+	}
+
+	/// Bytes free for the user's own files on the volume of a folder; nil when it cannot be told.
+	public static func availableCapacity(at folder: URL) -> Int64? {
+		(try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+	}
+
+	/// How many parts may be on their way now: on screen, as many as fit in the smaller of
+	/// `foregroundPartBytes` and the free space less `diskReserve`; in the background, the fixed window.
+	private func window() -> PartPlanner.Window {
+		guard isForeground() else { return .background }
+		try? FileManager.default.createDirectory(at: partsDirectory, withIntermediateDirectories: true)
+		let free = freeSpace(partsDirectory) ?? 0
+		return .foreground(bytes: min(Self.foregroundPartBytes, max(0, free - Self.diskReserve)))
 	}
 
 	// MARK: For the outbox
@@ -104,7 +128,6 @@ public actor LargeUploadCoordinator {
 	/// Cancels the message's parts, while it is open in the composer. Finished parts stay on the server.
 	public func pause(messageId: String) async {
 		paused.insert(messageId)
-		waiting.remove(messageId)
 		await cancelParts { $0.messageId == messageId }
 	}
 
@@ -117,7 +140,6 @@ public actor LargeUploadCoordinator {
 	/// Cancels every part of this account, when another account becomes active.
 	public func cancelAll() async {
 		suspended = true
-		waiting.removeAll()
 		await cancelParts { _ in true }
 	}
 
@@ -172,9 +194,6 @@ public actor LargeUploadCoordinator {
 		return total > 0 ? min(1, done / total) : 0
 	}
 
-	/// Whether a part of the message waits for a connection.
-	public func isWaiting(messageId: String) -> Bool { waiting.contains(messageId) }
-
 	/// Sets what is told when a part's end leaves a message ready to send: nobody else is
 	/// waiting for that moment, so without it the message would wait for the next sync.
 	public func whenReady(_ handler: (@Sendable (String) -> Void)?) {
@@ -207,14 +226,9 @@ public actor LargeUploadCoordinator {
 		switch event {
 		case let .progress(ref, bytes):
 			guard ref.accountId == accountId else { return }
-			waiting.remove(ref.messageId)
 			sent[ref] = bytes
-		case let .waiting(ref):
-			guard ref.accountId == accountId else { return }
-			waiting.insert(ref.messageId)
 		case let .finished(ref, status, error):
 			guard ref.accountId == accountId else { return }
-			waiting.remove(ref.messageId)
 			await finished(ref, status: status, error: error)
 		case let .marker(id):
 			markerWaiters.removeValue(forKey: id)?.resume()
@@ -431,7 +445,7 @@ public actor LargeUploadCoordinator {
 	}
 
 	/// Starts the next parts of the queued messages (and of `messageId`, whatever its state),
-	/// at most `PartPlanner.maxPerFile` per file and `PartPlanner.maxOverall` overall.
+	/// within the window `PartPlanner` gets: wider while the app is on screen.
 	private func fill(including messageId: String) async throws {
 		let running = await transfer.running().filter { $0.accountId == accountId }
 		guard !suspended, !needsSignIn else { return }
@@ -443,7 +457,7 @@ public actor LargeUploadCoordinator {
 					: message.uploads[attachment.id].map { (messageId: message.id, attachmentId: attachment.id, state: $0) }
 			}
 		}
-		let refs = PartPlanner.next(states: states, inFlight: inFlight.union(running), accountId: accountId)
+		let refs = PartPlanner.next(states: states, inFlight: inFlight.union(running), accountId: accountId, window: window())
 		inFlight.formUnion(refs)
 		starting.formUnion(refs)
 		var failure: (any Error)?
