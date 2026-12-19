@@ -113,3 +113,19 @@ export async function returnLinkedFilesToDraft(env: CloudflareEnv, input: { mess
 	]);
 	return true;
 }
+
+/**
+ * After a send whose provider call began and broke off, the message may be out with its link, so it keeps
+ * the files it took. Its draft, if the sender still has it, references each of them (as a forward does), so
+ * sending the draft again links the same objects instead of going out without file or link. Nothing happens
+ * once the draft is gone. Returns whether the draft got its references.
+ */
+export async function shareLinkedFilesWithDraft(env: CloudflareEnv, input: { sourceDraftId?: string; linkedAttachmentIds?: string[]; linkedReferenceIds?: string[] }): Promise<boolean> {
+	const attachmentIds = [...new Set([...(input.linkedAttachmentIds ?? []), ...(input.linkedReferenceIds ?? [])])];
+	if (!input.sourceDraftId || !attachmentIds.length) return false;
+	const db = getDb(env);
+	const [draft] = await db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, input.sourceDraftId), eq(messages.status, "draft"))).limit(1);
+	if (!draft) return false;
+	await db.insert(messageLinkedFiles).values(attachmentIds.map((attachmentId) => ({ messageId: draft.id, attachmentId }))).onConflictDoNothing();
+	return true;
+}

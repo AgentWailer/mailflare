@@ -13,7 +13,7 @@ import { cleanupUnpublishedAttachments, loadMessageAttachmentContents, storeMess
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
-import { LinksUnavailableError, prepareLinkedAttachments, returnLinkedFilesToDraft } from "@/lib/email/linked-attachments";
+import { LinksUnavailableError, prepareLinkedAttachments, returnLinkedFilesToDraft, shareLinkedFilesWithDraft } from "@/lib/email/linked-attachments";
 import { getFilesOrigin } from "@/lib/email/large-file-policy";
 import type { LinkLocale } from "@/lib/email/link-block-utils";
 import { DeliveryOutcomeError } from "@/lib/email/send-errors";
@@ -329,6 +329,11 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 			if (!providerStarted) await returnLinkedFilesToDraft(env, { messageId, sourceDraftId: input.sourceDraftId,
 				linkedAttachmentIds: input.linkedAttachmentIds, linkedReferenceIds: input.linkedReferenceIds })
 				.catch(() => console.error("Linked files of a failed send could not be given back to its draft"));
+			// It may have gone out: the message keeps its files, and the draft references them, so sending it
+			// again links the same objects.
+			else await shareLinkedFilesWithDraft(env, { sourceDraftId: input.sourceDraftId,
+				linkedAttachmentIds: input.linkedAttachmentIds, linkedReferenceIds: input.linkedReferenceIds })
+				.catch(() => console.error("Linked files of an uncertain send could not be shared with its draft"));
 			if (providerStarted) throw new DeliveryOutcomeError(
 				acceptedId ? "delivery_status_pending" : "delivery_unknown",
 				acceptedId

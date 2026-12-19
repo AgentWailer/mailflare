@@ -17,7 +17,7 @@ writeFileSync(auth, 'export const requireUser=async()=>globalThis.__linkUser;exp
 const headersMock = join(dir, 'headers.ts');
 writeFileSync(headersMock, 'export const cookies=async()=>({get:name=>globalThis.__linkCookies?.[name]===undefined?undefined:{name,value:globalThis.__linkCookies[name]}});export const headers=async()=>new Headers(globalThis.__linkHeaders??{});');
 const mocks = {
-	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>{if(globalThis.__linkProviderFailures>0){globalThis.__linkProviderFailures--;throw new Error("Synthetic provider setup failure");}return {provider:globalThis.__linkProviderName};};export const sendThroughProvider=async(_env,provider,message)=>{globalThis.__linkProvider.push({provider:provider.provider,...message});return {messageId:"<provider-1@example.test>"};};',
+	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>{if(globalThis.__linkProviderFailures>0){globalThis.__linkProviderFailures--;throw new Error("Synthetic provider setup failure");}return {provider:globalThis.__linkProviderName};};export const sendThroughProvider=async(_env,provider,message)=>{if(globalThis.__linkSendFailures>0){globalThis.__linkSendFailures--;throw new Error("Synthetic provider timeout");}globalThis.__linkProvider.push({provider:provider.provider,...message});return {messageId:"<provider-1@example.test>"};};',
 	'@/lib/email/webhooks': 'export const dispatchWebhooks=async()=>{};',
 	'@/lib/mailboxes/audit': 'export const createAuditLog=async()=>{};',
 	'@/lib/contacts/gravatar': 'export const importGravatarAvatar=async()=>null;',
@@ -76,7 +76,7 @@ async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = 
 	globalThis.__linkProvider = sent;
 	globalThis.__linkProviderName = provider;
 	globalThis.__linkCookies = {};
-	t.after(() => { for (const key of ['__linkProviderFailures', '__mailflareNodeEnv', '__linkUser', '__linkProvider', '__linkProviderName', '__linkCookies']) delete globalThis[key]; });
+	t.after(() => { for (const key of ['__linkProviderFailures', '__linkSendFailures', '__mailflareNodeEnv', '__linkUser', '__linkProvider', '__linkProviderName', '__linkCookies']) delete globalThis[key]; });
 	const row = (sql, ...args) => DB.db.prepare(sql).get(...args);
 	let requests = 0;
 	const draft = async () => {
@@ -391,4 +391,48 @@ test('removing a reference from a forward draft leaves the original untouched', 
 	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), other.id, null);
 	assert.ok(f.objects.has(original.bigKey));
 	assert.equal(f.row('SELECT count(*) n FROM message_attachments WHERE id=?', 'att_big').n, 1);
+});
+
+// The provider call began and broke off: the mail may be out, with its link, so that message keeps the files.
+const reopen = async draftId => (await ok(await app.getDraft(new Request(`https://mailflare.test/api/drafts/${draftId}`), { params: Promise.resolve({ id: draftId }) }))).draft;
+
+test('a send whose outcome is unknown leaves the draft referencing its linked file, and sending it again carries the link', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	const key = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, bytes: 32, linkedRead: true });
+	globalThis.__linkSendFailures = 1;
+	const failed = await send(draftId);
+	assert.equal(failed.status, 500, JSON.stringify(await failed.clone().json()));
+	assert.equal((await failed.json()).code, 'delivery_unknown');
+	const unknown = f.row("SELECT m.id FROM messages m JOIN outbound_jobs j ON j.message_id=m.id WHERE j.status='unknown'").id;
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, unknown, 'the message that may be out keeps the file');
+	const draft = await reopen(draftId);
+	assert.deepEqual(draft.attachments.map(file => [file.id, file.filename, file.linked, file.sourceMessageId]), [['att_big', 'Video.mp4', true, unknown]], 'the draft lists the file as a linked reference');
+	const { messageId } = await ok(await send(draftId));
+	assert.equal(f.sent.length, 1);
+	const token = linkToken(f, messageId);
+	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
+	assert.match(f.sent[0].html, /Video\.mp4/);
+	assert.match(f.sent[0].text, new RegExp(`https://files\\.example\\.test/d/${token}`));
+	assert.match(f.sent[0].html, new RegExp(`https://files\\.example\\.test/d/${token}`));
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, unknown, 'the file stays with the first message');
+	f.unreadable.delete(key);
+	const file = await filesGet(f.env, `/d/${token}/att_big`);
+	assert.equal(file.status, 200, 'the resend\'s link serves the same object');
+	assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new Uint8Array(32).fill(7));
+});
+
+test('a forward whose send outcome is unknown keeps its references on the draft', async t => {
+	const f = await fixture(t);
+	const original = await sentOriginal(f);
+	const { draft } = await forward(original.messageId);
+	globalThis.__linkSendFailures = 1;
+	const failed = await send(draft.id);
+	assert.equal(failed.status, 500, JSON.stringify(await failed.clone().json()));
+	const unknown = f.row("SELECT m.id FROM messages m JOIN outbound_jobs j ON j.message_id=m.id WHERE j.status='unknown'").id;
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE message_id=? AND attachment_id=?', unknown, 'att_big').n, 1, 'the message that may be out keeps its reference');
+	assert.deepEqual((await reopen(draft.id)).attachments.filter(file => file.linked).map(file => [file.id, file.sourceMessageId]), [['att_big', original.messageId]]);
+	const { messageId } = await ok(await send(draft.id));
+	assert.match(f.sent[0].text, new RegExp(`/d/${linkToken(f, messageId)}`));
+	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
 });
