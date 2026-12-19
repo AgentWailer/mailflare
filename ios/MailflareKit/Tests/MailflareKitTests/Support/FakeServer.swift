@@ -234,6 +234,7 @@ actor FakeServer: MailAPI {
 	/// Runs when a complete arrives, before the server acts on it.
 	func onComplete(_ hook: (@Sendable () async -> Void)?) { beforeComplete = hook }
 	func refuseSend(subject: String, with error: APIError) { refusals[subject] = error }
+	func allowSend(subject: String) { refusals[subject] = nil }
 	func addDraft(id: String) { drafts.insert(id) }
 
 	func createDraft(_ draft: DraftPayload, requestId: String?) async throws -> String {

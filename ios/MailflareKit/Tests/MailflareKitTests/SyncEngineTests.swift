@@ -528,6 +528,52 @@ import Testing
 		#expect(try rig.store.outgoing(id: uploadId) == nil)
 	}
 
+	@Test func refusedSendForgetsTheAttemptSoAMissingDraftFailsInsteadOfFinishing() async throws {
+		let rig = try await UploadRig()
+		let small = rig.directory.appending(path: "small.txt")
+		try Data("hello".utf8).write(to: small)
+		try rig.store.saveOutgoing(outgoing(plainId, subject: "Refused", attachments: [OutgoingAttachment(id: "s1", filename: "small.txt", type: "text/plain", file: small, size: 5)]))
+		await rig.server.refuseSend(subject: "Refused", with: .server(status: 400, message: "bad"))
+		await rig.engine.sendOutgoingNow()
+
+		let refused = try #require(try rig.store.outgoing(id: plainId))
+		#expect(refused.state == .failed(reason: "400 bad"))
+		#expect(!refused.sendAttempted, "the server said it did not go")
+
+		// Tried again after the draft was deleted on the web: nothing went, so the message stays.
+		let draftId = try #require(refused.serverDraftId)
+		try await rig.server.deleteDraft(id: draftId)
+		await rig.server.allowSend(subject: "Refused")
+		try rig.store.updateOutgoing(id: plainId) { $0.state = .queued; $0.attempts = 0 }
+		await rig.engine.sendOutgoingNow()
+
+		#expect(try rig.store.outgoing(id: plainId)?.state == .failed(reason: SyncEngine.draftGoneReason))
+		#expect(FileManager.default.fileExists(atPath: small.path), "the files stay")
+		#expect(await rig.server.sent.isEmpty)
+	}
+
+	@Test func sendThatMayHaveGoneKeepsTheAttempt() async throws {
+		let rig = try await UploadRig()
+		// A server error: whether the mail went is unknown.
+		try rig.store.saveOutgoing(outgoing(plainId, subject: "Unsure"))
+		await rig.server.refuseSend(subject: "Unsure", with: .server(status: 503, message: nil))
+		await rig.engine.sendOutgoingNow()
+		let unsure = try #require(try rig.store.outgoing(id: plainId))
+		#expect(unsure.state == .queued && unsure.sendAttempted)
+		try await rig.server.deleteDraft(id: try #require(unsure.serverDraftId))
+		await rig.engine.sendOutgoingNow()
+		#expect(try rig.store.outgoing(id: plainId) == nil, "a missing draft after an unanswered send means it went")
+
+		// A transport error: the same.
+		try rig.store.saveOutgoing(outgoing(uploadId, subject: "Lost"))
+		await rig.server.loseNextSendAnswer()
+		await rig.engine.sendOutgoingNow()
+		#expect(try rig.store.outgoing(id: uploadId)?.sendAttempted == true)
+		await rig.engine.sendOutgoingNow()
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+		#expect(await rig.server.sent.map(\.subject) == ["Lost"], "sent once")
+	}
+
 	@Test func uploadThatKeepsFailingReachesMaxAttempts() async throws {
 		let rig = try await UploadRig()
 		var message = try rig.queue(uploadId, sizes: [25])

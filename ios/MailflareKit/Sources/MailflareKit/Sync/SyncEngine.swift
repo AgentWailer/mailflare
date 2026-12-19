@@ -173,6 +173,8 @@ public actor SyncEngine {
 		for listed in try store.outgoingMessages(in: [.queued]) {
 			try Task.checkCancellation()
 			let id = listed.id
+			// Set once `/api/send` is called: a refusal from then on is the server saying it did not go.
+			var sending = false
 			guard !held.contains(id), let message = try store.outgoing(id: id), message.state == .queued else { continue }
 			if let missing = message.attachments.first(where: { !FileManager.default.fileExists(atPath: $0.file.path) }) {
 				try fail(id, reason: "attachment missing: \(missing.filename)")
@@ -222,6 +224,7 @@ public actor SyncEngine {
 				guard !held.contains(id), !current.hasUnfinishedUploads, current.pendingRemovals.isEmpty, let draftId = current.serverDraftId else { continue }
 				// Kept before the call: a lost answer must later read as "it went", and only then.
 				guard try store.updateOutgoing(id: id, { $0.sendAttempted = true }) != nil else { continue }
+				sending = true
 				try await api.send(current.payload, draftId: draftId, attachments: current.attachments, linkExpiryDays: current.linkExpiryDays)
 				countsOutdated = true
 				try finishOutgoing(current)
@@ -240,9 +243,9 @@ public actor SyncEngine {
 					}
 				case APIError.tooLarge, APIError.linksUnavailable:
 					// Trying again changes nothing: the message says why it stays.
-					try fail(id, reason: Self.reason(for: error))
+					try fail(id, reason: Self.reason(for: error), refusedSend: sending)
 				case APIError.server(let status, _) where (400..<500).contains(status) && status != 408:
-					try fail(id, reason: Self.reason(for: error))
+					try fail(id, reason: Self.reason(for: error), refusedSend: sending)
 				default:
 					// A server error leaves the message waiting; the next run tries again, safely.
 					// A server that keeps failing is not tried for ever: the user is told instead.
@@ -257,9 +260,13 @@ public actor SyncEngine {
 	}
 
 	/// Marks a waiting message as refused, unless it was taken back into the composer meanwhile.
-	private func fail(_ id: String, reason: String) throws {
+	/// `refusedSend` says the refusal answered `/api/send`: the server did not send it, so a draft
+	/// missing later no longer means it went (ruling R12). A 5xx or a lost answer keeps the attempt.
+	private func fail(_ id: String, reason: String, refusedSend: Bool = false) throws {
 		try store.updateOutgoing(id: id) { message in
-			if message.state == .queued { message.state = .failed(reason: reason) }
+			guard message.state == .queued else { return }
+			message.state = .failed(reason: reason)
+			if refusedSend { message.sendAttempted = false }
 		}
 	}
 
