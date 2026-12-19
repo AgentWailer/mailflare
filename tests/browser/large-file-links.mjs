@@ -32,6 +32,7 @@ const sparse = (name, size) => { const path = join(dir, name); const fd = openSy
 const videoPath = sparse('Urlaub.mov', VIDEO), secondPath = sparse('Rohschnitt.mov', SECOND);
 const previewPath = sparse('Vorschau.mov', 9_000_000), cutPath = sparse('Schnitt.mov', 10_000_000), farewellPath = sparse('Abschied.mov', 12_000_000);
 const draftCutPath = sparse('Entwurf.mov', 9_500_000);
+const finishedPath = sparse('Fertig.mov', 9_200_000), eveningPath = sparse('Abend.mov', 9_300_000);
 const field = (body, name) => body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([\\s\\S]*?)\\r\\n--`))?.[1];
 const directory = [{ email: 'maya.chen@lumen.test', name: 'Maya Chen', sends: 9, lastSentAt: 5, lastSeenAt: 5, source: 'outbound' }];
 
@@ -63,7 +64,7 @@ try {
 		// Server upload ids by file name, and the uploads whose complete already turned them into attachments.
 		const idOf = new Map(), completed = new Set();
 		const held = new Map();
-		const holds = new Set(), failOnce = new Set(), failStart = new Set();
+		const holds = new Set(), failOnce = new Set(), failStart = new Set(), failAttachment = new Set(), completeLost = new Set();
 		const uploads = new Map();
 		let nextUpload = 1;
 		await page.route('**/api/**', async route => {
@@ -75,6 +76,13 @@ try {
 			if (path === '/api/drafts' && method === 'POST') { calls.draftCreates += 1; return json({ draft: { id: 'draft' } }); }
 			if (path === '/api/drafts/draft' && method === 'PATCH') return json({ draft: { id: 'draft' } });
 			if (path === '/api/drafts/draft' && method === 'DELETE') return json({ ok: true });
+			// Read back after a lost complete answer: the draft lists the uploads whose complete went through.
+			if (path === '/api/drafts/draft' && method === 'GET' && holds.has('draft:get')) {
+				await new Promise(resolve => held.set('draft:get', resolve));
+				const attachments = [...completed].map(id => uploads.get(id)).filter(Boolean)
+					.map(upload => ({ id: upload.id, messageId: 'draft', filename: upload.name, size: upload.size, type: 'video/quicktime', disposition: 'attachment', contentId: null }));
+				return json({ draft: { id: 'draft', attachments } }).catch(() => {});
+			}
 			if (path === '/api/drafts/draft/uploads' && method === 'POST') {
 				const body = request.postDataJSON();
 				calls.starts.push(body);
@@ -105,6 +113,8 @@ try {
 				if (method === 'POST') {
 					calls.completes.push(part[1]); completed.add(part[1]);
 					if (holds.has('complete:' + upload.name)) await new Promise(resolve => held.set('complete:' + upload.name, resolve));
+					// The file is on the draft, but the answer is lost on the way back.
+					if (completeLost.delete(upload.name)) return json({ error: 'Upload not found' }, 404).catch(() => {});
 					return json({ attachment: { id: upload.id, messageId: 'draft', filename: upload.name, size: upload.size, type: 'video/quicktime', disposition: 'attachment', contentId: null } }).catch(() => {});
 				}
 				// An upload that became an attachment is no longer an upload, as on the server.
@@ -117,7 +127,12 @@ try {
 				}
 			}
 			const attachment = path.match(/^\/api\/drafts\/draft\/attachments\/(att_up\d+)$/);
-			if (attachment && method === 'DELETE') { calls.attachmentDeletes.push(attachment[1]); return json({ ok: true });
+			if (attachment && method === 'DELETE') {
+				calls.attachmentDeletes.push(attachment[1]);
+				const name = uploads.get(attachment[1])?.name;
+				if (holds.has('attachment:' + name)) await new Promise(resolve => held.set('attachment:' + name, resolve));
+				if (failAttachment.delete(name)) return json({ error: 'Synthetic failure' }, 500).catch(() => {});
+				return json({ ok: true }).catch(() => {});
 			}
 			if (path === '/api/send') {
 				const body = request.postData() ?? '';
@@ -230,6 +245,52 @@ try {
 		await chip('Entwurf.mov').waitFor({ state: 'detached' });
 		assert.equal(await send.isDisabled(), false);
 
+		// 3e. Removing a finished upload: the chip turns "removing" and holds Send before the DELETE goes; a refused
+		// DELETE gives the chip back as it was; a double click sends one DELETE.
+		await fileInput.setInputFiles(finishedPath);
+		const finishedChip = chip('Fertig.mov');
+		await finishedChip.and(form.locator('[data-large-upload="done"]')).waitFor();
+		const finished = idOf.get('Fertig.mov');
+		const removeFinished = () => finishedChip.getByRole('button', { name: de['compose.removeAttachment'], exact: true });
+		holds.add('attachment:Fertig.mov');
+		failAttachment.add('Fertig.mov');
+		await removeFinished().click();
+		await until(() => held.has('attachment:Fertig.mov'), 'the finished file was not removed');
+		await finishedChip.and(form.locator('[data-large-upload="removing"]')).waitFor();
+		assert.equal(await send.isDisabled(), true, `${tag}: Send waits while a finished file is taken off the draft`);
+		release('attachment:Fertig.mov');
+		await finishedChip.and(form.locator('[data-large-upload="done"]')).waitFor();
+		await page.getByText(de['compose.error.removeAttachment'], { exact: true }).first().waitFor();
+		assert.equal(await send.isDisabled(), false, `${tag}: a refused removal leaves the finished file as it was`);
+		holds.add('attachment:Fertig.mov');
+		const deletesBefore = calls.attachmentDeletes.filter(item => item === finished).length;
+		await removeFinished().evaluate(button => { button.click(); button.click(); });
+		await until(() => held.has('attachment:Fertig.mov'), 'the second removal did not start');
+		await finishedChip.and(form.locator('[data-large-upload="removing"]')).waitFor();
+		assert.equal(await send.isDisabled(), true);
+		release('attachment:Fertig.mov');
+		await finishedChip.waitFor({ state: 'detached' });
+		assert.equal(calls.attachmentDeletes.filter(item => item === finished).length - deletesBefore, 1, `${tag}: a double click sends one DELETE`);
+		assert.equal(await send.isDisabled(), false);
+
+		// 3f. Cancelled while the draft is read back after a lost complete answer: the late answer does not turn the
+		// chip "done" again; it stays "removing", and holds Send, until the attachment is gone.
+		completeLost.add('Abend.mov');
+		holds.add('draft:get');
+		holds.add('attachment:Abend.mov');
+		await fileInput.setInputFiles(eveningPath);
+		await until(() => held.has('draft:get'), 'the draft was not read back');
+		await chip('Abend.mov').getByRole('button', { name: de['compose.upload.cancel'], exact: true }).click();
+		await until(() => held.has('attachment:Abend.mov'), 'the completed upload was not removed from the draft');
+		assert(calls.deletes.includes(idOf.get('Abend.mov')), `${tag}: the upload DELETE came first`);
+		release('draft:get');
+		await page.waitForTimeout(300);
+		assert.equal(await chip('Abend.mov').getAttribute('data-large-upload'), 'removing', `${tag}: a late completion does not undo the removal`);
+		assert.equal(await send.isDisabled(), true);
+		release('attachment:Abend.mov');
+		await chip('Abend.mov').waitFor({ state: 'detached' });
+		assert.equal(await send.isDisabled(), false);
+
 		// 4. Seven days, then send: the request carries the choice and the draft holding the file.
 		await form.locator('#popup-to').fill('maya.chen@lumen.test,');
 		await form.locator('#popup-subject').fill('Urlaubsvideo');
@@ -275,7 +336,7 @@ try {
 		release('part:Abschied.mov:1');
 
 		assert.deepEqual(errors, [], `${tag}: page errors`);
-		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, failedHolds: true, resumed: true, cancelDeletes: true, cancelHoldsSend: true, cancelBeforeStart: true, cancelDuringComplete: true, retryDiscardsEarlier: true, closeDiscards: true, expiry: 7, linkCard: true }));
+		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, failedHolds: true, resumed: true, cancelDeletes: true, cancelHoldsSend: true, cancelBeforeStart: true, cancelDuringComplete: true, retryDiscardsEarlier: true, removeDoneHoldsSend: true, refusedRemoveRestores: true, doubleClickOnce: true, lateCompleteStaysRemoving: true, closeDiscards: true, expiry: 7, linkCard: true }));
 		await context.close();
 	}
 } finally {

@@ -101,6 +101,8 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 	const { t } = useLanguage();
 	const [uploads, setUploads] = useState<LargeUpload[]>([]);
 	const runs = useRef(new Map<string, Run>());
+	/** Removals under way, by chip: a second click gets the first one's answer and sends nothing. */
+	const removals = useRef(new Map<string, Promise<boolean>>());
 	const mounted = useRef(true);
 	const provider = useRef(draftIdProvider);
 	useEffect(() => { provider.current = draftIdProvider; }, [draftIdProvider]);
@@ -166,7 +168,7 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 			const uploaded = answer.uploaded ?? [];
 			let sent = uploadedBytes(uploaded, partSize, file.size);
 			// Held at 99% until the server has put the parts together.
-			const report = (bytes: number) => update(id, { progress: Math.min(99, Math.floor((bytes / file.size) * 100)) });
+			const report = (bytes: number) => { if (!signal.aborted) update(id, { progress: Math.min(99, Math.floor((bytes / file.size) * 100)) }); };
 			report(sent);
 			const partsUrl = `${base}/${encodeURIComponent(answer.id)}`;
 			for (const part of nextParts(count, uploaded)) {
@@ -191,6 +193,8 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 			if (finished.status === 404) {
 				// A complete whose answer was lost: the file may be on the draft already.
 				const draft = await fetchDraft(draftId, { redirectOnUnauthorized: false });
+				// Removed meanwhile: the removal deals with the attachment; the chip must not turn "done" again.
+				if (signal.aborted) throw cancelled();
 				const attachment = draft.attachments?.find((item) => item.id === answer.id);
 				if (!attachment) throw new UploadError(t("compose.upload.failed"));
 				entry.done = true;
@@ -199,6 +203,7 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 			}
 			if (!finished.ok) throw await refusal(finished);
 			const result = await finished.json() as { attachment?: ComposeStoredAttachment };
+			if (signal.aborted) throw cancelled();
 			if (!result.attachment) throw new UploadError(t("compose.upload.failed"));
 			entry.done = true;
 			update(id, { state: "done", progress: 100, attachment: result.attachment });
@@ -229,34 +234,44 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 
 	/**
 	 * Removes the file: a running upload stops and is discarded on the server, a finished one is taken off
-	 * the draft. Resolves false when the server refused, and the chip stays.
+	 * the draft. The chip turns "removing" first and holds Send until the server has let go: a message sent
+	 * meanwhile would carry the file. Resolves false when the server refused; the chip then stays as it was
+	 * ("done"), or "failed" for an upload that was stopped.
 	 */
-	const cancel = useCallback(async (id: string): Promise<boolean> => {
-		const item = uploads.find((upload) => upload.id === id);
-		if (!item || item.state === "removing") return true;
+	const remove = useCallback(async (item: LargeUpload): Promise<boolean> => {
+		const { id } = item;
 		const active = runs.current.get(id);
+		update(id, { state: "removing" });
 		if (item.state !== "done" && active) {
 			active.controller.abort();
-			// The chip stays, and holds Send, until the server has let go of the upload: a message sent meanwhile
-			// would carry the file. The upload is discarded once its start has answered; if its complete went
-			// through meanwhile, the attachment it became is removed instead: at once when this run already knows
-			// (the chip had not caught up), otherwise when the upload DELETE answers 404.
-			update(id, { state: "removing" });
+			// The upload is discarded once its start has answered; if its complete went through meanwhile, the
+			// attachment it became is removed instead: at once when this run already knows (the chip had not caught
+			// up), otherwise when the upload DELETE answers 404.
 			const discarded = active.done && active.draftId && active.uploadId
 				? await removeDraftAttachment(active.draftId, active.uploadId).catch(() => false)
 				: await discardRun(active);
 			if (!discarded) { update(id, { state: "failed", error: t("compose.error.removeAttachment") }); return false; }
-			runs.current.delete(id);
 		} else if (item.attachment) {
 			const draftId = item.attachment.messageId ?? (await provider.current().catch(() => null));
-			if (!draftId) return false;
-			const response = await authFetch(`/api/drafts/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(item.attachment.id)}`, { method: "DELETE" }).catch(() => null);
-			if (!response || (!response.ok && response.status !== 404)) return false;
-			runs.current.delete(id);
+			const response = draftId
+				? await authFetch(`/api/drafts/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(item.attachment.id)}`, { method: "DELETE" }).catch(() => null)
+				: null;
+			if (!response || (!response.ok && response.status !== 404)) { update(id, { state: "done" }); return false; }
 		}
+		runs.current.delete(id);
 		if (mounted.current) setUploads((current) => current.filter((upload) => upload.id !== id));
 		return true;
-	}, [t, update, uploads]);
+	}, [t, update]);
+
+	const cancel = useCallback((id: string): Promise<boolean> => {
+		const pending = removals.current.get(id);
+		if (pending) return pending;
+		const item = uploads.find((upload) => upload.id === id);
+		if (!item || item.state === "removing") return Promise.resolve(true);
+		const removal = remove(item).finally(() => removals.current.delete(id));
+		removals.current.set(id, removal);
+		return removal;
+	}, [remove, uploads]);
 
 	/** Forgets every upload, stopping those still running (after a send, or with the draft deleted). */
 	const clear = useCallback(() => {
