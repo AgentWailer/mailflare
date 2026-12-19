@@ -865,6 +865,64 @@ test('a forward of a draft restored by undo leaves the file with that draft, als
 	assert.equal(owner(f), sent.messageId);
 });
 
+// Runs `step` once, right after the first statement that deletes rows of message_attachments. Inside a batch it runs
+// once the batch has committed: D1 runs a batch as one transaction, so nothing else can land between its statements.
+function afterAttachmentClaim(f, step) {
+	let armed = true, inBatch = false, due = false;
+	const fire = async () => { armed = false; await step(); };
+	const wrap = (statement, sql) => new Proxy(statement, { get(target, name) {
+		const value = target[name];
+		if (name === 'bind') return (...args) => wrap(value.apply(target, args), sql);
+		if (['first', 'run', 'all', 'raw'].includes(name)) return async (...args) => {
+			const result = await value.apply(target, args);
+			if (armed && /^\s*delete\s+from\s+["`]?message_attachments\b/i.test(sql)) { if (inBatch) due = true; else await fire(); }
+			return result;
+		};
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	const DB = f.env.DB;
+	f.env.DB = new Proxy(DB, { get(target, name) {
+		if (name === 'prepare') return sql => wrap(target.prepare(sql), sql);
+		if (name === 'batch') return async statements => {
+			inBatch = true;
+			let results;
+			try { results = await target.batch(statements); } finally { inBatch = false; }
+			if (armed && due) await fire();
+			return results;
+		};
+		const value = target[name];
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	return () => !armed;
+}
+
+// After an unknown outcome, the draft gets a small file and is sent again; the user trashes that resend and deletes
+// it for good while the provider still holds it, and the provider accepts before or during that delete.
+for (const moment of ['before', 'during']) {
+	test(`a trashed resend the provider accepts ${moment} its permanent delete leaves no object without its row, and the leftover keeps its file`, async t => {
+		const f = await fixture(t);
+		const { draftId, key, leftover } = await unknownThenDraft(f);
+		await f.addFile(draftId, { id: 'att_small', filename: 'Note.txt', bytes: 1_000 });
+		const hold = holdFirstProviderCall();
+		const resend = send(draftId);
+		await hold.reached;
+		const resent = f.row("SELECT m.id FROM messages m JOIN outbound_jobs j ON j.message_id=m.id WHERE j.status='sending'").id;
+		f.DB.db.prepare("UPDATE messages SET status='trash' WHERE id=?").run(resent);
+		const accept = async () => { hold.release(); await ok(await resend); };
+		if (moment === 'before') await accept();
+		const accepted = moment === 'during' ? afterAttachmentClaim(f, accept) : () => true;
+		await app.deleteMessageWithObjects(f.env, app.getDb(f.env), resent, null);
+		assert.ok(accepted(), 'the provider accepted while the delete ran');
+		assert.equal(f.sent.length, 1);
+		assert.equal(f.row('SELECT count(*) n FROM messages WHERE id=?', resent).n, 0, 'the resend is gone');
+		everyRowHasItsObject(f);
+		const keys = new Set(f.DB.db.prepare('SELECT r2_key FROM message_attachments').all().map(row => row.r2_key));
+		for (const object of f.objects.keys()) assert.ok(keys.has(object), `${object} is left without its row`);
+		assert.equal(owner(f), leftover, 'the leftover keeps its file');
+		assert.ok(f.objects.has(key), 'and its object');
+	});
+}
+
 test('a second send whose check ran before the first send published is refused by its own batch and leaves the first send\'s hold alone', async t => {
 	const f = await fixture(t);
 	const original = await sentOriginal(f);

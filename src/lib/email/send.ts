@@ -370,11 +370,12 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 async function persistAcceptedDelivery(env: CloudflareEnv, delivery: PreparedDelivery, providerMessageId: string) {
 	const db = getDb(env);
 	await db.batch([
+		// Sent for certain: the files it carries from a recovery, which a leftover of that uncertain send still owns, become
+		// its own. First, while the message still shows whether it was trashed meanwhile.
+		...takeOverRecoveredLinkedFiles(db, delivery.messageId, delivery.input.userId, new Date(Date.now() - UNCERTAIN_AFTER_MS)),
 		db.update(messages).set({ status: "sent", providerMessageId,
 			threadId: delivery.input.threadId ?? normalizeMessageId(providerMessageId) ?? delivery.messageId }).where(eq(messages.id, delivery.messageId)),
 		db.update(outboundJobs).set({ status: "sent", error: "post_send_pending:audit,webhook", updatedAt: new Date() }).where(eq(outboundJobs.id, delivery.jobId)),
-		// Sent for certain: the files it carries from a recovery, which a leftover of that uncertain send still owns, become its own.
-		...takeOverRecoveredLinkedFiles(db, delivery.messageId, delivery.input.userId, new Date(Date.now() - UNCERTAIN_AFTER_MS)),
 	]);
 }
 

@@ -293,18 +293,6 @@ export async function deleteMessageAttachment(
 	return true;
 }
 
-/**
- * Remove every attachment of a message: its rows in one statement first, then exactly their objects. A row a send
- * moved to its message meanwhile is not among them and keeps its object.
- */
-export async function deleteMessageAttachmentsWithObjects(env: CloudflareEnv, messageId: string): Promise<void> {
-	const rows = await getDb(env)
-		.delete(messageAttachments)
-		.where(eq(messageAttachments.messageId, messageId))
-		.returning({ r2Key: messageAttachments.r2Key });
-	await Promise.all(rows.map((row) => env.BUCKET.delete(row.r2Key)));
-}
-
 export async function listMessageAttachments(
 	env: CloudflareEnv,
 	messageId: string,

@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, ne, notExists, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, exists, gt, inArray, isNull, ne, notExists, or, sql, type SQL } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { getDb, type AppDatabase } from "@/db";
 import { messageAttachments, messageLinkedFiles, messages, outboundJobs, sharedLinks } from "@/db/schema";
@@ -171,7 +171,8 @@ export async function returnLinkedFilesToDraft(env: CloudflareEnv, input: { mess
  * whose owner is one of the sender's leftovers of a send not confirmed out: a failed or queued outbound message with no
  * job waiting, under way (since `uncertainBefore`) or sent. Never a draft's, a sent or a received message's file, and
  * never a forward's. The leftover keeps a reference, so its link still serves the file, and trashing or deleting it no
- * longer ends the sent message's link or removes the object.
+ * longer ends the sent message's link or removes the object. Nothing moves once `messageId` is trashed or gone, so a
+ * permanent delete of it never misses a file. Put them before the status update: they look at the status before it.
  */
 export function takeOverRecoveredLinkedFiles(db: AppDatabase, messageId: string, userId: string, uncertainBefore: Date) {
 	const recovering = db.select({ id: messageLinkedFiles.attachmentId }).from(messageLinkedFiles)
@@ -180,7 +181,8 @@ export function takeOverRecoveredLinkedFiles(db: AppDatabase, messageId: string,
 		or(inArray(outboundJobs.status, ["queued", "sent"]), and(eq(outboundJobs.status, "sending"), gt(outboundJobs.updatedAt, uncertainBefore)))));
 	const leftovers = db.select({ id: messages.id }).from(messages).where(and(eq(messages.userId, userId), eq(messages.direction, "outbound"),
 		inArray(messages.status, ["queued", "failed"]), ne(messages.id, messageId), notExists(active)));
-	const takeable = and(inArray(messageAttachments.id, recovering), inArray(messageAttachments.messageId, leftovers), isNull(messageAttachments.trashedAt));
+	const destination = exists(db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, messageId), ne(messages.status, "trash"))));
+	const takeable = and(inArray(messageAttachments.id, recovering), inArray(messageAttachments.messageId, leftovers), isNull(messageAttachments.trashedAt), destination);
 	const owned = db.select({ id: messageAttachments.id }).from(messageAttachments).where(eq(messageAttachments.messageId, messageId));
 	return [
 		// Before the move, while the old owner is still on the row.
