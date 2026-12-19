@@ -141,7 +141,8 @@ public enum ReplyBuilder {
 	/// Whether `line` is one of the block's own lines in that language: its intro, a file, or its link (true).
 	private static func linkBlockLine(_ line: String, _ copy: LinkBlockCopy) -> Bool? {
 		if line.count > copy.introPrefix.count + copy.introSuffix.count, line.hasPrefix(copy.introPrefix), line.hasSuffix(copy.introSuffix) { return false }
-		if line.wholeMatch(of: /- .+ \(\d[\d.,]* MB\)/) != nil { return false }
+		// A separator another program left in a file name (U+2028, a carriage return) does not end its line.
+		if line.wholeMatch(of: /- .+ \(\d[\d.,]* MB\)/.dotMatchesNewlines()) != nil { return false }
 		if line.hasPrefix(copy.action), line.count > copy.action.count, !line.dropFirst(copy.action.count).contains(where: \.isWhitespace) { return true }
 		return nil
 	}

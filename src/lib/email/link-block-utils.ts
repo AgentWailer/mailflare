@@ -43,11 +43,17 @@ export function formatLinkExpiry(expiresAt: Date, locale: LinkLocale): string {
 	return new Intl.DateTimeFormat(COPY[locale].tag, { dateStyle: "long", timeZone: "UTC" }).format(expiresAt);
 }
 
-/** The block as HTML, in one element marked `data-mailflare-links`, and as text between its two marker lines. */
+/** Control characters and line or paragraph separators, which would break a file's line in the text part. */
+const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * The block as HTML, in one element marked `data-mailflare-links`, and as text between its two marker lines. Each file
+ * stays on one line: a control character or separator in its name is written as a space.
+ */
 export function buildLinkBlock(input: { url: string; files: LinkBlockFile[]; expiresAt: Date; locale: LinkLocale }): { html: string; text: string } {
 	const copy = COPY[input.locale];
 	const intro = copy.intro(formatLinkExpiry(input.expiresAt, input.locale));
-	const lines = input.files.map((file) => `${file.filename} (${formatLinkFileSize(file.size, input.locale)})`);
+	const lines = input.files.map((file) => `${file.filename.replace(LINE_BREAKING, " ")} (${formatLinkFileSize(file.size, input.locale)})`);
 	const text = [copy.start, intro, ...lines.map((line) => `- ${line}`), `${copy.action}: ${input.url}`, copy.end].join("\n");
 	const html = `<div data-mailflare-links=""><p>${escapeHtml(intro)}</p><ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>`
 		+ `<p><a href="${escapeHtml(input.url)}">${escapeHtml(copy.action)}</a><br>${escapeHtml(input.url)}</p></div>`;
@@ -134,7 +140,8 @@ export function stripLinkBlockHtml<T extends string | null | undefined>(html: T)
 	return (result + html.slice(from)) as T;
 }
 
-const FILE_LINE = /^- .+ \(\d[\d.,]* MB\)$/;
+/** A file's line; a separator another program left in a name (U+2028, a carriage return) does not end it. */
+const FILE_LINE = /^- .+ \(\d[\d.,]* MB\)$/s;
 
 /** The start line's language, when `line` is a start marker. */
 function blockLanguage(line: string): (typeof COPY)[LinkLocale] | undefined {

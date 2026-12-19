@@ -136,6 +136,16 @@ import Testing
 		#expect(ReplyBuilder.withoutLinkBlock(text: wrongLanguage) == wrongLanguage, "the lines belong to the language of the start line")
 	}
 
+	/// The server writes a separator or control character in a file name as a space (`tests/link-block.test.mjs`);
+	/// a file line that still carries one, as another program may write it, belongs to the block too.
+	@Test func `a file name with a line or paragraph separator does not keep the download block in a reply`() {
+		let url = "https://files.example.test/d/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		for name in ["Roh schnitt.mov", "Roh\u{2028}schnitt.mov", "Roh\u{2029}schnitt.mov", "Roh\rschnitt.mov", "Roh\u{85}schnitt.mov"] {
+			let block = "---------- Download links ----------\nThese files can be downloaded until January 19, 2027:\n- \(name) (60.0 MB)\nDownload files: \(url)\n---------- End of download links ----------"
+			#expect(ReplyBuilder.withoutLinkBlock(text: "Vorher\n\n\(block)") == "Vorher", "\(name.unicodeScalars.map { String($0.value, radix: 16) })")
+		}
+	}
+
 	/// The text part of a reply written in the app, as it goes to the server. `tests/link-block.test.mjs` feeds this
 	/// exact string to the server's link block placement; change both together.
 	@Test func `a reply's text part quotes the original with ">" under its "wrote:" line`() throws {

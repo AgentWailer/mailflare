@@ -70,6 +70,25 @@ test('stripping removes exactly the block, in either language, and keeps the res
 	assert.equal(utils.stripLinkBlockText(undefined), undefined);
 });
 
+test('a file name with line or paragraph separators or control characters keeps its block strippable', () => {
+	const expiresAt = new Date('2027-01-19T12:00:00Z');
+	const original = 'Vorher\n\nOn Mon, a@b.test wrote:\n> Alt';
+	for (const character of ['\u2028', '\u2029', '\r', '\n', '\r\n', '\u0085', '\u000b', '\u000c', '\t', '\u0000', '\u001f', '\u007f']) {
+		for (const locale of ['de', 'en']) {
+			const built = utils.buildLinkBlock({ url: URL_A, files: [{ filename: `Roh${character}schnitt.mov`, size: 60_000_000 }], expiresAt, locale });
+			const label = `${JSON.stringify(character)} ${locale}`;
+			assert.match(built.text, /^- Roh +schnitt\.mov \(60[.,]0 MB\)$/m, `${label}: the file stays on one line`);
+			const body = utils.insertLinkBlock({ html: '<p>Vorher</p>', text: original }, built);
+			assert.equal(utils.stripLinkBlockText(body.text), original, label);
+			assert.equal(utils.stripLinkBlockHtml(body.html), '<p>Vorher</p>', label);
+		}
+	}
+	// A file line that still carries a separator, as another program may write it, is the block's own line too.
+	for (const separator of ['\u2028', '\u2029', '\r', '\u0085']) {
+		assert.equal(utils.stripLinkBlockText(`Vorher\n\n${block('en').text.replace('Video.mp4', `Video${separator}final.mp4`)}`), 'Vorher', JSON.stringify(separator));
+	}
+});
+
 test('only an element carrying the exact data-mailflare-links attribute is stripped from HTML', () => {
 	const lookalikes = [
 		'<div class="data-mailflare-links">Keep 1</div>',
