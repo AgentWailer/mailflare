@@ -436,3 +436,61 @@ test('a forward whose send outcome is unknown keeps its references on the draft'
 	assert.match(f.sent[0].text, new RegExp(`/d/${linkToken(f, messageId)}`));
 	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
 });
+
+// Runs `step` once, right after the first statement on message_attachments has run: a concurrent send's batch
+// landing between a delete's look at the rows and its removal of their objects.
+function interleave(f, step) {
+	let armed = true;
+	const wrap = (statement, sql) => new Proxy(statement, { get(target, name) {
+		const value = target[name];
+		if (name === 'bind') return (...args) => wrap(value.apply(target, args), sql);
+		if (['first', 'run', 'all', 'raw'].includes(name)) return async (...args) => {
+			const result = await value.apply(target, args);
+			if (armed && /message_attachments/.test(sql)) { armed = false; step(); }
+			return result;
+		};
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	const DB = f.env.DB;
+	f.env.DB = new Proxy(DB, { get(target, name) {
+		if (name === 'prepare') return sql => wrap(target.prepare(sql), sql);
+		const value = target[name];
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	return () => !armed;
+}
+// The message a concurrent send published, and its batch moving the draft's file onto it.
+function concurrentSend(f, draftId) {
+	f.DB.db.prepare(`INSERT INTO messages(id,user_id,mailbox_id,direction,from_addr,to_addr,subject,status,created_at) VALUES('msg_racing','owner','box','outbound','owner@example.test','maya@partner.test','Unterlagen','queued',1)`).run();
+	const result = { moved: 0 };
+	result.ran = interleave(f, () => { result.moved = f.DB.db.prepare(`UPDATE message_attachments SET message_id='msg_racing', delivery='link' WHERE id='att_big' AND message_id=?`).run(draftId).changes; });
+	return result;
+}
+const everyRowHasItsObject = f => {
+	for (const { id, r2_key } of f.DB.db.prepare('SELECT id, r2_key FROM message_attachments').all()) assert.ok(f.objects.has(r2_key), `${id} lost its object`);
+};
+
+test('a draft deleted while a send moves its file away never removes the object of the moved row', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	const key = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000 });
+	await f.addFile(draftId, { id: 'att_small', filename: 'Note.txt', bytes: 1_000 });
+	const race = concurrentSend(f, draftId);
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), draftId, null);
+	assert.ok(race.ran(), 'the send\'s batch landed during the delete');
+	everyRowHasItsObject(f);
+	assert.ok(!race.moved || (f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big')?.message_id === 'msg_racing' && f.objects.has(key)), 'a file the send took keeps its row and object');
+	assert.equal(f.row('SELECT count(*) n FROM messages WHERE id=?', draftId).n, 0, 'the draft is gone');
+});
+
+test('removing one file while a send moves it away never removes the sent message\'s file', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	const key = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000 });
+	const race = concurrentSend(f, draftId);
+	const response = await app.deleteDraftAttachment(new Request(`https://mailflare.test/api/drafts/${draftId}/attachments/att_big`, { method: 'DELETE' }), { params: Promise.resolve({ id: draftId, attachmentId: 'att_big' }) });
+	assert.ok([200, 404].includes(response.status), String(response.status));
+	assert.ok(race.ran(), 'the send\'s batch landed during the removal');
+	everyRowHasItsObject(f);
+	assert.ok(!race.moved || (f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big')?.message_id === 'msg_racing' && f.objects.has(key)), 'a file the send took keeps its row and object');
+});

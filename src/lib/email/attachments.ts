@@ -269,31 +269,33 @@ export async function listLinkedReferenceIds(env: CloudflareEnv, messageId: stri
 	return rows.map((row) => row.attachmentId);
 }
 
-/** Remove one attachment (row and object). Returns false when it is not on that message. */
+/**
+ * Remove one attachment (row and object). Returns false when it is not on that message. The row is claimed and
+ * removed in one statement before its object goes, so a row a send moved to its message meanwhile keeps its object.
+ */
 export async function deleteMessageAttachment(
 	env: CloudflareEnv,
 	messageId: string,
 	attachmentId: string,
 ): Promise<boolean> {
-	const db = getDb(env);
-	const [row] = await db
-		.select({ r2Key: messageAttachments.r2Key })
-		.from(messageAttachments)
+	const [row] = await getDb(env)
+		.delete(messageAttachments)
 		.where(and(eq(messageAttachments.id, attachmentId), eq(messageAttachments.messageId, messageId)))
-		.limit(1);
+		.returning({ r2Key: messageAttachments.r2Key });
 	if (!row) return false;
-	await db.delete(messageAttachments).where(eq(messageAttachments.id, attachmentId));
 	await env.BUCKET.delete(row.r2Key);
 	return true;
 }
 
-/** Remove every attachment object of a message; the rows cascade with the message row. */
-export async function deleteMessageAttachmentObjects(env: CloudflareEnv, messageId: string): Promise<void> {
-	const db = getDb(env);
-	const rows = await db
-		.select({ r2Key: messageAttachments.r2Key })
-		.from(messageAttachments)
-		.where(eq(messageAttachments.messageId, messageId));
+/**
+ * Remove every attachment of a message: its rows in one statement first, then exactly their objects. A row a send
+ * moved to its message meanwhile is not among them and keeps its object.
+ */
+export async function deleteMessageAttachmentsWithObjects(env: CloudflareEnv, messageId: string): Promise<void> {
+	const rows = await getDb(env)
+		.delete(messageAttachments)
+		.where(eq(messageAttachments.messageId, messageId))
+		.returning({ r2Key: messageAttachments.r2Key });
 	await Promise.all(rows.map((row) => env.BUCKET.delete(row.r2Key)));
 }
 
