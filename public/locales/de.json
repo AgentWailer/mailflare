@@ -2741,5 +2741,13 @@
 	"queueHealth.kind.unknown": "Unbekannte Hintergrundaufgabe",
 	"auth.logoutFailed": "Abmelden fehlgeschlagen. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
 	"compose.error.deliveryUnknown": "Die Zustellung konnte nicht bestätigt werden. Prüfen Sie „Gesendet“ und fragen Sie beim Empfänger nach, bevor Sie erneut senden.",
-	"compose.error.deliveryStatusPending": "Der E-Mail-Anbieter hat die Nachricht angenommen, der Versandstatus konnte aber nicht gespeichert werden. Prüfen Sie „Gesendet“ und den Empfänger, bevor Sie erneut senden."
+	"compose.error.deliveryStatusPending": "Der E-Mail-Anbieter hat die Nachricht angenommen, der Versandstatus konnte aber nicht gespeichert werden. Prüfen Sie „Gesendet“ und den Empfänger, bevor Sie erneut senden.",
+	"filesPage.title": "Dateien",
+	"filesPage.heading": "Dateien von {sender}",
+	"filesPage.intro": "{sender} hat Ihnen diese Dateien über einen Link geschickt.",
+	"filesPage.download": "Herunterladen",
+	"filesPage.expires": "Der Link ist gültig bis {date}.",
+	"filesPage.expiredTitle": "Link abgelaufen",
+	"filesPage.expiredHeading": "Dieser Link ist abgelaufen",
+	"filesPage.expiredBody": "Die Dateien sind über diesen Link nicht mehr erreichbar. Bitten Sie die Person, die Ihnen den Link geschickt hat, um einen neuen."
 }

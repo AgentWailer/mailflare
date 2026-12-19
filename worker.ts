@@ -37,7 +37,7 @@ export { RealtimeHub } from "./src/lib/realtime/hub";
 export default {
 	async fetch(request: Request, rawEnv: CloudflareEnv, ctx: ExecutionContext) {
 		const env = withStorage(rawEnv);
-		if (isFilesHost(request, env)) return handleFilesHostRequest(request, env);
+		if (isFilesHost(request, env)) return handleFilesHostRequest(request, env, ctx);
 		const url = new URL(request.url);
 		if (url.pathname === "/api/realtime") {
 			if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {

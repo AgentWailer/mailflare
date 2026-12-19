@@ -2741,5 +2741,13 @@
 	"queueHealth.kind.unknown": "Unknown background task",
 	"auth.logoutFailed": "Could not sign out. Check your connection and try again.",
 	"compose.error.deliveryUnknown": "Delivery could not be confirmed. Check Sent and ask the recipient before sending again.",
-	"compose.error.deliveryStatusPending": "The email provider accepted this message, but the sent status could not be saved. Check Sent and the recipient before sending again."
+	"compose.error.deliveryStatusPending": "The email provider accepted this message, but the sent status could not be saved. Check Sent and the recipient before sending again.",
+	"filesPage.title": "Files",
+	"filesPage.heading": "Files from {sender}",
+	"filesPage.intro": "{sender} sent you these files as a link.",
+	"filesPage.download": "Download",
+	"filesPage.expires": "The link works until {date}.",
+	"filesPage.expiredTitle": "Link expired",
+	"filesPage.expiredHeading": "This link has expired",
+	"filesPage.expiredBody": "The files can no longer be reached through this link. Ask the person who sent it to you for a new one."
 }

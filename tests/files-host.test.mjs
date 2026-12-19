@@ -3,7 +3,7 @@
 // Local SQLite with the real migrations and the file-backed R2 bucket from server/runtime.
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
@@ -11,8 +11,9 @@ import { build } from 'esbuild';
 const root = process.cwd(), dir = mkdtempSync(join(root, 'node_modules', 'files-host-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 writeFileSync(join(dir, 'vinext.mjs'), 'export default {fetch:async(request)=>{(globalThis.__vinextCalls??=[]).push(new URL(request.url).pathname);return new Response("app",{headers:{"Set-Cookie":"ep_session=x"}});}};');
-writeFileSync(join(dir, 'workers.mjs'), 'export const env={};export class DurableObject{};');
-writeFileSync(join(dir, 'headers.mjs'), 'export async function cookies(){return {get:()=>undefined};}');
+// getEnv() in the catalogue loader reads this env; each fixture puts an ASSETS binding on it.
+writeFileSync(join(dir, 'workers.mjs'), 'export const env=(globalThis.__workersEnv??={});export class DurableObject{};');
+writeFileSync(join(dir, 'headers.mjs'), 'export async function cookies(){return {get:()=>undefined};}export async function headers(){return new Headers();}');
 await build({
 	stdin: { contents: `
 		export {SqliteDatabase} from './server/runtime/sqlite-database';
@@ -31,7 +32,14 @@ const app = await import(pathToFileURL(join(dir, 'entry.mjs')).href);
 
 const FILES = 'https://files.example.test';
 const BYTES = Buffer.from(Array.from({ length: 1000 }, (_, index) => index % 251));
-const ctx = { waitUntil: () => {}, passThroughOnException: () => {} };
+const deCatalog = JSON.parse(readFileSync(join(root, 'public/locales/de.json'), 'utf8'));
+const pending = [];
+const ctx = { waitUntil: promise => pending.push(promise), passThroughOnException: () => {} };
+const assetsFromDisk = { fetch: async url => {
+	const path = new URL(url).pathname;
+	if (!/^\/locales\/[\w-]+\.json$/.test(path)) return new Response('missing', { status: 404 });
+	try { return new Response(readFileSync(join(root, 'public', path))); } catch { return new Response('missing', { status: 404 }); }
+} };
 const PAGE_HEADERS = {
 	'cache-control': 'private, no-store',
 	'x-robots-tag': 'noindex',
@@ -60,8 +68,12 @@ async function fixture(t, extra = {}) {
 	const env = { DB, BUCKET, FILES_ORIGIN: FILES, ...extra };
 	const { token, expiresAt } = await app.ensureSharedLink(env, { messageId: 'sent', userId: 'owner', attachmentIds: ['video', 'pdf'], expiryDays: 30 });
 	globalThis.__vinextCalls = [];
+	globalThis.__workersEnv.ASSETS = assetsFromDisk;
 	const fetch = (path, init = {}) => app.worker.fetch(new Request(`${FILES}${path}`, init), env, ctx);
-	const count = () => DB.db.prepare(`SELECT download_count AS n FROM shared_link_files WHERE attachment_id='video'`).get().n;
+	const count = async () => {
+		await Promise.all(pending.splice(0));
+		return DB.db.prepare(`SELECT download_count AS n FROM shared_link_files WHERE attachment_id='video'`).get().n;
+	};
 	return { env, DB, token, expiresAt, fetch, count };
 }
 
@@ -83,7 +95,7 @@ test('every other path on the files host is a plain 404 decided before vinext', 
 	const f = await fixture(t);
 	const cases = [
 		['/'], ['/login'], ['/api/auth/me'], ['/api/send', { method: 'POST' }], ['/api/realtime', { headers: { Upgrade: 'websocket' } }],
-		['/_next/data/x'], ['/d'], ['/d/'], [`/d/${f.token}/x/y`], [`/d/${f.token}`, { method: 'POST' }], [`/d/${f.token}/video`, { method: 'PUT' }], ['/inbox'],
+		['/_next/data/x'], ['/d'], ['/d/'], [`/d/${f.token}/x/y`], [`/d/${f.token}`, { method: 'POST' }], [`/d/${f.token}/video`, { method: 'PUT' }], [`/d/${f.token}`, { method: 'HEAD' }], ['/inbox'],
 	];
 	for (const [path, init] of cases) {
 		const response = await f.fetch(path, init);
@@ -201,15 +213,15 @@ test('parseRange covers the single-range forms', () => {
 
 test('only a request starting at byte 0 counts as a download', async t => {
 	const f = await fixture(t);
-	assert.equal(f.count(), 0);
+	assert.equal(await f.count(), 0);
 	await (await f.fetch(`/d/${f.token}/video`)).arrayBuffer();
-	assert.equal(f.count(), 1);
+	assert.equal(await f.count(), 1);
 	await (await f.fetch(`/d/${f.token}/video`, { headers: { Range: 'bytes=100-' } })).arrayBuffer();
-	assert.equal(f.count(), 1);
+	assert.equal(await f.count(), 1);
 	await (await f.fetch(`/d/${f.token}/video`, { headers: { Range: 'bytes=0-' } })).arrayBuffer();
-	assert.equal(f.count(), 2);
+	assert.equal(await f.count(), 2);
 	await f.fetch(`/d/${f.token}/video`, { headers: { Range: 'bytes=5000-' } });
-	assert.equal(f.count(), 2, 'a 416 does not count');
+	assert.equal(await f.count(), 2, 'a 416 does not count');
 });
 
 test('a file outside the link is 404 under a valid token', async t => {
@@ -220,14 +232,73 @@ test('a file outside the link is 404 under a valid token', async t => {
 	assert.equal((await f.fetch(`/d/${f.token}/video`)).status, 404, 'trashed attachment');
 });
 
-test('the rate limiter turns requests away with 429 and keys by client address', async t => {
+test('the rate limit charges page views and unresolved tokens, never file requests under a valid link', async t => {
 	const keys = [];
 	const f = await fixture(t, { FILES_RATE_LIMIT: { limit: async ({ key }) => { keys.push(key); return { success: false }; } } });
-	const response = await f.fetch(`/d/${f.token}`, { headers: { 'CF-Connecting-IP': '203.0.113.7' } });
-	assert.equal(response.status, 429);
-	assert.equal(response.headers.get('cache-control'), 'private, no-store');
+	const ip = { 'CF-Connecting-IP': '203.0.113.7' };
+	const page = await f.fetch(`/d/${f.token}`, { headers: ip });
+	assert.equal(page.status, 429);
+	assert.equal(page.headers.get('cache-control'), 'private, no-store');
 	assert.deepEqual(keys, ['files:203.0.113.7']);
-	assert.equal(f.count(), 0);
+	assert.equal((await f.fetch('/d/unknown-token', { headers: ip })).status, 429, 'page of an unknown token');
+	assert.equal((await f.fetch('/d/unknown-token/video', { headers: ip })).status, 429, 'file under an unknown token');
+	assert.equal(keys.length, 3);
+	const ranged = await f.fetch(`/d/${f.token}/video`, { headers: { ...ip, Range: 'bytes=100-199' } });
+	assert.equal(ranged.status, 206);
+	assert.equal((await f.fetch(`/d/${f.token}/video`, { headers: ip })).status, 200);
+	assert.equal((await f.fetch(`/d/${f.token}/private`, { headers: ip })).status, 404, 'a file outside a valid link is not charged');
+	assert.equal(keys.length, 3, 'file requests under a valid token are not charged');
+	assert.equal(await f.count(), 1);
+});
+
+test('HEAD on a file answers the GET headers without a body and without counting', async t => {
+	const f = await fixture(t);
+	const response = await f.fetch(`/d/${f.token}/video`, { method: 'HEAD' });
+	assert.equal(response.status, 200);
+	assert.equal(response.headers.get('content-length'), '1000');
+	assert.equal(response.headers.get('accept-ranges'), 'bytes');
+	assert.match(response.headers.get('etag'), /^".+"$/);
+	assert.equal(response.headers.get('content-type'), 'application/octet-stream');
+	assert.match(response.headers.get('content-disposition'), /^attachment;/);
+	assert.equal(response.headers.get('content-security-policy'), "default-src 'none'; sandbox");
+	assert.equal(response.body, null);
+	const ranged = await f.fetch(`/d/${f.token}/video`, { method: 'HEAD', headers: { Range: 'bytes=0-9' } });
+	assert.equal(ranged.status, 206);
+	assert.equal(ranged.headers.get('content-range'), 'bytes 0-9/1000');
+	assert.equal(await f.count(), 0);
+	assert.equal((await f.fetch('/d/unknown-token/video', { method: 'HEAD' })).status, 404);
+});
+
+test('a database failure is a plain 500 with the files-host headers', async t => {
+	const f = await fixture(t);
+	const errors = t.mock.method(console, 'error', () => {});
+	f.env.DB = { prepare() { throw new Error('D1 unavailable'); }, batch() { throw new Error('D1 unavailable'); } };
+	for (const path of [`/d/${f.token}`, `/d/${f.token}/video`]) {
+		const response = await f.fetch(path);
+		assert.equal(response.status, 500, path);
+		for (const name of ['cache-control', 'x-robots-tag', 'referrer-policy']) assert.equal(response.headers.get(name), PAGE_HEADERS[name], `${path} ${name}`);
+		assert.equal(response.headers.get('content-security-policy'), "default-src 'none'");
+		assert.equal(response.headers.get('set-cookie'), null);
+		const body = await response.text();
+		assert.ok(body.length < 40 && !body.includes('D1'), body);
+	}
+	assert.ok(errors.mock.callCount() >= 2);
+});
+
+test('the German page copy comes from the catalogue, English when it cannot be read', async t => {
+	const f = await fixture(t);
+	const german = { 'Accept-Language': 'de-DE,de;q=0.9' };
+	const page = await (await f.fetch(`/d/${f.token}`, { headers: german })).text();
+	for (const key of ['filesPage.download', 'filesPage.title']) assert.ok(page.includes(deCatalog[key]), key);
+	assert.ok(page.includes(deCatalog['filesPage.heading'].replace('{sender}', 'owner@example.test')));
+	const expired = await (await f.fetch('/d/unknown-token', { headers: german })).text();
+	assert.ok(expired.includes(deCatalog['filesPage.expiredHeading']));
+	assert.ok(expired.includes(deCatalog['filesPage.expiredBody']));
+	t.mock.method(console, 'warn', () => {});
+	globalThis.__workersEnv.ASSETS = { fetch: async () => new Response('gone', { status: 500 }) };
+	const fallback = await (await f.fetch('/d/unknown-token', { headers: german })).text();
+	assert.match(fallback, /<html lang="en">/);
+	assert.ok(fallback.includes('This link has expired'));
 });
 
 test('a missing or failing limiter means no limit', async t => {

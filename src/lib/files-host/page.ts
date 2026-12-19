@@ -1,47 +1,10 @@
-// The files host's HTML: rendered outside the app and its i18n runtime, so its few strings live here.
-// No scripts, no external resources; every value is escaped.
+// The files host's HTML, rendered outside the app: no scripts, no external resources, every value escaped.
+// The texts come from the catalogues (`filesPage.*`); the caller loads them and passes the translator.
+import type { Translator } from "@/lib/i18n/utils";
 
 export type PageLanguage = "de" | "en";
 
-const STRINGS = {
-	de: {
-		title: "Dateien",
-		heading: "Dateien von {sender}",
-		intro: "{sender} hat Ihnen diese Dateien über einen Link geschickt.",
-		download: "Herunterladen",
-		expires: "Der Link ist gültig bis {date}.",
-		expiredTitle: "Link abgelaufen",
-		expiredHeading: "Dieser Link ist abgelaufen",
-		expiredBody: "Die Dateien sind über diesen Link nicht mehr erreichbar. Bitten Sie die Person, die Ihnen den Link geschickt hat, um einen neuen.",
-	},
-	en: {
-		title: "Files",
-		heading: "Files from {sender}",
-		intro: "{sender} sent you these files as a link.",
-		download: "Download",
-		expires: "The link works until {date}.",
-		expiredTitle: "Link expired",
-		expiredHeading: "This link has expired",
-		expiredBody: "The files can no longer be reached through this link. Ask the person who sent it to you for a new one.",
-	},
-} satisfies Record<PageLanguage, Record<string, string>>;
-
 const LOCALES: Record<PageLanguage, string> = { de: "de-DE", en: "en-GB" };
-
-/** German when the client ranks German above English, otherwise English. */
-export function pickPageLanguage(acceptLanguage: string | null): PageLanguage {
-	let best: { language: PageLanguage; quality: number } | null = null;
-	for (const part of (acceptLanguage ?? "").split(",")) {
-		const [tag, ...params] = part.trim().toLowerCase().split(";");
-		const language = tag.split("-")[0];
-		if (language !== "de" && language !== "en") continue;
-		const q = params.map((param) => param.trim()).find((param) => param.startsWith("q="));
-		const quality = q ? Number(q.slice(2)) : 1;
-		if (!Number.isFinite(quality) || quality <= 0) continue;
-		if (!best || quality > best.quality) best = { language, quality };
-	}
-	return best?.language ?? "en";
-}
 
 export function escapeHtml(value: string): string {
 	return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -60,8 +23,9 @@ export function formatFileSize(bytes: number, language: PageLanguage): string {
 	return `${new Intl.NumberFormat(LOCALES[language], { maximumFractionDigits: digits }).format(value)} ${units[unit]}`;
 }
 
-function fill(template: string, values: Record<string, string>): string {
-	return template.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
+/** The text of `key`, escaped, with already-escaped HTML put in for its placeholders. */
+function html(t: Translator, key: Parameters<Translator>[0], values: Record<string, string> = {}): string {
+	return escapeHtml(t(key)).replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match);
 }
 
 const STYLE = `body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#f6f6f7;color:#18181b}
@@ -78,14 +42,14 @@ li+li{border-top:1px solid #e4e4e7}
 a.button{flex:none;padding:.5rem .875rem;border-radius:.5rem;background:#18181b;color:#fff;text-decoration:none;font-weight:500}
 @media (prefers-color-scheme:dark){body{background:#09090b;color:#fafafa}.app,p{color:#a1a1aa}ul{background:#18181b;border-color:#27272a}li+li{border-color:#27272a}a.button{background:#fafafa;color:#18181b}}`;
 
-function document(language: PageLanguage, title: string, appName: string, body: string): string {
+function document(language: PageLanguage, titleHtml: string, appName: string, body: string): string {
 	return `<!DOCTYPE html>
 <html lang="${language}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>${escapeHtml(`${title} · ${appName}`)}</title>
+<title>${titleHtml} · ${escapeHtml(appName)}</title>
 <style>${STYLE}</style>
 </head>
 <body>
@@ -100,6 +64,7 @@ ${body}
 
 export interface DownloadPageInput {
 	language: PageLanguage;
+	t: Translator;
 	appName: string;
 	token: string;
 	senderAddress: string;
@@ -107,14 +72,16 @@ export interface DownloadPageInput {
 	files: { attachmentId: string; filename: string; size: number }[];
 }
 
-export function renderDownloadPage({ language, appName, token, senderAddress, expiresAt, files }: DownloadPageInput): string {
-	const text = STRINGS[language];
+export function renderDownloadPage({ language, t, appName, token, senderAddress, expiresAt, files }: DownloadPageInput): string {
 	const sender = escapeHtml(senderAddress);
 	const date = new Intl.DateTimeFormat(LOCALES[language], { dateStyle: "long", timeZone: "UTC" }).format(expiresAt);
-	const items = files.map((file) => `<li><span class="file"><span class="name">${escapeHtml(file.filename)}</span><span class="size">${escapeHtml(formatFileSize(file.size, language))}</span></span><a class="button" href="/d/${encodeURIComponent(token)}/${encodeURIComponent(file.attachmentId)}" download>${escapeHtml(text.download)}</a></li>`).join("\n");
-	const expiry = fill(escapeHtml(text.expires), { date: `<time datetime="${expiresAt.toISOString().slice(0, 10)}">${escapeHtml(date)}</time>` });
-	return document(language, text.title, appName, `<h1>${fill(escapeHtml(text.heading), { sender })}</h1>
-<p>${fill(escapeHtml(text.intro), { sender })}</p>
+	const items = files.map((file) => {
+		const href = `/d/${encodeURIComponent(token)}/${encodeURIComponent(file.attachmentId)}`;
+		return `<li><span class="file"><span class="name">${escapeHtml(file.filename)}</span><span class="size">${escapeHtml(formatFileSize(file.size, language))}</span></span><a class="button" href="${escapeHtml(href)}" download>${html(t, "filesPage.download")}</a></li>`;
+	}).join("\n");
+	const expiry = html(t, "filesPage.expires", { date: `<time datetime="${expiresAt.toISOString().slice(0, 10)}">${escapeHtml(date)}</time>` });
+	return document(language, html(t, "filesPage.title"), appName, `<h1>${html(t, "filesPage.heading", { sender })}</h1>
+<p>${html(t, "filesPage.intro", { sender })}</p>
 <ul>
 ${items}
 </ul>
@@ -122,8 +89,7 @@ ${items}
 }
 
 /** The same bytes for every expired, revoked, unknown or emptied link in a language: nothing tells them apart. */
-export function renderExpiredPage(language: PageLanguage, appName: string): string {
-	const text = STRINGS[language];
-	return document(language, text.expiredTitle, appName, `<h1>${escapeHtml(text.expiredHeading)}</h1>
-<p>${escapeHtml(text.expiredBody)}</p>`);
+export function renderExpiredPage(language: PageLanguage, t: Translator, appName: string): string {
+	return document(language, html(t, "filesPage.expiredTitle"), appName, `<h1>${html(t, "filesPage.expiredHeading")}</h1>
+<p>${html(t, "filesPage.expiredBody")}</p>`);
 }
