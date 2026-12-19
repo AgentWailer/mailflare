@@ -2,7 +2,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { agentDraftMetadata, agentSendApprovals, messageAttachments, messages } from "@/db/schema";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
-import { listLinkedReferenceIds, loadMessageAttachmentContents } from "@/lib/email/attachments";
+import { listLinkedReferenceIds, loadMessageAttachmentContents, MAX_ATTACHMENT_COUNT } from "@/lib/email/attachments";
+import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { sendEmail } from "@/lib/email/send";
 import { newId } from "@/lib/ids";
 import type { SessionUser } from "@/lib/auth/types";
@@ -34,8 +35,12 @@ async function describeFiles(env: CloudflareEnv, ids: string[]) {
 async function snapshot(env: CloudflareEnv, draft: typeof messages.$inferSelect, scheduledAt: Date | null): Promise<{ payload: AgentSendSnapshot; hash: string; contents: AttachmentContent[]; linked: string[]; references: string[] }> {
 	// Keep the verified bytes. Reloading mutable attachment membership after
 	// approval would allow a concurrent edit to replace the reviewed files.
-	// Linked files are never read; their ids (immutable rows) are what the hash covers.
-	const { contents, linked } = await loadMessageAttachmentContents(env, draft.id);
+	// Linked files are never read; their ids (immutable rows) are what the hash covers. What does not fit the
+	// administrator's outgoing limit goes as a link, as in /api/send, instead of failing the send.
+	const { contents, linked } = await loadMessageAttachmentContents(env, draft.id, {
+		budgetBytes: (await getOutboundAttachmentMaxMb(env)) * 1_000_000,
+		maxCount: MAX_ATTACHMENT_COUNT,
+	});
 	const references = await listLinkedReferenceIds(env, draft.id);
 	const attachments: AgentSendSnapshot["attachments"] = [];
 	for (const file of contents) attachments.push({ id: file.storageId!, filename: file.filename,

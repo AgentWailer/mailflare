@@ -1,7 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import { agentDraftMetadata, messages } from "@/db/schema";
 import { sendEmail } from "@/lib/email/send";
-import { listLinkedReferenceIds, loadMessageAttachmentContents } from "@/lib/email/attachments";
+import { listLinkedReferenceIds, loadMessageAttachmentContents, MAX_ATTACHMENT_COUNT } from "@/lib/email/attachments";
+import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { decodeIdentityId, identityId } from "./ids";
 import { listJmapMailboxes, listSendableAddresses } from "./access";
@@ -83,7 +84,11 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 			continue;
 		}
 		try {
-			const { contents: attachments, linked } = await loadMessageAttachmentContents(ctx.env, draft.id);
+			// What does not fit the administrator's outgoing limit goes as a link, as in /api/send.
+			const { contents: attachments, linked } = await loadMessageAttachmentContents(ctx.env, draft.id, {
+				budgetBytes: (await getOutboundAttachmentMaxMb(ctx.env)) * 1_000_000,
+				maxCount: MAX_ATTACHMENT_COUNT,
+			});
 			const linkedReferenceIds = await listLinkedReferenceIds(ctx.env, draft.id);
 			const result = await sendEmail(ctx.env, {
 				userId: ctx.auth.userId,
