@@ -67,12 +67,14 @@ struct ComposeView: View {
 	}
 
 	private func pickFiles() {
+		#if DEBUG
 		if let generated = GeneratedFiles.next() {
 			attachPicked([generated])
 			try? FileManager.default.removeItem(at: generated.deletingLastPathComponent())
-		} else {
-			isPickingFiles = true
+			return
 		}
+		#endif
+		isPickingFiles = true
 	}
 
 	var body: some View {
@@ -159,7 +161,7 @@ struct ComposeView: View {
 				BottomBar(trailing: Metrics.iconEdge) {
 					Button("Send", action: send)
 						.buttonStyle(.pill)
-						.disabled(!model.canSend)
+						.disabled(!model.canSend || model.isSaving)
 					HStack(spacing: 0) {
 						Menu {
 							Button("Photo or video", systemImage: "photo") { isPickingPhotos = true }
@@ -183,9 +185,13 @@ struct ComposeView: View {
 			.overlay { if model.isLoading { ProgressView() } }
 			.sheet(isPresented: $isRefining) { RefineSheet(model: model) }
 			.task { await model.load() }
+			// However the composer goes, the outbox gets its message back.
+			.onDisappear { Task { await model.release() } }
 			.confirmationDialog("Keep this message?", isPresented: $isAskingToKeep, titleVisibility: .visible) {
 				Button("Save as draft") { Task { await model.saveDraft(); dismiss() } }
+					.disabled(model.isSaving)
 				Button("Discard", role: .destructive) { Task { await model.discard(); dismiss() } }
+					.disabled(model.isSaving)
 			}
 			.alert("Attachment", isPresented: Binding(get: { attachmentProblem != nil }, set: { if !$0 { attachmentProblem = nil } })) {
 				Button("OK", role: .cancel) {}
@@ -339,6 +345,7 @@ struct ComposeView: View {
 	}
 }
 
+#if DEBUG
 /// Files a walk-through attaches in place of the system's file importer, which it cannot fill:
 /// `MAILFLARE_UI_GENERATED_FILES=20000000,300000000` makes a file of each size, one per tap on File.
 /// They are written a megabyte at a time, as large as they are, and go the importer's way from there.
@@ -367,3 +374,4 @@ private enum GeneratedFiles {
 		return file
 	}
 }
+#endif

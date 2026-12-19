@@ -651,18 +651,19 @@ final class WalkthroughTests: XCTestCase {
 		let body = try XCTUnwrap(message["body"] as? [String: Any])
 		XCTAssertTrue(((body["htmlBody"] as? String) ?? (body["textBody"] as? String) ?? "").contains("/d/"), "The text carries the link")
 
-		// A 300 MB file is copied by the file system, never held in memory.
+		// A 300 MB file goes the same way. That it is copied without being held in memory is
+		// asserted by ComposeModelLargeFileTests, which can measure it.
 		app.buttons["Verfassen"].firstMatch.tap()
 		expect(app.textFields["compose.to"], "A new message")
-		let options = XCTMeasureOptions()
-		options.iterationCount = 1
-		measure(metrics: [XCTMemoryMetric(application: app)], options: options) {
-			app.buttons["Anhängen"].firstMatch.tap()
-			app.buttons["Datei"].firstMatch.tap()
-			expect(app.staticTexts["Datei-300MB.bin"].firstMatch, "The 300 MB file as an attachment")
-		}
+		app.buttons["Anhängen"].firstMatch.tap()
+		app.buttons["Datei"].firstMatch.tap()
+		expect(app.staticTexts["Datei-300MB.bin"].firstMatch, "The 300 MB file as an attachment")
 		capture("42-compose-300mb")
 		app.buttons["Abbrechen"].firstMatch.tap()
-		app.buttons["Verwerfen"].firstMatch.tap()
+		// The dialog's choice, not the bin in the composer's bar, which has the same name.
+		let dialog = app.sheets.firstMatch
+		expect(dialog, "The question whether to keep the message")
+		dialog.buttons["Verwerfen"].tap()
+		XCTAssertTrue(app.textFields["compose.to"].waitForNonExistence(timeout: 10), "The composer closes")
 	}
 }

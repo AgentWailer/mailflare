@@ -7,12 +7,14 @@ import MailflareKit
 
 /// Stands in for the outbox and keeps what the composer asked of it.
 actor OutboxStub: ComposeOutbox {
-	private(set) var paused: [String] = []
+	private(set) var held: [String] = []
+	private(set) var released: [String] = []
 	private(set) var reconciled: [(previous: OutgoingMessage, current: OutgoingMessage)] = []
 	private(set) var discardedDrafts: [OutgoingMessage] = []
 	private(set) var discarded: [String] = []
 
-	func pauseUploads(messageId: String) { paused.append(messageId) }
+	func holdOutgoing(id: String) { held.append(id) }
+	func releaseOutgoing(id: String) { released.append(id) }
 
 	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) -> OutgoingMessage {
 		reconciled.append((previous, current))
@@ -97,14 +99,14 @@ nonisolated func physicalFootprint() -> Int64 {
 	}
 
 	/// A message with one large file that is up on the server, as the outbox keeps it.
-	private func storedMessage(in session: AccountSession, serverDraftId: String?) throws -> OutgoingMessage {
+	private func storedMessage(in session: AccountSession, serverDraftId: String?, owned: Bool = true) throws -> OutgoingMessage {
 		let file = try generatedFile(size: 20_000_000, named: "Film.mov", in: files)
 		let large = OutgoingAttachment(id: "big", filename: "Film.mov", type: "video/quicktime", file: file, size: 20_000_000, large: true)
 		var message = OutgoingMessage(id: "out-1", mailboxId: "box", from: "me@example.test", to: ["anna@example.org"], cc: [], bcc: [], subject: "Der Film", html: "<p>Hier</p>", text: "Hier",
 		                              inReplyTo: nil, references: nil, threadId: nil, forwardOfMessageId: nil, serverDraftId: serverDraftId, attachments: [large],
 		                              state: .failed(reason: "Offline"), createdAt: Date(timeIntervalSince1970: 1_795_000_000), linkExpiryDays: 7,
 		                              uploads: ["big": UploadState(serverUploadId: "big-up", partSize: 67_108_864, parts: 1, uploaded: [1], completedAttachmentId: "big-up")])
-		message.pendingRemovals = []
+		message.serverDraftOwned = owned
 		try session.store.saveOutgoing(message)
 		return message
 	}
@@ -130,6 +132,15 @@ nonisolated func physicalFootprint() -> Int64 {
 		#expect(model.attachments.isEmpty)
 	}
 
+	@Test func `a small file needs room only for its copy`() async throws {
+		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files, freeSpace: { _ in 2_000_000 })
+		await model.load()
+		let source = try generatedFile(size: 1_000_000)
+		defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+		try model.attach(fileAt: source, type: "application/octet-stream")
+		#expect(model.attachments.first?.large == false)
+	}
+
 	@Test func `a reopened message keeps its uploads and link lifetime when it is sent again`() async throws {
 		let transport = RouteTransport.signedIn()
 		let session = try session(transport)
@@ -137,7 +148,7 @@ nonisolated func physicalFootprint() -> Int64 {
 		let outbox = OutboxStub()
 		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
 		await model.load()
-		#expect(await outbox.paused == [stored.id], "opening the message stops its uploads")
+		#expect(await outbox.held == [stored.id], "opening the message takes it out of the outbox's hands")
 		#expect(model.linkExpiryDays == 7 && model.hasLargeAttachment)
 		// Nothing goes out in this test: the queued message stays as it was saved.
 		transport.goOffline()
@@ -149,6 +160,37 @@ nonisolated func physicalFootprint() -> Int64 {
 		#expect(saved.serverDraftId == "draft-1")
 		#expect(await outbox.reconciled.count == 1)
 		#expect(await outbox.discardedDrafts.isEmpty, "a message that is sent keeps its server draft")
+		#expect(await outbox.released == [stored.id], "and goes back to the outbox once kept")
+	}
+
+	@Test func `a message whose row went while it was open is not kept again`() async throws {
+		let transport = RouteTransport.signedIn()
+		let session = try session(transport)
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		// It went out (or was thrown away elsewhere) while the composer had it open.
+		try session.store.deleteOutgoing(id: stored.id)
+		transport.goOffline()
+		await model.saveDraft()
+		#expect(try session.store.outgoing(id: stored.id) == nil)
+		#expect(await model.send())
+		#expect(try session.store.outgoing(id: stored.id) == nil, "kept again it would go a second time")
+		#expect(await outbox.reconciled.isEmpty)
+		#expect(await outbox.discardedDrafts.isEmpty)
+		#expect(await outbox.released == [stored.id])
+	}
+
+	@Test func `a server draft opened from the Drafts list stays when the message is put aside`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "msg_web", owned: false)
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		await model.saveDraft()
+		#expect(await outbox.discardedDrafts.isEmpty)
+		#expect(try session.store.outgoing(id: stored.id)?.serverDraftId == "msg_web")
 	}
 
 	@Test func `removing a large file from a reopened message reconciles it away, and keeping it as a draft gives up the server draft`() async throws {

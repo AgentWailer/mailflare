@@ -26,7 +26,8 @@ struct Sender: Hashable, Identifiable {
 /// What the composer asks of the outbox about the large files of a message it opens and keeps.
 /// `SyncEngine` is the real one; tests pass a stand-in.
 nonisolated protocol ComposeOutbox: Sendable {
-	func pauseUploads(messageId: String) async
+	func holdOutgoing(id: String) async
+	func releaseOutgoing(id: String) async
 	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage
 	func discardServerDraft(of message: OutgoingMessage) async -> OutgoingMessage
 	func discardOutgoing(id: String) async
@@ -62,7 +63,8 @@ final class ComposeModel {
 
 	/// Inline files and download links together.
 	static let maxAttachments = LargeFilePolicy.maxInlineCount + LargeFilePolicy.maxLargeCount
-	/// Room for the parts of a large file that are cut while it uploads, two at a time.
+	/// Disk room a large file needs besides its copy: the part files cut from it while it uploads,
+	/// two at a time. An estimate of space on the phone, not the upload's part size, which the server sets.
 	static let partReserve: Int64 = 2 * 64 * 1024 * 1024
 
 	/// Bytes free for the user's own files on the volume of a folder; nil when it cannot be told.
@@ -82,6 +84,8 @@ final class ComposeModel {
 	var linkExpiryDays = LargeFilePolicy.defaultLinkExpiryDays
 	private(set) var senders: [Sender] = []
 	private(set) var isLoading = true
+	/// True while the message is being kept, sent or thrown away; a second tap must wait.
+	private(set) var isSaving = false
 	private(set) var loadError: String?
 	/// True when the original's attachments travel with a forward; they are copied on the server.
 	private(set) var forwardsAttachments = false
@@ -102,6 +106,10 @@ final class ComposeModel {
 	private var createdAt = Date()
 	/// Upload progress of the large files, as the message was opened with it.
 	private var uploads: [String: UploadState] = [:]
+	/// The outbox message this composer holds open; the outbox leaves it alone until it is released.
+	private var heldId: String?
+	/// True once the message has a row in the outbox: opened from it, or kept by this composer.
+	private var isInOutbox = false
 
 	init(intent: ComposeIntent, session: AccountSession, filesDirectory: URL? = nil, outbox: (any ComposeOutbox)? = nil, freeSpace: @escaping (URL) -> Int64? = ComposeModel.availableCapacity(at:)) {
 		self.intent = intent
@@ -212,10 +220,12 @@ final class ComposeModel {
 				setBody(draft.htmlBody == nil ? (draft.textBody ?? "") : ReplyBuilder.plainText(fromHTML: split.visible))
 				forwardsAttachments = !(draft.attachments ?? []).isEmpty
 			case .outgoing(let outgoingId):
-				// A queued message stops uploading while it is edited; what is up stays on the server.
-				await outbox.pauseUploads(messageId: outgoingId)
+				// While it is edited the outbox neither uploads nor sends it; what is up stays on the server.
+				await outbox.holdOutgoing(id: outgoingId)
+				heldId = outgoingId
 				guard let stored = try session.store.outgoing(id: outgoingId) else { throw APIError.notFound }
 				restore(stored)
+				isInOutbox = true
 			}
 		} catch let error as APIError {
 			loadError = error.userMessage
@@ -341,9 +351,9 @@ final class ComposeModel {
 		guard let size = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw .unreadable }
 		let large: Bool
 		do { large = try LargeFilePolicy.classify(size: size, existing: attachments) } catch { throw AttachmentError(error) }
-		// The copy, and while it uploads two of its parts besides.
+		// The copy, and for a large file the parts cut from it while it uploads.
 		try? FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
-		if let free = freeSpace(filesDirectory), free < Int64(size) + Self.partReserve { throw .notEnoughSpace }
+		if let free = freeSpace(filesDirectory), free < Int64(size) + (large ? Self.partReserve : 0) { throw .notEnoughSpace }
 		// The picked file may disappear; the message keeps a copy of its own.
 		let folder = filesDirectory.appending(path: "\(id)/\(UUID().uuidString)", directoryHint: .isDirectory)
 		let copy = folder.appending(path: source.lastPathComponent, directoryHint: .notDirectory)
@@ -388,18 +398,30 @@ final class ComposeModel {
 
 	/// Keeps the message. A message the outbox already holds carries over what the outbox knows of
 	/// it (upload progress, its server draft, removals still owed), and the large files removed here
-	/// are taken off the server draft. Saved as a draft, a message whose server draft holds large
-	/// files gives that draft up, so no files wait on the server for a message that is not being sent.
+	/// are taken off the server draft. Saved as a draft, a message gives up a server draft the outbox
+	/// made for it, so no files wait on the server for a message that is not being sent; a draft the
+	/// user opened from the server's Drafts list stays.
 	private func store(_ state: OutgoingMessage.State) async -> Bool {
+		guard !isSaving else { return false }
+		isSaving = true
+		defer { isSaving = false }
 		var current = message(state: state)
-		if let previous = try? session.store.outgoing(id: id) {
+		let previous = try? session.store.outgoing(id: id)
+		if previous == nil, isInOutbox {
+			// The row went while the message was open: it went out, or was thrown away elsewhere.
+			// Keeping it again would send it a second time.
+			try? session.store.setSetting(sidecarKey, nil)
+			await release()
+			return true
+		}
+		if let previous {
 			current.serverDraftId = previous.serverDraftId
+			current.serverDraftOwned = previous.serverDraftOwned
 			current.uploads = previous.uploads
 			current.pendingRemovals = previous.pendingRemovals
 			current.sendAttempted = previous.sendAttempted
 			current = await outbox.reconcileUploads(previous: previous, current: current)
-			let holdsFiles = !previous.uploads.isEmpty || !previous.pendingRemovals.isEmpty || previous.attachments.contains(where: \.large)
-			if state == .draft, current.serverDraftId != nil, holdsFiles {
+			if state == .draft, current.serverDraftId != nil, previous.serverDraftOwned {
 				current = await outbox.discardServerDraft(of: current)
 			}
 		}
@@ -412,6 +434,8 @@ final class ComposeModel {
 			if let json = try? JSONEncoder().encode(Sidecar(body: rtf, quotedHTML: quotedHTML, includesQuote: includesQuote)) {
 				try? session.store.setSetting(sidecarKey, String(decoding: json, as: UTF8.self))
 			}
+			isInOutbox = true
+			await release()
 			return true
 		} catch {
 			return false
@@ -442,6 +466,13 @@ final class ComposeModel {
 		}
 	}
 
+	/// Gives the message back to the outbox. Kept, sent or thrown away, or the composer closed.
+	func release() async {
+		guard let heldId else { return }
+		self.heldId = nil
+		await outbox.releaseOutgoing(id: heldId)
+	}
+
 	/// Queues the message. It goes out with the sync that follows, or when there is a network again.
 	func send() async -> Bool {
 		guard canSend, await store(.queued) else { return false }
@@ -459,7 +490,11 @@ final class ComposeModel {
 	/// Throws the message away, with its files. A message the outbox holds goes through the outbox,
 	/// which stops its uploads and deletes its server draft.
 	func discard() async {
+		guard !isSaving else { return }
+		isSaving = true
+		defer { isSaving = false }
 		if (try? session.store.outgoing(id: id)) != nil { await outbox.discardOutgoing(id: id) }
+		await release()
 		try? session.store.deleteOutgoing(id: id)
 		try? session.store.setSetting(sidecarKey, nil)
 		try? FileManager.default.removeItem(at: filesDirectory.appending(path: id, directoryHint: .isDirectory))

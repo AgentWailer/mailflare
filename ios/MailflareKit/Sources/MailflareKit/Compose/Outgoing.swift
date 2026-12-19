@@ -85,6 +85,9 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 	public var forwardOfMessageId: String?
 	/// The draft on the server this message is sent from, once there is one.
 	public var serverDraftId: String?
+	/// True when the outbox created the server draft for this message, false for a draft the user
+	/// opened from the server's Drafts list. Only an owned draft is given up when the message is put aside.
+	public var serverDraftOwned = false
 	public var attachments: [OutgoingAttachment]
 	public var state: State
 	public var createdAt: Date
@@ -102,7 +105,7 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 	public var sendAttempted = false
 
 	enum CodingKeys: String, CodingKey {
-		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, attachments, state, createdAt, attempts, linkExpiryDays, uploads, pendingRemovals, sendAttempted
+		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, serverDraftOwned, attachments, state, createdAt, attempts, linkExpiryDays, uploads, pendingRemovals, sendAttempted
 	}
 
 	public init(from decoder: any Decoder) throws {
@@ -121,6 +124,7 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 		threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
 		forwardOfMessageId = try c.decodeIfPresent(String.self, forKey: .forwardOfMessageId)
 		serverDraftId = try c.decodeIfPresent(String.self, forKey: .serverDraftId)
+		serverDraftOwned = try c.decodeIfPresent(Bool.self, forKey: .serverDraftOwned) ?? false
 		attachments = try c.decode([OutgoingAttachment].self, forKey: .attachments)
 		state = try c.decode(State.self, forKey: .state)
 		createdAt = try c.decode(Date.self, forKey: .createdAt)

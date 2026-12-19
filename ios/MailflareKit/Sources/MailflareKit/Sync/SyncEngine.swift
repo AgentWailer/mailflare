@@ -13,6 +13,8 @@ public actor SyncEngine {
 	private let uploads: LargeUploadCoordinator?
 
 	private var running: Task<Void, Never>?
+	/// Messages open in the composer. The outbox leaves them alone, uploads included, until released.
+	private var held: Set<String> = []
 	/// Set by `stop()`: the engine is being thrown away and starts no more work.
 	private var isStopped = false
 	/// Set when something was done on the device after the current run had passed the outbox.
@@ -171,7 +173,7 @@ public actor SyncEngine {
 		for listed in try store.outgoingMessages(in: [.queued]) {
 			try Task.checkCancellation()
 			let id = listed.id
-			guard let message = try store.outgoing(id: id), message.state == .queued else { continue }
+			guard !held.contains(id), let message = try store.outgoing(id: id), message.state == .queued else { continue }
 			if let missing = message.attachments.first(where: { !FileManager.default.fileExists(atPath: $0.file.path) }) {
 				try fail(id, reason: "attachment missing: \(missing.filename)")
 				continue
@@ -184,14 +186,15 @@ public actor SyncEngine {
 					let draftId = try await api.createDraft(message.payload, requestId: id)
 					// The same message's earlier draft, discarded but not yet deleted: wait until it is.
 					if try store.pendingDraftDeletions().contains(draftId) { continue }
-					guard try store.updateOutgoing(id: id, { $0.serverDraftId = draftId; $0.sendAttempted = false }) != nil else {
+					guard try store.updateOutgoing(id: id, { $0.serverDraftId = draftId; $0.serverDraftOwned = true; $0.sendAttempted = false }) != nil else {
 						// Discarded while the draft was being made.
 						try store.queueDraftDeletion(draftId, at: now())
 						continue
 					}
 				}
 				try await removePendingFiles(of: id)
-				guard var current = try store.outgoing(id: id), current.state == .queued else { continue }
+				// Taken into the composer while the draft was being brought up to date.
+				guard !held.contains(id), var current = try store.outgoing(id: id), current.state == .queued else { continue }
 				if current.attachments.contains(where: \.large), let uploads {
 					let outcome = try await uploads.advance(messageId: id)
 					guard let after = try store.outgoing(id: id), after.state == .queued else { continue }
@@ -216,7 +219,7 @@ public actor SyncEngine {
 					}
 				}
 				// Never while a large file is not on the draft, or a removed one may still be.
-				guard !current.hasUnfinishedUploads, current.pendingRemovals.isEmpty, let draftId = current.serverDraftId else { continue }
+				guard !held.contains(id), !current.hasUnfinishedUploads, current.pendingRemovals.isEmpty, let draftId = current.serverDraftId else { continue }
 				// Kept before the call: a lost answer must later read as "it went", and only then.
 				guard try store.updateOutgoing(id: id, { $0.sendAttempted = true }) != nil else { continue }
 				try await api.send(current.payload, draftId: draftId, attachments: current.attachments, linkExpiryDays: current.linkExpiryDays)
@@ -281,6 +284,7 @@ public actor SyncEngine {
 	/// Forgets everything the message had on its server draft.
 	private static func leaveServerDraft(_ message: inout OutgoingMessage) {
 		message.serverDraftId = nil
+		message.serverDraftOwned = false
 		message.uploads = [:]
 		message.pendingRemovals = []
 		message.sendAttempted = false
@@ -328,6 +332,18 @@ public actor SyncEngine {
 	/// Stops the message's uploads while it is open in the composer. Finished parts stay on the server.
 	public func pauseUploads(messageId: String) async {
 		await uploads?.pause(messageId: messageId)
+	}
+
+	/// Takes a message into the composer: until `releaseOutgoing`, no run uploads or sends it, so it
+	/// cannot go out while it is being changed. Its running uploads stop; finished parts stay.
+	public func holdOutgoing(id: String) async {
+		held.insert(id)
+		await uploads?.pause(messageId: id)
+	}
+
+	/// Gives a message back to the outbox once the composer has saved, sent or discarded it.
+	public func releaseOutgoing(id: String) {
+		held.remove(id)
 	}
 
 	/// Takes the large files removed in the composer off the server draft and returns `current`

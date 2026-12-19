@@ -344,6 +344,46 @@ import Testing
 		#expect(try rig.store.outgoing(id: plainId) == nil)
 	}
 
+	@Test func heldMessageIsNeitherAdvancedNorSentUntilReleased() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [25])
+		try rig.store.saveOutgoing(outgoing(plainId, subject: "Plain"))
+		await rig.engine.holdOutgoing(id: uploadId)
+		await rig.engine.holdOutgoing(id: plainId)
+		await rig.engine.syncNow()
+		await rig.engine.sendOutgoingNow()
+
+		#expect(await rig.server.composeCalls.isEmpty, "no draft, no upload, no send for a message in the composer")
+		#expect(await rig.transfer.started.isEmpty)
+		#expect(try rig.store.outgoing(id: plainId)?.state == .queued)
+
+		await rig.engine.releaseOutgoing(id: plainId)
+		await rig.engine.syncNow()
+		await rig.engine.syncNow()
+		#expect(await rig.server.sent.map(\.subject) == ["Plain"], "sent once after release")
+		#expect(await rig.calls("send").count == 1)
+		#expect(try rig.store.outgoing(id: plainId) == nil)
+		#expect(await rig.calls("startUpload").isEmpty, "the large one is still held")
+
+		await rig.engine.releaseOutgoing(id: uploadId)
+		await rig.engine.syncNow()
+		#expect(await !rig.transfer.started.isEmpty, "released, its upload starts")
+	}
+
+	@Test func onlyADraftTheOutboxCreatedIsOwned() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [25])
+		var opened = outgoing(plainId, subject: "From the web")
+		opened.serverDraftId = "msg_web"
+		try rig.store.saveOutgoing(opened)
+		await rig.engine.holdOutgoing(id: plainId)
+		await rig.engine.syncNow()
+
+		let created = try #require(try rig.store.outgoing(id: uploadId))
+		#expect(created.serverDraftId != nil && created.serverDraftOwned)
+		#expect(try rig.store.outgoing(id: plainId)?.serverDraftOwned == false)
+	}
+
 	@Test func stoppedEngineStartsNoMoreWork() async throws {
 		let rig = try await UploadRig()
 		try rig.store.saveOutgoing(outgoing(plainId, subject: "Plain"))
