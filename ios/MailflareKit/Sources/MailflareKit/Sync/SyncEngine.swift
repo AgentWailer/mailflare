@@ -142,7 +142,7 @@ public actor SyncEngine {
 					let draftId = try await api.createDraft(message.payload, requestId: id)
 					// The same message's earlier draft, discarded but not yet deleted: wait until it is.
 					if try store.pendingDraftDeletions().contains(draftId) { continue }
-					guard try store.updateOutgoing(id: id, { $0.serverDraftId = draftId }) != nil else {
+					guard try store.updateOutgoing(id: id, { $0.serverDraftId = draftId; $0.sendAttempted = false }) != nil else {
 						// Discarded while the draft was being made.
 						try store.queueDraftDeletion(draftId, at: now())
 						continue
@@ -169,12 +169,14 @@ public actor SyncEngine {
 						continue
 					case .draftGone:
 						// Not "it already went": nothing was sent from this device. The files stay.
-						try failDraftGone(id)
+						try await failDraftGone(id)
 						continue
 					}
 				}
 				// Never while a large file is not on the draft, or a removed one may still be.
 				guard !current.hasUnfinishedUploads, current.pendingRemovals.isEmpty, let draftId = current.serverDraftId else { continue }
+				// Kept before the call: a lost answer must later read as "it went", and only then.
+				guard try store.updateOutgoing(id: id, { $0.sendAttempted = true }) != nil else { continue }
 				try await api.send(current.payload, draftId: draftId, attachments: current.attachments, linkExpiryDays: current.linkExpiryDays)
 				countsOutdated = true
 				try finishOutgoing(current)
@@ -183,13 +185,13 @@ public actor SyncEngine {
 				case APIError.offline, APIError.accessDenied, APIError.signedOut, is CancellationError:
 					throw error
 				case APIError.notFound:
-					guard let stored = try store.outgoing(id: id) else { continue }
-					if stored.hasUnfinishedUploads || !stored.pendingRemovals.isEmpty {
-						// The draft vanished before this device could send it: deleted or sent elsewhere.
-						try failDraftGone(id)
-					} else {
+					guard let stored = try store.outgoing(id: id), stored.state == .queued else { continue }
+					if stored.sendAttempted {
 						// The draft is gone: this message went out on an earlier try whose answer never arrived.
 						try finishOutgoing(stored)
+					} else {
+						// The draft vanished before this device sent it: deleted or sent elsewhere.
+						try await failDraftGone(id)
 					}
 				case APIError.tooLarge, APIError.linksUnavailable:
 					// Trying again changes nothing: the message says why it stays.
@@ -218,15 +220,28 @@ public actor SyncEngine {
 
 	/// Fails a message whose server draft vanished before it was sent, keeping its files. The
 	/// draft and its uploads are forgotten, so trying again makes a new draft: the server refuses
-	/// that for a draft that was sent elsewhere, and nothing goes twice.
-	private func failDraftGone(_ id: String) throws {
+	/// that for a draft that was sent elsewhere, and nothing goes twice. The old draft is queued
+	/// for deletion in case it still exists (only drafts are deleted, never sent mail), and the
+	/// coordinator drops its verdict about it.
+	private func failDraftGone(_ id: String) async throws {
+		await uploads?.pause(messageId: id)
+		var oldDraftId: String?
 		try store.updateOutgoing(id: id) { message in
 			guard message.state == .queued else { return }
+			oldDraftId = message.serverDraftId
 			message.state = .failed(reason: Self.draftGoneReason)
-			message.serverDraftId = nil
-			message.uploads = [:]
-			message.pendingRemovals = []
+			Self.leaveServerDraft(&message)
 		}
+		if let oldDraftId { try store.queueDraftDeletion(oldDraftId, at: now()) }
+		await uploads?.forget(messageId: id)
+	}
+
+	/// Forgets everything the message had on its server draft.
+	private static func leaveServerDraft(_ message: inout OutgoingMessage) {
+		message.serverDraftId = nil
+		message.uploads = [:]
+		message.pendingRemovals = []
+		message.sendAttempted = false
 	}
 
 	/// Removes from the draft the large files taken off the message while removing them failed:
@@ -302,14 +317,10 @@ public actor SyncEngine {
 		guard let draftId = message.serverDraftId ?? (try? store.outgoing(id: message.id))?.serverDraftId else { return message }
 		guard (try? store.queueDraftDeletion(draftId, at: now())) != nil else { return message }
 		hasLocalChanges = true
-		func clear(_ message: inout OutgoingMessage) {
-			message.serverDraftId = nil
-			message.uploads = [:]
-			message.pendingRemovals = []
-		}
-		_ = try? store.updateOutgoing(id: message.id, clear)
+		await uploads?.forget(messageId: message.id)
+		_ = try? store.updateOutgoing(id: message.id, Self.leaveServerDraft)
 		var kept = message
-		clear(&kept)
+		Self.leaveServerDraft(&kept)
 		return kept
 	}
 
@@ -317,13 +328,11 @@ public actor SyncEngine {
 	/// deletion, and the message goes with its files.
 	public func discardOutgoing(id: String) async {
 		await uploads?.pause(messageId: id)
-		guard let message = try? store.outgoing(id: id) else { return }
-		if let draftId = message.serverDraftId {
-			// Without the queued deletion the draft would stay on the server for good: keep the message then.
-			guard (try? store.queueDraftDeletion(draftId, at: now())) != nil else { return }
-			hasLocalChanges = true
-		}
-		try? finishOutgoing(message)
+		await uploads?.forget(messageId: id)
+		// The row goes and the deletion is queued in one transaction: one never happens without the other.
+		guard let message = try? store.discardOutgoing(id: id, at: now()) else { return }
+		if message.serverDraftId != nil { hasLocalChanges = true }
+		for attachment in message.attachments { try? FileManager.default.removeItem(at: attachment.file) }
 	}
 
 	/// Sends what waits in the outbox, oldest first, before anything is pulled: the server must

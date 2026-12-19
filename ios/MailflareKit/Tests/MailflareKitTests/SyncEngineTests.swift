@@ -396,6 +396,51 @@ import Testing
 		#expect(await rig.calls("send").isEmpty)
 	}
 
+	@Test func draftDeletedAfterUploadsCompletedFailsInsteadOfFinishing() async throws {
+		let rig = try await UploadRig()
+		let message = try rig.queue(uploadId, sizes: [10])
+		await rig.engine.syncNow()
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		try await eventually("upload completed") { try rig.store.outgoing(id: uploadId)?.hasUnfinishedUploads == false }
+		let draftId = try #require(try rig.store.outgoing(id: uploadId)?.serverDraftId)
+		// Deleted on the web while the phone waited: nothing was ever sent from here.
+		try await rig.server.deleteDraft(id: draftId)
+		await rig.engine.syncNow()
+
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .failed(reason: SyncEngine.draftGoneReason))
+		#expect(FileManager.default.fileExists(atPath: message.attachments[0].file.path))
+		#expect(await rig.calls("send").isEmpty)
+	}
+
+	@Test func staleDraftGoneVerdictDoesNotFailTheNewDraft() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [25])
+		await rig.engine.syncNow()
+		let draftId = try #require(try rig.store.outgoing(id: uploadId)?.serverDraftId)
+		// The draft goes; a part learns it first and the coordinator keeps `.draftGone`,
+		// then the engine's own update finds the draft missing.
+		try await rig.server.deleteDraft(id: draftId)
+		await rig.transfer.complete(rig.ref(1), status: 404)
+		try await eventually("draft asked for") { await rig.calls("get-draft").count == 1 }
+		await rig.engine.syncNow()
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .failed(reason: SyncEngine.draftGoneReason))
+
+		var retried = try #require(try rig.store.outgoing(id: uploadId))
+		retried.state = .queued
+		try rig.store.saveOutgoing(retried)
+		await rig.engine.syncNow()
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .queued)
+		#expect(try rig.store.outgoing(id: uploadId)?.serverDraftId != nil)
+		for part in 1...3 {
+			try await eventually("part \(part) started") { await rig.transfer.running().contains(rig.ref(part)) }
+			await rig.transfer.complete(rig.ref(part), status: 200)
+		}
+		try await eventually("upload completed") { try rig.store.outgoing(id: uploadId)?.hasUnfinishedUploads == false }
+		await rig.engine.syncNow()
+		#expect(await rig.server.sent.first?.linked == ["file1.bin"])
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+	}
+
 	@Test func readyMessageSendsWithLinkExpiry() async throws {
 		let rig = try await UploadRig()
 		var message = try rig.queue(uploadId, sizes: [25])

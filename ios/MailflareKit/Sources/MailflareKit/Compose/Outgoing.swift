@@ -97,9 +97,12 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 	/// Server ids (upload id, which is also the attachment id) of removed large files the draft may
 	/// still hold, because removing them failed. The message is not sent while any remain.
 	public var pendingRemovals: [String] = []
+	/// Set just before `/api/send` is called for the current server draft. Only then does that draft
+	/// being gone mean the message went out; otherwise it was deleted or sent elsewhere.
+	public var sendAttempted = false
 
 	enum CodingKeys: String, CodingKey {
-		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, attachments, state, createdAt, attempts, linkExpiryDays, uploads, pendingRemovals
+		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, attachments, state, createdAt, attempts, linkExpiryDays, uploads, pendingRemovals, sendAttempted
 	}
 
 	public init(from decoder: any Decoder) throws {
@@ -125,6 +128,7 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 		linkExpiryDays = try c.decodeIfPresent(Int.self, forKey: .linkExpiryDays)
 		uploads = try c.decodeIfPresent([String: UploadState].self, forKey: .uploads) ?? [:]
 		pendingRemovals = try c.decodeIfPresent([String].self, forKey: .pendingRemovals) ?? []
+		sendAttempted = try c.decodeIfPresent(Bool.self, forKey: .sendAttempted) ?? false
 	}
 
 	public init(id: String, mailboxId: String, from: String, to: [String], cc: [String], bcc: [String], subject: String, html: String, text: String,

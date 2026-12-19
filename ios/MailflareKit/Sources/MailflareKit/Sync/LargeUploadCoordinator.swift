@@ -100,6 +100,12 @@ public actor LargeUploadCoordinator {
 		await cancelParts { $0.messageId == messageId }
 	}
 
+	/// Drops what a part's end decided for the message, once the outbox has acted on it or the
+	/// message has left its server draft: a verdict about an old draft must not fail a new one.
+	public func forget(messageId: String) {
+		verdicts[messageId] = nil
+	}
+
 	/// Cancels every part of this account, when another account becomes active.
 	public func cancelAll() async {
 		suspended = true

@@ -253,6 +253,21 @@ public final class MailStore: Sendable {
 		try writer.write { try $0.execute(sql: "DELETE FROM outgoing WHERE id = ?", arguments: [id]) }
 	}
 
+	/// Removes the message and, in the same transaction, queues the deletion of its server draft,
+	/// so neither happens without the other. Returns the removed message, or nil when there was none.
+	@discardableResult
+	public func discardOutgoing(id: String, at date: Date = Date()) throws -> OutgoingMessage? {
+		try writer.write { db in
+			guard let json = try String.fetchOne(db, sql: "SELECT json FROM outgoing WHERE id = ?", arguments: [id]) else { return nil }
+			let message = try JSONDecoder().decode(OutgoingMessage.self, from: Data(json.utf8))
+			if let draftId = message.serverDraftId {
+				try db.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt) VALUES (?, ?)", arguments: [draftId, date])
+			}
+			try db.execute(sql: "DELETE FROM outgoing WHERE id = ?", arguments: [id])
+			return message
+		}
+	}
+
 	/// Notes a server draft to delete; the sync sends the deletion, so it survives being offline.
 	public func queueDraftDeletion(_ id: String, at date: Date = Date()) throws {
 		try writer.write { try $0.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt) VALUES (?, ?)", arguments: [id, date]) }
