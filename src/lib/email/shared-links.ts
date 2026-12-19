@@ -1,9 +1,9 @@
-import { and, eq, gt, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, exists, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import { mailboxes, messageAttachments, messages, sharedLinkFiles, sharedLinks } from "@/db/schema";
+import { mailboxes, messageAttachments, messageLinkedFiles, messages, sharedLinkFiles, sharedLinks } from "@/db/schema";
 import { getEmailAddress } from "@/lib/email/address";
 import { newId } from "@/lib/ids";
-import { newLinkToken, sharedLinkUrl } from "./shared-links-utils";
+import { newLinkToken, normalizeExpiryDays, sharedLinkUrl } from "./shared-links-utils";
 import type { EnsureSharedLinkInput, ResolvedSharedLink, SharedLinkSummary } from "./shared-links-types";
 
 type LinkEnv = Pick<CloudflareEnv, "DB">;
@@ -11,7 +11,17 @@ type LinkEnv = Pick<CloudflareEnv, "DB">;
 /** A message serves links while it is out of trash and spam and its mailbox is enabled. */
 const servable = and(ne(messages.status, "trash"), ne(messages.status, "spam"), eq(mailboxes.disabled, false));
 
-/** The message's one link, created on the first call; later calls keep its token and expiry and only add files. */
+/** An attachment belongs to a message's link only if the message owns it or references it (a forward's linked file). */
+function belongsToMessage(env: LinkEnv, messageId: string) {
+	const referenced = getDb(env).select({ one: sql`1` }).from(messageLinkedFiles)
+		.where(and(eq(messageLinkedFiles.messageId, messageId), eq(messageLinkedFiles.attachmentId, messageAttachments.id)));
+	return or(eq(messageAttachments.messageId, messageId), exists(referenced));
+}
+
+/**
+ * The message's one link, created on the first call; later calls keep its token and expiry and only add files.
+ * Only files the message owns or references are added; expiryDays outside 7/30/90 becomes 30.
+ */
 export async function ensureSharedLink(env: LinkEnv, { messageId, userId, attachmentIds, expiryDays }: EnsureSharedLinkInput): Promise<{ token: string; expiresAt: Date }> {
 	const db = getDb(env);
 	await db.insert(sharedLinks).values({
@@ -19,14 +29,18 @@ export async function ensureSharedLink(env: LinkEnv, { messageId, userId, attach
 		token: newLinkToken(),
 		messageId,
 		createdBy: userId,
-		expiresAt: new Date(Date.now() + expiryDays * 24 * 60 * 60_000),
+		expiresAt: new Date(Date.now() + normalizeExpiryDays(expiryDays) * 24 * 60 * 60_000),
 	}).onConflictDoNothing({ target: sharedLinks.messageId });
 	const [link] = await db.select({ id: sharedLinks.id, token: sharedLinks.token, expiresAt: sharedLinks.expiresAt })
 		.from(sharedLinks).where(eq(sharedLinks.messageId, messageId)).limit(1);
 	if (!link) throw new Error("Could not create a download link");
-	const unique = [...new Set(attachmentIds)];
-	if (unique.length) {
-		await db.insert(sharedLinkFiles).values(unique.map((attachmentId) => ({ linkId: link.id, attachmentId }))).onConflictDoNothing();
+	const requested = [...new Set(attachmentIds)];
+	const allowed = requested.length
+		? await db.select({ id: messageAttachments.id }).from(messageAttachments)
+			.where(and(inArray(messageAttachments.id, requested), belongsToMessage(env, messageId)))
+		: [];
+	if (allowed.length) {
+		await db.insert(sharedLinkFiles).values(allowed.map(({ id }) => ({ linkId: link.id, attachmentId: id }))).onConflictDoNothing();
 	}
 	return { token: link.token, expiresAt: link.expiresAt };
 }
@@ -57,7 +71,7 @@ export async function resolveSharedLink(env: LinkEnv, token: string): Promise<Re
 		.innerJoin(messageAttachments, eq(sharedLinkFiles.attachmentId, messageAttachments.id))
 		.innerJoin(messages, eq(messageAttachments.messageId, messages.id))
 		.innerJoin(mailboxes, eq(messages.mailboxId, mailboxes.id))
-		.where(and(eq(sharedLinkFiles.linkId, row.link.id), isNull(messageAttachments.trashedAt), servable))
+		.where(and(eq(sharedLinkFiles.linkId, row.link.id), isNull(messageAttachments.trashedAt), belongsToMessage(env, row.link.messageId), servable))
 		.orderBy(messageAttachments.createdAt, messageAttachments.id);
 	return { link: row.link, files, senderAddress: getEmailAddress(row.fromAddr) };
 }

@@ -138,6 +138,26 @@ test('a forward link stops serving a file whose original is trashed, and loses i
 	assert.equal(f.row('SELECT count(*) AS n FROM message_linked_files').n, 0);
 });
 
+test('a link never serves a file of an unrelated message', async t => {
+	const f = await fixture(t);
+	f.DB.db.exec(`INSERT INTO messages(id,user_id,mailbox_id,direction,from_addr,to_addr,status,created_at) VALUES
+		('other','owner','box','inbound','stranger@else.test','owner@example.test','received',2);
+	INSERT INTO message_attachments(id,message_id,r2_key,filename,content_type,size,created_at) VALUES
+		('private','other','attachments/other/private','Vertrag.pdf','application/pdf',1000,2);`);
+	const { token } = await app.ensureSharedLink(f.env, { messageId: 'sent', userId: 'owner', attachmentIds: ['video', 'private'], expiryDays: 30 });
+	assert.deepEqual(f.all('SELECT attachment_id FROM shared_link_files').map(row => row.attachment_id), ['video'], 'ensure drops a file of another message');
+	// Even a row written past ensureSharedLink does not make the file resolvable.
+	f.DB.db.exec(`INSERT INTO shared_link_files(link_id,attachment_id) SELECT id,'private' FROM shared_links`);
+	assert.deepEqual((await app.resolveSharedLink(f.env, token)).files.map(file => file.attachmentId), ['video']);
+});
+
+test('ensureSharedLink does not trust expiryDays', async t => {
+	const f = await fixture(t);
+	const { expiresAt } = await app.ensureSharedLink(f.env, { messageId: 'sent', userId: 'owner', attachmentIds: ['video'], expiryDays: 0 });
+	const days = (expiresAt.getTime() - Date.now()) / 86_400_000;
+	assert.ok(days > 29.99 && days <= 30, String(days));
+});
+
 test('deleting the message cascades link and files', async t => {
 	const f = await fixture(t);
 	assert.equal(f.row('PRAGMA foreign_keys').foreign_keys, 1, 'the harness enforces foreign keys');
