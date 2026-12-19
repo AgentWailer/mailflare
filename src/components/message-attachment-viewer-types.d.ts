@@ -5,6 +5,8 @@ export interface MessageAttachmentViewerProps {
 	messageId: string;
 	onOpenChange: (open: boolean) => void;
 	open: boolean;
+	/** Never fetch or play the file here: only its warning, the agreement and the download. */
+	downloadOnly?: boolean;
 }
 
 export type AttachmentPreviewKind =

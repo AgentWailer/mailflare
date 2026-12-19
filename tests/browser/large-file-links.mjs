@@ -60,7 +60,7 @@ try {
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
 		// What the composer asked the server, and the switches that hold or fail a part.
-		const calls = { draftCreates: 0, starts: [], puts: [], completes: [], deletes: [], attachmentDeletes: [], sends: [], linkEnds: 0 };
+		const calls = { draftCreates: 0, starts: [], puts: [], completes: [], deletes: [], attachmentDeletes: [], sends: [], linkEnds: 0, fileReads: [] };
 		// Server upload ids by file name, and the uploads whose complete already turned them into attachments.
 		const idOf = new Map(), completed = new Set();
 		const held = new Map();
@@ -139,6 +139,8 @@ try {
 				calls.sends.push({ to: field(body, 'to'), draftId: field(body, 'draftId'), linkExpiryDays: field(body, 'linkExpiryDays') });
 				return json({ messageId: 'sent-1' });
 			}
+			// Any read of a stored file: a preview, an open, a download.
+			if (/^\/api\/messages\/[^/]+\/attachments\//.test(path)) { calls.fileReads.push(path + url.search); return route.fulfill({ status: 200, contentType: 'text/plain', body: 'synthetic' }); }
 			if (path === '/api/messages/sent-1/shared-link' && method === 'DELETE') {
 				calls.linkEnds += 1;
 				return json({ ok: true, sharedLink: { revokedAt: new Date().toISOString() } });
@@ -305,7 +307,8 @@ try {
 
 		// 5. The sent message's link card: link icon, valid until the chosen day, no downloads yet, copy and end.
 		const sharedLink = { url: 'https://files.lumen.test/d/token', expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(), revokedAt: null, files: [{ attachmentId: 'att_up1', messageId: 'sent-1', filename: 'Urlaub.mov', type: 'video/quicktime', size: VIDEO, downloadCount: 0 },
-			{ attachmentId: 'att_setup', messageId: 'original-1', filename: 'Setup.exe', type: 'application/octet-stream', size: 40_000_000, downloadCount: 0, risk: { level: 'blocked', reasons: [{ code: 'runs-code', extension: 'exe' }] } }] };
+			// Declared as text, which the viewer would otherwise preview by fetching it.
+			{ attachmentId: 'att_setup', messageId: 'original-1', filename: 'Setup.exe', type: 'text/plain', size: 40_000_000, downloadCount: 0, risk: { level: 'blocked', reasons: [{ code: 'runs-code', extension: 'exe' }] } }] };
 		await page.addInitScript(value => { window.__sharedLink = value; }, sharedLink);
 		await page.goto(origin + '/?sent=1' + (dark ? '&dark=1' : ''));
 		const card = page.locator('[data-shared-link-state]');
@@ -314,8 +317,8 @@ try {
 		assert(await card.locator('svg.lucide-link-2, svg.lucide-link2').count() >= 1, `${tag}: link icon`);
 		assert.match(await card.innerText(), /Downloadlink gültig bis/);
 		assert.match(await card.innerText(), /0-mal heruntergeladen/);
-		// A harmless file downloads directly; a flagged one opens the attachment viewer, whose warning must be agreed to
-		// first, and downloads from the message that owns it (the original of a forward).
+		// A harmless file downloads directly; a flagged one opens the attachment viewer without a preview, whose warning
+		// must be agreed to first, and downloads from the message that owns it (the original of a forward).
 		assert.equal(await card.getByRole('link', { name: /Urlaub\.mov/ }).getAttribute('href'), '/api/messages/sent-1/attachments/att_up1');
 		assert.equal(await card.getByRole('link', { name: /Setup\.exe/ }).count(), 0, `${tag}: no direct download of a flagged file`);
 		await card.getByRole('button', { name: /Setup\.exe/ }).click();
@@ -324,8 +327,12 @@ try {
 		const downloads = role => viewer.getByRole(role, { name: de['attachment.download'], exact: true });
 		assert.equal(await downloads('link').count(), 0, `${tag}: no download before the agreement`);
 		assert.ok(await downloads('button').evaluateAll(buttons => buttons.length > 0 && buttons.every(button => button.disabled)));
+		await page.waitForTimeout(300);
+		assert.deepEqual(calls.fileReads, [], `${tag}: nothing of the flagged file is fetched before the agreement`);
 		await viewer.getByLabel(de['attachment.risk.acknowledge']).check();
 		assert.deepEqual([...new Set(await downloads('link').evaluateAll(links => links.map(link => link.getAttribute('href'))))], ['/api/messages/original-1/attachments/att_setup?download=1&acknowledge=1']);
+		await page.waitForTimeout(300);
+		assert.deepEqual(calls.fileReads, [], `${tag}: and no preview after it either, only the download`);
 		await page.keyboard.press('Escape');
 		await viewer.waitFor({ state: 'detached' });
 		await card.getByRole('button', { name: de['sharedLink.copy'], exact: true }).click();
@@ -351,7 +358,7 @@ try {
 		release('part:Abschied.mov:1');
 
 		assert.deepEqual(errors, [], `${tag}: page errors`);
-		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, failedHolds: true, resumed: true, cancelDeletes: true, cancelHoldsSend: true, cancelBeforeStart: true, cancelDuringComplete: true, retryDiscardsEarlier: true, removeDoneHoldsSend: true, refusedRemoveRestores: true, doubleClickOnce: true, lateCompleteStaysRemoving: true, closeDiscards: true, expiry: 7, linkCard: true, flaggedLinkedFileWarns: true }));
+		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, failedHolds: true, resumed: true, cancelDeletes: true, cancelHoldsSend: true, cancelBeforeStart: true, cancelDuringComplete: true, retryDiscardsEarlier: true, removeDoneHoldsSend: true, refusedRemoveRestores: true, doubleClickOnce: true, lateCompleteStaysRemoving: true, closeDiscards: true, expiry: 7, linkCard: true, flaggedLinkedFileWarns: true, flaggedLinkedFileNoPreview: true }));
 		await context.close();
 	}
 } finally {

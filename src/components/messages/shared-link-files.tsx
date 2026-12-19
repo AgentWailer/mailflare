@@ -19,8 +19,8 @@ const COPIED_MS = 2000;
 /**
  * The files a sent message delivered as a download link, with how often each was downloaded, how long
  * the link lasts, and the actions to copy or end it. The files still download here through the
- * signed-in attachment route; only the public link ends. A flagged file opens in the attachment viewer,
- * whose warning must be agreed to before it downloads, as for an attachment card.
+ * signed-in attachment route; only the public link ends. A flagged file opens in the attachment viewer without a
+ * preview: nothing of it is fetched, and its warning must be agreed to before it downloads.
  */
 export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLinkFilesProps) {
 	const { t } = useLanguage();
@@ -127,6 +127,7 @@ export function SharedLinkFiles({ messageId, sharedLink, className }: SharedLink
 			)}
 			{endFailed && <p role="alert" className="mt-1 text-red-700">{t("sharedLink.endFailed")}</p>}
 			<MessageAttachmentViewer
+				downloadOnly
 				attachment={preview}
 				messageId={preview?.messageId ?? messageId}
 				open={preview !== null}

@@ -140,7 +140,7 @@ function useAttachmentRisk(attachment: MessageAttachmentViewerProps["attachment"
 	return { risk: result?.risk ?? attachment?.risk ?? null, checking: archive && !result };
 }
 
-export function MessageAttachmentViewer({ attachment, messageId, onOpenChange, open }: MessageAttachmentViewerProps) {
+export function MessageAttachmentViewer({ attachment, messageId, onOpenChange, open, downloadOnly }: MessageAttachmentViewerProps) {
 	const { t } = useLanguage();
 	const { risk, checking } = useAttachmentRisk(attachment, messageId, open);
 	const [acknowledged, setAcknowledged] = useState<string | null>(null);
@@ -165,7 +165,13 @@ export function MessageAttachmentViewer({ attachment, messageId, onOpenChange, o
 				{flagged && <Suspense fallback={null}>
 					<AttachmentRiskNotice risk={risk} checking={checking} acknowledged={acknowledged === key} onAcknowledgedChange={(value) => setAcknowledged(value ? key : null)} />
 				</Suspense>}
-				<AttachmentPreviewBody key={key} attachment={attachment} messageId={messageId} onClose={() => onOpenChange(false)} downloadUrl={downloadUrl} openUrl={openUrl} />
+				{downloadOnly
+					? <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-neutral-100 px-6 text-center">
+						<FileWarning className="h-10 w-10 text-neutral-400" aria-hidden="true" />
+						<p className="text-sm text-neutral-600">{t("attachment.unsupported")}</p>
+						<DownloadLink href={downloadUrl} filename={attachment.filename}>{t("attachment.download")}</DownloadLink>
+					</div>
+					: <AttachmentPreviewBody key={key} attachment={attachment} messageId={messageId} onClose={() => onOpenChange(false)} downloadUrl={downloadUrl} openUrl={openUrl} />}
 			</DialogContent>
 		</Dialog>
 	);
