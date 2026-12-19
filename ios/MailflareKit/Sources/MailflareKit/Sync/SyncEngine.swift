@@ -22,6 +22,9 @@ public actor SyncEngine {
 	private var isStopped = false
 	/// Set when something was done on the device after the current run had passed the outbox.
 	private var hasLocalChanges = false
+	/// Set when a send-only pass was asked for while a run was under way, which may have passed
+	/// the outbox already: that run makes one more outbox pass before it ends.
+	private var outboxPassPending = false
 	private var failureObservers: [UUID: AsyncStream<ActionFailure>.Continuation] = [:]
 	/// A server error is tried again this often before the action is given up.
 	static let maxAttempts = 5
@@ -87,8 +90,10 @@ public actor SyncEngine {
 	}
 
 	/// Sends what waits in the outbox and nothing else: no changes are pulled. For a background
-	/// wake, whose time is short. Joins a run that is under way instead, which sends too.
+	/// wake, whose time is short. Joins a run that is under way instead, which sends again before
+	/// it ends: it may have passed the outbox before a message became ready.
 	public func sendOutgoingNow() async {
+		if running != nil { outboxPassPending = true }
 		await exclusively {
 			do {
 				try await self.flushDraftDeletions()
@@ -146,9 +151,27 @@ public actor SyncEngine {
 			await running.value
 			return
 		}
-		let task = Task { await work() }
+		let task = Task {
+			await work()
+			await self.endRun()
+		}
 		running = task
 		await task.value
+	}
+
+	/// Makes the outbox passes asked for during the run, then ends it. Nothing is awaited between
+	/// the last look at `outboxPassPending` and the end, so a request is never left behind.
+	private func endRun() async {
+		while outboxPassPending, !isStopped, !Task.isCancelled {
+			outboxPassPending = false
+			do {
+				try await flushDraftDeletions()
+				try await sendOutgoing()
+			} catch {
+				settle(error)
+			}
+		}
+		outboxPassPending = false
 		running = nil
 	}
 

@@ -264,7 +264,18 @@ public actor LargeUploadCoordinator {
 			// The part goes again. A server error counts as an attempt of the message; a lost
 			// connection does not: the background session waits for the network (spec, Errors).
 			if status != nil || !Self.isConnectionLoss(error) {
-				_ = try? store.updateOutgoing(id: ref.messageId) { $0.attempts += 1 }
+				// The limit is kept here, not only by the next sync: a part that keeps failing would
+				// otherwise go again at once after every failure.
+				let saved = try? store.updateOutgoing(id: ref.messageId) { message in
+					message.attempts += 1
+					if message.attempts >= SyncEngine.maxAttempts, message.state == .queued {
+						message.state = .failed(reason: SyncEngine.uploadFailedReason)
+					}
+				}
+				guard saved?.state == .queued else {
+					await cancelParts { $0.messageId == ref.messageId }
+					return
+				}
 			}
 			await proceed(ref.messageId)
 		}

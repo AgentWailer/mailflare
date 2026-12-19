@@ -665,6 +665,41 @@ import Testing
 		#expect(try rig.store.outgoing(id: uploadId) == nil)
 	}
 
+	@Test func uploadFinishedWhileARunPullsIsSentBeforeTheRunEnds() async throws {
+		let rig = try await UploadRig()
+		await rig.engine.sendWhenUploadsFinish()
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendOutgoingNow()
+		try await eventually("part 1 started") { await rig.transfer.running().contains(rig.ref(1)) }
+		// The last part ends while a sync pulls changes, after it passed the outbox.
+		let (transfer, coordinator, ref) = (rig.transfer, rig.coordinator, rig.ref(1))
+		await rig.server.onSyncAnswer { call in
+			guard call == 1 else { return }
+			await transfer.complete(ref, status: 200)
+			for _ in 0..<400 where await coordinator.readyCount == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+			// The ready message's request for a pass reaches the engine while the run is still under way.
+			try? await Task.sleep(for: .milliseconds(50))
+		}
+		await rig.engine.syncNow()
+
+		#expect(await rig.server.sent.map(\.subject) == ["Large"], "sent by the run it joined, not at the next sync")
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+	}
+
+	@Test func partThatKeepsFailingFailsTheMessageWithoutWaitingForASync() async throws {
+		let rig = try await UploadRig()
+		var message = try rig.queue(uploadId, sizes: [25])
+		message.attempts = SyncEngine.maxAttempts - 1
+		try rig.store.saveOutgoing(message)
+		await rig.engine.syncNow()
+		let started = await rig.transfer.started.count
+		await rig.transfer.complete(rig.ref(1), status: 503)
+
+		try await eventually("failed") { try rig.store.outgoing(id: uploadId)?.state == .failed(reason: SyncEngine.uploadFailedReason) }
+		try await eventually("its parts stop") { await rig.transfer.running().isEmpty }
+		#expect(await rig.transfer.started.count == started, "the failed part is not started again")
+	}
+
 	@Test func uploadThatKeepsFailingReachesMaxAttempts() async throws {
 		let rig = try await UploadRig()
 		var message = try rig.queue(uploadId, sizes: [25])
