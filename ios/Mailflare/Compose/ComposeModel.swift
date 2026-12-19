@@ -64,9 +64,12 @@ final class ComposeModel {
 
 	/// Inline files and download links together.
 	static let maxAttachments = LargeFilePolicy.maxInlineCount + LargeFilePolicy.maxLargeCount
-	/// Disk room a large file needs besides its copy: the part files cut from it while it uploads,
-	/// two at a time. An estimate of space on the phone, not the upload's part size, which the server sets.
-	static let partReserve: Int64 = 2 * 64 * 1024 * 1024
+	/// Disk room a large file of `size` bytes needs besides its copy: its first part file and the room
+	/// the outbox leaves free beside part files, so a file taken here is not then refused for space.
+	/// The part size is an estimate (64 MiB); the server sets the real one.
+	static func partReserve(for size: Int) -> Int64 {
+		min(Int64(size), 64 * 1024 * 1024) + LargeUploadCoordinator.diskReserve
+	}
 
 	/// Bytes free for the user's own files on the volume of a folder; nil when it cannot be told.
 	nonisolated static func availableCapacity(at folder: URL) -> Int64? {
@@ -115,6 +118,28 @@ final class ComposeModel {
 	private var isClosed = false
 	/// True once the message has a row in the outbox: opened from it, or kept by this composer.
 	private var isInOutbox = false
+	/// The message as it was opened from the outbox, to tell whether it was changed.
+	private var opened: Snapshot?
+	/// Files of the stored message removed here: they go once the message is kept without them.
+	private var removedFiles: [URL] = []
+
+	/// What the user can change in a message.
+	private struct Snapshot: Equatable {
+		var to: [String], cc: [String], bcc: [String], subject: String, body: String, from: String
+		var attachments: [OutgoingAttachment], linkExpiryDays: Int, includesQuote: Bool
+	}
+
+	private var snapshot: Snapshot {
+		Snapshot(to: to, cc: cc, bcc: bcc, subject: subject, body: body.string, from: from, attachments: attachments, linkExpiryDays: linkExpiryDays, includesQuote: includesQuote)
+	}
+
+	/// True when closing only gives the message back to the outbox (ruling R16): an outbox message
+	/// still loading, or not changed since it was opened, is neither thrown away nor kept as a draft.
+	var closesUnchanged: Bool {
+		guard case .outgoing = intent else { return false }
+		guard let opened else { return true }
+		return opened == snapshot
+	}
 
 	init(intent: ComposeIntent, session: AccountSession, filesDirectory: URL? = nil, outbox: (any ComposeOutbox)? = nil, freeSpace: @escaping (URL) -> Int64? = ComposeModel.availableCapacity(at:)) {
 		self.intent = intent
@@ -244,6 +269,7 @@ final class ComposeModel {
 				}
 				restore(stored)
 				isInOutbox = true
+				opened = snapshot
 			}
 		} catch let error as APIError {
 			loadError = error.userMessage
@@ -371,7 +397,7 @@ final class ComposeModel {
 		do { large = try LargeFilePolicy.classify(size: size, existing: attachments) } catch { throw AttachmentError(error) }
 		// The copy, and for a large file the parts cut from it while it uploads.
 		try? FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
-		if let free = freeSpace(filesDirectory), free < Int64(size) + (large ? Self.partReserve : 0) { throw .notEnoughSpace }
+		if let free = freeSpace(filesDirectory), free < Int64(size) + (large ? Self.partReserve(for: size) : 0) { throw .notEnoughSpace }
 		// The picked file may disappear; the message keeps a copy of its own.
 		let folder = filesDirectory.appending(path: "\(id)/\(UUID().uuidString)", directoryHint: .isDirectory)
 		let copy = folder.appending(path: source.lastPathComponent, directoryHint: .notDirectory)
@@ -387,7 +413,13 @@ final class ComposeModel {
 
 	func removeAttachment(_ attachment: OutgoingAttachment) {
 		attachments.removeAll { $0 == attachment }
-		try? FileManager.default.removeItem(at: attachment.file.deletingLastPathComponent())
+		// A file the stored message still lists goes only once the message is kept without it: closed
+		// without keeping, or kept in vain, the stored message still has it.
+		if (try? session.store.outgoing(id: id))?.attachments.contains(where: { $0.file == attachment.file }) == true {
+			removedFiles.append(attachment.file)
+		} else {
+			try? FileManager.default.removeItem(at: attachment.file.deletingLastPathComponent())
+		}
 	}
 
 	// MARK: Keeping and sending
@@ -409,7 +441,9 @@ final class ComposeModel {
 			// The server requires a subject.
 			subject: trimmedSubject.isEmpty && state == .queued ? phrases.noSubject : trimmedSubject,
 			html: html, text: ReplyBuilder.plainText(fromHTML: html), inReplyTo: inReplyTo, references: references, threadId: threadId,
-			forwardOfMessageId: serverDraftId == nil ? forwardOfMessageId : nil, serverDraftId: serverDraftId, attachments: attachments, state: state, createdAt: createdAt,
+			// Kept with a server draft too: only a new draft is made from it, and a draft given up by
+			// "Save as draft" must carry the original's files again when the message is sent.
+			forwardOfMessageId: forwardOfMessageId, serverDraftId: serverDraftId, attachments: attachments, state: state, createdAt: createdAt,
 			linkExpiryDays: linkExpiryDays, uploads: uploads
 		)
 	}
@@ -451,6 +485,7 @@ final class ComposeModel {
 			current.uploads = previous.uploads
 			current.pendingRemovals = previous.pendingRemovals
 			current.sendAttempted = previous.sendAttempted
+			current.draftRequested = previous.draftRequested
 			current = await outbox.reconcileUploads(previous: previous, current: current)
 			if state == .draft, current.serverDraftId != nil, previous.serverDraftOwned {
 				current = await outbox.discardServerDraft(of: current)
@@ -479,6 +514,10 @@ final class ComposeModel {
 			}
 			serverDraftId = current.serverDraftId
 			uploads = current.uploads
+			for file in removedFiles where !current.attachments.contains(where: { $0.file == file }) {
+				try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+			}
+			removedFiles = []
 			// The editor's own state, so the message can be opened again as it was written.
 			let rtf = (try? body.data(from: NSRange(location: 0, length: body.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])) ?? Data()
 			if let json = try? JSONEncoder().encode(Sidecar(body: rtf, quotedHTML: quotedHTML, includesQuote: includesQuote)) {

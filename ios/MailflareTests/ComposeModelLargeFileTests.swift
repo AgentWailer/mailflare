@@ -346,6 +346,80 @@ nonisolated func physicalFootprint() -> Int64 {
 		#expect(await outbox.discarded == [stored.id])
 	}
 
+	// Council B (Fable F2): "Save as draft" gives up the forward's server draft; sent later, its new
+	// draft must again be made from the original, so the original's files go along.
+	@Test func `a waiting forward kept as a draft still forwards the original`() async throws {
+		let session = try session()
+		var stored = try storedMessage(in: session, serverDraftId: "msg_forward_1")
+		stored.forwardOfMessageId = "orig"
+		stored.state = .queued
+		try session.store.saveOutgoing(stored)
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		model.subject = "Der Film, weitergeleitet"
+		#expect(await model.saveDraft())
+		let saved = try #require(try session.store.outgoing(id: stored.id))
+		#expect(saved.serverDraftId == nil)
+		#expect(saved.forwardOfMessageId == "orig", "the new draft would not carry the original's files")
+	}
+
+	// Council E (ruling R16): an outbox message closed unchanged, or while it loads, is only given back.
+	@Test func `an outbox message not changed, or still loading, closes without asking`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		#expect(model.closesUnchanged, "still loading: nothing to keep or throw away")
+		await model.load()
+		#expect(model.closesUnchanged)
+		model.subject = "Geändert"
+		#expect(!model.closesUnchanged)
+		model.subject = stored.subject
+		#expect(model.closesUnchanged)
+		model.removeAttachment(try #require(model.attachments.first))
+		#expect(!model.closesUnchanged)
+		let fresh = ComposeModel(intent: .new(), session: session, filesDirectory: files, outbox: outbox)
+		#expect(!fresh.closesUnchanged, "a new message is asked about as before")
+	}
+
+	// Council E (Gemini F2): the file of a stored message goes only once the message is kept without it.
+	@Test func `a removed file of a stored message stays until the message is kept without it`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		let file = stored.attachments[0].file
+		model.removeAttachment(try #require(model.attachments.first))
+		#expect(FileManager.default.fileExists(atPath: file.path), "closed without keeping, the stored message still sends it")
+		await model.close()
+		#expect(try session.store.outgoing(id: stored.id)?.attachments.map(\.file) == [file])
+		#expect(FileManager.default.fileExists(atPath: file.path))
+
+		let again = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await again.load()
+		again.removeAttachment(try #require(again.attachments.first))
+		#expect(await again.saveDraft())
+		#expect(!FileManager.default.fileExists(atPath: file.path), "kept without it, the file goes")
+	}
+
+	// Council P: a large file is taken only with room for its first part beside the outbox's reserve,
+	// so the outbox does not then refuse it for space every time.
+	@Test func `a large file needs room for a part beside the outbox's reserve`() async throws {
+		let tight = 20_000_000 + 2 * 64 * 1024 * 1024 + 1
+		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files, freeSpace: { _ in Int64(tight) })
+		await model.load()
+		let source = try generatedFile(size: 20_000_000)
+		defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+		#expect(throws: ComposeModel.AttachmentError.notEnoughSpace) { try model.attach(fileAt: source, type: "application/octet-stream") }
+		let roomy = ComposeModel(intent: .new(), session: try session(), filesDirectory: files,
+		                         freeSpace: { _ in 20_000_000 + 20_000_000 + LargeUploadCoordinator.diskReserve })
+		await roomy.load()
+		try roomy.attach(fileAt: source, type: "application/octet-stream")
+		#expect(roomy.attachments.first?.large == true)
+	}
+
 	@Test func `attaching a 300 MB file copies it without holding it in memory`() async throws {
 		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files)
 		await model.load()

@@ -145,6 +145,22 @@
         }
       }
     },
+    "A file is missing from the draft. Try again to upload it again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Datei fehlt im Entwurf. Versuch es noch einmal, dann wird sie neu hochgeladen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A file is missing from the draft. Try again to upload it again."
+          }
+        }
+      }
+    },
     "A notification shows sender, subject and the first lines. Archive, mark as read and delete work from the notification itself.": {
       "localizations": {
         "de": {
@@ -3021,6 +3037,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Prepared %lld messages for approval"
+          }
+        }
+      }
+    },
+    "Preparing video …": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Video wird vorbereitet …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing video …"
           }
         }
       }

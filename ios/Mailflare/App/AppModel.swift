@@ -81,8 +81,9 @@ final class AppModel {
 	/// Each account's background transfer, made at most once in a process: a second session with
 	/// the same identifier is not allowed. Kept after a sign-out for the same reason.
 	private var transfers: [String: AccountUploads] = [:]
-	/// What iOS gave to be called once the events of an account's background uploads are handled.
-	private var uploadsWakeHandlers: [String: @Sendable () -> Void] = [:]
+	/// What iOS gave to be called once the events of an account's background uploads are handled,
+	/// with the wake it belongs to: a wake gives back only its own handler.
+	private var uploadsWakeHandlers: [String: (wake: UUID, handler: @Sendable () -> Void)] = [:]
 	private static let activeUserKey = "activeUserId"
 
 	init(dependencies: AppDependencies) {
@@ -95,8 +96,14 @@ final class AppModel {
 	// MARK: Start
 
 	/// `syncing` false is for a launch by a background wake of the uploads: the account's mail
-	/// is opened and its uploads resumed, but nothing is pulled; the wake only sends.
+	/// is opened and its uploads resumed, but nothing is pulled; the wake only sends. Once started,
+	/// a later call (the app's view after a cold wake) does not open the account again, which would
+	/// stop its engine in the middle of a send: with `syncing` it only syncs.
 	func start(syncing: Bool = true) async {
+		guard phase == .loading else {
+			if syncing, let session { await session.engine.syncNow() }
+			return
+		}
 		do {
 			access = try dependencies.credentials.loadAccess()
 			accounts = try dependencies.credentials.accounts()
@@ -341,17 +348,26 @@ final class AppModel {
 		}
 		if let completion {
 			// A wake whose handler is still kept is over: iOS gets every handler back once.
-			uploadsWakeHandlers.updateValue(completion, forKey: accountId)?()
+			let wake = UUID()
+			uploadsWakeHandlers.updateValue((wake, completion), forKey: accountId)?.handler()
 			uploads.transfer.backgroundEventsFinished = { [weak self] in
-				Task { @MainActor in await self?.backgroundUploadsWoke(accountId: accountId) }
+				Task { @MainActor in await self?.finishUploadsWake(accountId: accountId, wake: wake) }
 			}
 			return
 		}
+		await finishUploadsWake(accountId: accountId, wake: nil)
+	}
+
+	/// The account's events are handled: what is ready is sent, then the wake's own handler is
+	/// called, never one a later wake left.
+	private func finishUploadsWake(accountId: String, wake: UUID?) async {
 		if let session, session.account.userId == accountId {
 			await session.engine.sendAfterUploadEvents()
 			updateBadge()
 		}
-		uploadsWakeHandlers.removeValue(forKey: accountId)?()
+		guard let kept = uploadsWakeHandlers[accountId], wake == nil || kept.wake == wake else { return }
+		uploadsWakeHandlers[accountId] = nil
+		kept.handler()
 	}
 
 	// MARK: Session
@@ -407,6 +423,8 @@ final class AppModel {
 				// A coordinator replaced for the same account stops its parts before the new one starts them again.
 				await replaced?.cancelAll()
 				await engine.sendWhenUploadsFinish()
+				// The ends the transfer delivered first, so a part that ended is not started again.
+				await uploads?.eventsHandled()
 				await uploads?.resume()
 				guard syncing else { return }
 				await engine.syncNow()

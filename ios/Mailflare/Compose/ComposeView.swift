@@ -20,6 +20,8 @@ struct ComposeView: View {
 	/// Every batch of picked photos and videos still being copied in, each removed when it ends.
 	/// Send and Save wait for them; Discard and closing stop them all.
 	@State private var photoImports: [UUID: Task<Void, Never>] = [:]
+	/// How many picked videos are being copied in now; a line says so, since a long one takes a while.
+	@State private var preparingVideos = 0
 	@State private var attachmentProblem: String?
 	@State private var isRefining = false
 	@FocusState private var isWritingSubject: Bool
@@ -37,7 +39,18 @@ struct ComposeView: View {
 		}
 	}
 
+	/// Cancel. An outbox message that is still loading or was not changed only goes back to the
+	/// outbox (ruling R16): nothing to keep or throw away.
 	private func close() {
+		if photoImports.isEmpty, model.closesUnchanged {
+			Task { await model.close(); dismiss() }
+		} else {
+			askToDiscard()
+		}
+	}
+
+	/// The bin, and Cancel for anything else: asks when there is something to keep.
+	private func askToDiscard() {
 		if model.hasContent || !photoImports.isEmpty { isAskingToKeep = true } else { Task { await model.discard(); dismiss() } }
 	}
 
@@ -128,7 +141,7 @@ struct ComposeView: View {
 					Hairline()
 					RichTextEditor(text: $model.body)
 						.frame(minHeight: RichTextEditor.leastHeight)
-					if !model.attachments.isEmpty || model.forwardsAttachments { attachments }
+					if !model.attachments.isEmpty || model.forwardsAttachments || preparingVideos > 0 { attachments }
 					if model.hasLargeAttachment { linkLifetime }
 					if model.hasQuote {
 						Hairline()
@@ -192,7 +205,9 @@ struct ComposeView: View {
 						}
 					}
 					Spacer(minLength: 0)
-					IconButton(symbol: "trash", label: "Discard", edge: .trailing, action: close)
+					IconButton(symbol: "trash", label: "Discard", edge: .trailing, action: askToDiscard)
+						// While a message is taken from the outbox there is nothing here to throw away yet.
+						.disabled(model.isLoading)
 				}
 				.foregroundStyle(Theme.foreground)
 			}
@@ -238,7 +253,9 @@ struct ComposeView: View {
 						guard !Task.isCancelled else { break }
 						// A video comes as a file: as data a long one would be held in memory whole.
 						if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+							preparingVideos += 1
 							let movie = try? await item.loadTransferable(type: MovieFile.self)
+							preparingVideos -= 1
 							defer { if let movie { try? FileManager.default.removeItem(at: movie.url.deletingLastPathComponent()) } }
 							// Discarded meanwhile: its copy goes, nothing is attached.
 							guard !Task.isCancelled else { break }
@@ -266,7 +283,8 @@ struct ComposeView: View {
 				}
 			}
 		}
-		.interactiveDismissDisabled(model.hasContent)
+		// Not while picked media is copied in: closing then would lose it without asking.
+		.interactiveDismissDisabled(model.hasContent || !photoImports.isEmpty)
 	}
 
 	/// The line that says which of the user's addresses the message is written from. With several
@@ -339,6 +357,19 @@ struct ComposeView: View {
 					IconButton(symbol: "xmark.circle.fill", label: "Remove \(attachment.filename)", edge: .trailing) { model.removeAttachment(attachment) }
 						.foregroundStyle(Theme.secondaryText)
 				}
+				.padding(.leading, Metrics.space3)
+				.frame(minHeight: Metrics.touch)
+				.background(Theme.chip, in: RoundedRectangle(cornerRadius: Metrics.radiusField))
+			}
+			if preparingVideos > 0 {
+				// A long video takes a while to be copied in; Send and Save wait for it.
+				HStack(spacing: Metrics.space2) {
+					ProgressView()
+					Text("Preparing video …")
+					Spacer(minLength: 0)
+				}
+				.font(Typo.body)
+				.foregroundStyle(Theme.secondaryText)
 				.padding(.leading, Metrics.space3)
 				.frame(minHeight: Metrics.touch)
 				.background(Theme.chip, in: RoundedRectangle(cornerRadius: Metrics.radiusField))
