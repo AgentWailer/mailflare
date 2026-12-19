@@ -221,6 +221,10 @@ The outbox sends such a message in these steps:
 
 The background session has the identifier `de.mailflare.uploads.<account id>`, so each account has its own. It continues while the app is left or the phone is locked. When iOS ends the app, it wakes it through `handleEventsForBackgroundURLSession`, and the coordinator matches the running tasks to message, file and part by `taskDescription`. If you swipe the app away, iOS cancels the tasks, and the next start continues from the parts the server holds. Only the active account's uploads run.
 
+A wake only sends; nothing is pulled, also when it launches the app. Once the session has delivered the wake's events, `SyncEngine.sendAfterUploadEvents()` waits until the coordinator has handled them (a marker behind them in the transfer's events), sends what is ready, and sends again if a part's end made a message ready meanwhile. iOS's completion handler is called only after that. With the app open, a message is sent as soon as its last file is complete, not at the next sync.
+
+A part that ends with a server error (5xx, 408, 409, 429) or a transport error other than a lost connection counts towards the message's five attempts. A lost connection or a timeout does not: the background session waits for the network.
+
 The app never calls `/api/send` while an upload of the message is unfinished, including on "Erneut versuchen". The server discards uploads idle for more than 10 minutes and sends without them. A 404 from a complete or part request is ambiguous, so the coordinator reads `GET /api/drafts/{id}` to tell a finished file from a lost upload or a missing draft.
 
 A message with running uploads stays queued with its progress and does not hold back later messages. A refused file (`LINKS_UNAVAILABLE`, 413) fails the message with the server's reason. Discarding a message cancels its tasks, removes the local files and queues a permanent delete of its server draft.
