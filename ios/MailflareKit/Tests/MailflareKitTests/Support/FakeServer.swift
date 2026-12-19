@@ -227,6 +227,9 @@ actor FakeServer: MailAPI {
 	var draftCount: Int { drafts.count }
 	func loseNextSendAnswer() { loseSendAnswer = true }
 	func loseNextDraftAnswer() { loseDraftAnswer = true }
+	private var loseEmptyUploadAnswer = false
+	/// The next start of an empty file stores it on the draft, but its answer never arrives.
+	func loseNextEmptyUploadAnswer() { loseEmptyUploadAnswer = true }
 	private var loseCompleteAnswer = false
 	/// The next complete goes through on the server, but its answer never arrives.
 	func loseNextCompleteAnswer() { loseCompleteAnswer = true }
@@ -302,6 +305,7 @@ actor FakeServer: MailAPI {
 		if size == 0 {
 			let id = "att_\(UUID().uuidString)"
 			draftFiles[draftId, default: []].append(AttachmentInfo(id: id, messageId: draftId, filename: name, type: contentType, size: 0))
+			if loseEmptyUploadAnswer { loseEmptyUploadAnswer = false; throw APIError.offline }
 			return .stored(attachmentId: id)
 		}
 		// The same file again continues the upload that was interrupted.

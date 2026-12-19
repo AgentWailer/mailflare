@@ -29,7 +29,7 @@ public actor LargeUploadCoordinator {
 
 	/// The most part files prepared at once while the app is on screen, and the room left free beside them.
 	static let foregroundPartBytes: Int64 = 1_000_000_000
-	static let diskReserve: Int64 = 500_000_000
+	public static let diskReserve: Int64 = 500_000_000
 
 	/// Parts handed to the transfer, or about to be, whose end has not been handled.
 	private var inFlight: Set<PartRef> = []
@@ -59,6 +59,11 @@ public actor LargeUploadCoordinator {
 	public private(set) var readyCount = 0
 	/// Told the message id when a part's end left every large file of it on its draft.
 	private var onReady: (@Sendable (String) -> Void)?
+	/// Told the message id when a part's end found its server draft gone; without it, the next `advance` says so.
+	private var onDraftGone: (@Sendable (String) async -> Void)?
+	/// Uploads whose parts the server was asked for in this process, as `messageId|attachmentId|uploadId`:
+	/// answers may have been lost while the app was away, so a stored upload is asked once before it goes on.
+	private var checkedUploads: Set<String> = []
 
 	public init(accountId: String, api: any MailAPI, store: MailStore, transfer: any PartTransfer, partsDirectory: URL,
 	            requestForPart: @escaping @Sendable (String, String, Int) throws -> URLRequest,
@@ -84,7 +89,8 @@ public actor LargeUploadCoordinator {
 	private func window() -> PartPlanner.Window {
 		guard isForeground() else { return .background }
 		try? FileManager.default.createDirectory(at: partsDirectory, withIntermediateDirectories: true)
-		let free = freeSpace(partsDirectory) ?? 0
+		// Space that cannot be told is not "no space": the fixed window then.
+		guard let free = freeSpace(partsDirectory) else { return .background }
 		return .foreground(bytes: min(Self.foregroundPartBytes, max(0, free - Self.diskReserve)))
 	}
 
@@ -200,6 +206,31 @@ public actor LargeUploadCoordinator {
 		onReady = handler
 	}
 
+	/// Sets what is told when a part's end finds the message's server draft gone, so the message
+	/// fails at once instead of waiting with a verdict in memory for an `advance` that may not come.
+	public func whenDraftGone(_ handler: (@Sendable (String) async -> Void)?) {
+		onDraftGone = handler
+	}
+
+	/// Returns once no start, complete or settle call of the message's files is under way.
+	public func waitUntilIdle(messageId: String) async {
+		while let key = busy.first(where: { $0.hasPrefix(messageId + "|") }) {
+			await waitUntilIdle(key)
+		}
+	}
+
+	/// Whether a queued message has a file with every part on the server and its complete still owed:
+	/// no part's end will come to finish it, so a wake makes another pass.
+	public func hasCompletesDue() -> Bool {
+		guard !suspended, !needsSignIn, let messages = try? store.outgoingMessages(in: [.queued]) else { return false }
+		return messages.contains { message in
+			message.serverDraftId != nil && !paused.contains(message.id) && verdicts[message.id] == nil && message.attachments.contains { attachment in
+				guard attachment.large, let state = message.uploads[attachment.id], !state.isComplete, state.serverUploadId != nil, let parts = state.parts, parts >= 1 else { return false }
+				return (1...parts).allSatisfy(state.uploaded.contains)
+			}
+		}
+	}
+
 	/// Returns once every event the transfer delivered before this call has been handled,
 	/// including what handling it started: completes, and the parts that follow.
 	public func eventsHandled() async {
@@ -246,10 +277,14 @@ public actor LargeUploadCoordinator {
 			deletePartFile(ref)
 		}
 		if let status, (200..<300).contains(status) {
-			// The server has the part, however late the answer.
-			try? update(ref.messageId, ref.attachmentId) { state in
-				guard state.serverUploadId != nil, let parts = state.parts, (1...parts).contains(ref.part) else { return }
+			// The server has the part, however late the answer. A part that went up forgives the
+			// errors before it (ruling R15): scattered ones must not stop a long upload.
+			_ = try? store.updateOutgoing(id: ref.messageId) { message in
+				guard message.serverDraftId != nil, message.attachments.contains(where: { $0.id == ref.attachmentId && $0.large }),
+				      var state = message.uploads[ref.attachmentId], state.serverUploadId != nil, let parts = state.parts, (1...parts).contains(ref.part) else { return }
 				state.uploaded.insert(ref.part)
+				message.uploads[ref.attachmentId] = state
+				if message.state == .queued { message.attempts = 0 }
 			}
 			await proceed(ref.messageId)
 			return
@@ -280,22 +315,28 @@ public actor LargeUploadCoordinator {
 			// The part goes again. A server error counts as an attempt of the message; a lost
 			// connection does not: the background session waits for the network (spec, Errors).
 			if status != nil || !Self.isConnectionLoss(error) {
-				// The limit is kept here, not only by the next sync: a part that keeps failing would
-				// otherwise go again at once after every failure.
-				let saved = try? store.updateOutgoing(id: ref.messageId) { message in
-					message.attempts += 1
-					if message.attempts >= SyncEngine.maxAttempts, message.state == .queued {
-						message.state = .failed(reason: SyncEngine.uploadFailedReason)
-					}
-				}
-				guard saved?.state == .queued else {
-					await cancelParts { $0.messageId == ref.messageId }
-					await replanOthers()
-					return
-				}
+				guard await countAttempt(ref.messageId) else { return }
 			}
 			await proceed(ref.messageId)
 		}
+	}
+
+	/// Counts a server error against the message. The limit is kept here, not only by the next sync:
+	/// a part or complete that keeps failing would otherwise go again at once after every failure.
+	/// At the limit the message fails, and "Try again" is offered. True while it is still queued.
+	private func countAttempt(_ messageId: String) async -> Bool {
+		let saved = try? store.updateOutgoing(id: messageId) { message in
+			message.attempts += 1
+			if message.attempts >= SyncEngine.maxAttempts, message.state == .queued {
+				message.state = .failed(reason: SyncEngine.uploadFailedReason)
+			}
+		}
+		guard saved?.state == .queued else {
+			await cancelParts { $0.messageId == messageId }
+			await replanOthers()
+			return false
+		}
+		return true
 	}
 
 	/// A transport error that only says the network went or is not there yet.
@@ -349,12 +390,27 @@ public actor LargeUploadCoordinator {
 			await cancelParts { $0.messageId == messageId }
 		} else if let reason = Self.refusal(error) {
 			await decide(messageId, .failed(reason: reason))
+		} else if case APIError.server = error {
+			// A start or complete the server failed: an attempt, so a complete that keeps failing ends.
+			_ = await countAttempt(messageId)
 		}
 	}
 
+	/// What a part's end decided, with no caller waiting: stored at once, so the outbox shows it
+	/// and a wake that ends now does not lose it. A refusal fails the message; a draft that went is
+	/// handed to the engine. Only without an engine is it kept for the next `advance`.
 	private func decide(_ messageId: String, _ outcome: UploadOutcome) async {
-		verdicts[messageId] = outcome
 		await cancelParts { $0.messageId == messageId }
+		switch outcome {
+		case .failed(let reason):
+			_ = try? store.updateOutgoing(id: messageId) { message in
+				if message.state == .queued { message.state = .failed(reason: reason) }
+			}
+		case .draftGone where onDraftGone != nil:
+			await onDraftGone?(messageId)
+		default:
+			verdicts[messageId] = outcome
+		}
 	}
 
 	/// A part answer that trying again does not change. 408, 409 and 429 (ruling R6) are tried again.
@@ -388,9 +444,15 @@ public actor LargeUploadCoordinator {
 		for attachment in message.attachments where attachment.large {
 			if try await step(messageId, draftId: draftId, attachment) == .draftGone { return .draftGone }
 		}
-		guard try store.outgoing(id: messageId)?.hasUnfinishedUploads == true else { return .ready }
-		try await fill(including: messageId)
+		guard let after = try store.outgoing(id: messageId), after.hasUnfinishedUploads else { return .ready }
+		if mayUpload(after) { try await fill(including: messageId) }
 		return .uploading(fraction: progress(messageId: messageId))
+	}
+
+	/// Whether the message's files may go on now: it is queued, not taken into the composer, without
+	/// a verdict, and this account is the active one. Read again after every call that waited.
+	private func mayUpload(_ message: OutgoingMessage) -> Bool {
+		!suspended && !paused.contains(message.id) && verdicts[message.id] == nil && message.state == .queued
 	}
 
 	/// Starts the file's upload if it has none, and completes it once every part is recorded.
@@ -400,11 +462,43 @@ public actor LargeUploadCoordinator {
 		busy.insert(key)
 		defer { release(key) }
 		// A start can find every part on the server, and a refused complete starts over: a few rounds settle either.
-		for _ in 0..<3 {
-			// A message or file removed meanwhile has nothing left to do.
-			guard !removedFiles.contains(key), let message = try store.outgoing(id: messageId), message.attachments.contains(where: { $0.id == attachment.id && $0.large }) else { return nil }
+		for _ in 0..<4 {
+			// A message or file removed meanwhile has nothing left to do, nor one paused, saved as a
+			// draft or moved to another draft while a call was under way.
+			guard !removedFiles.contains(key), let message = try store.outgoing(id: messageId), mayUpload(message), message.serverDraftId == draftId,
+			      message.attachments.contains(where: { $0.id == attachment.id && $0.large }) else { return nil }
 			let state = message.uploads[attachment.id] ?? UploadState()
 			if state.isComplete { return nil }
+			if let uploadId = state.serverUploadId, !checkedUploads.contains(key + "|" + uploadId) {
+				// Stored before this process: the server says which parts it holds; answers may have
+				// been lost while the app was away.
+				checkedUploads.insert(key + "|" + uploadId)
+				let answer: UploadStart
+				do {
+					answer = try await api.startUpload(draftId: draftId, name: attachment.filename, size: attachment.size, contentType: attachment.type,
+					                                   fingerprint: "ios:\(messageId):\(attachment.id)")
+				} catch let error as APIError where error == .notFound || Self.refusal(error) != nil {
+					// Not found, or refused as a new upload (413, 409): the draft tells whether this one finished.
+					if let gone = try await settle(messageId, attachment.id, locked: true) { return gone }
+					continue
+				}
+				switch answer {
+				case let .upload(id, partSize, parts, uploaded) where id == uploadId:
+					try update(messageId, attachment.id, draftId: draftId) { state in
+						state.partSize = partSize
+						state.parts = parts
+						state.uploaded.formUnion(uploaded)
+					}
+				case let .upload(id, _, _, _):
+					// The server no longer has this upload: it was completed with the answer lost, or
+					// dropped. The new one it made is given up; the draft tells which it was.
+					try? await api.abandonUpload(draftId: draftId, uploadId: id)
+					if let gone = try await settle(messageId, attachment.id, locked: true) { return gone }
+				case .stored:
+					break
+				}
+				continue
+			}
 			guard let uploadId = state.serverUploadId, let parts = state.parts, state.partSize != nil else {
 				let answer: UploadStart
 				do {
@@ -415,7 +509,7 @@ public actor LargeUploadCoordinator {
 					continue
 				}
 				// The server's list of parts is the truth: the device may have missed answers.
-				try update(messageId, attachment.id) { state in
+				try update(messageId, attachment.id, draftId: draftId) { state in
 					switch answer {
 					case let .upload(id, partSize, parts, uploaded):
 						state = UploadState(serverUploadId: id, partSize: partSize, parts: parts, uploaded: Set(uploaded))
@@ -423,19 +517,20 @@ public actor LargeUploadCoordinator {
 						state = UploadState(completedAttachmentId: attachmentId)
 					}
 				}
+				if case let .upload(id, _, _, _) = answer { checkedUploads.insert(key + "|" + id) }
 				continue
 			}
 			guard (1...max(parts, 1)).allSatisfy(state.uploaded.contains) else { return nil }
 			do {
 				let id = try await api.completeUpload(draftId: draftId, uploadId: uploadId)
-				try update(messageId, attachment.id) { $0.completedAttachmentId = id }
+				try update(messageId, attachment.id, draftId: draftId) { $0.completedAttachmentId = id }
 				return nil
 			} catch APIError.notFound {
 				// Settled as complete, or reset so the next round starts the file again.
 				if let gone = try await settle(messageId, attachment.id, locked: true) { return gone }
 			} catch APIError.server(409, _) {
 				// The server misses a part this device recorded: a new start asks it which it holds.
-				try update(messageId, attachment.id) { $0 = UploadState() }
+				try update(messageId, attachment.id, draftId: draftId) { $0 = UploadState() }
 			}
 		}
 		return nil
@@ -460,21 +555,20 @@ public actor LargeUploadCoordinator {
 		}
 		let uploadId = try store.outgoing(id: messageId)?.uploads[attachmentId]?.serverUploadId
 		if let uploadId, draft.attachments?.contains(where: { $0.id == uploadId }) == true {
-			try update(messageId, attachmentId) { $0.completedAttachmentId = uploadId }
+			try update(messageId, attachmentId, draftId: draftId) { $0.completedAttachmentId = uploadId }
 		} else {
 			await cancelParts { $0.messageId == messageId && $0.attachmentId == attachmentId }
-			try update(messageId, attachmentId) { $0 = UploadState() }
+			try update(messageId, attachmentId, draftId: draftId) { $0 = UploadState() }
 		}
 		return nil
 	}
 
-	/// Starts the next parts of the queued messages (and of `messageId`, whatever its state),
-	/// within the window `PartPlanner` gets: wider while the app is on screen.
+	/// Starts the next parts of the queued messages within the window `PartPlanner` gets: wider while
+	/// the app is on screen. Only `messageId`'s own errors are thrown; another message's are kept for it.
 	private func fill(including messageId: String) async throws {
 		let running = await transfer.running().filter { $0.accountId == accountId }
 		guard !suspended, !needsSignIn else { return }
-		var messages = try store.outgoingMessages(in: [.queued]).filter { !paused.contains($0.id) && verdicts[$0.id] == nil }
-		if !messages.contains(where: { $0.id == messageId }), let message = try store.outgoing(id: messageId) { messages.insert(message, at: 0) }
+		let messages = try store.outgoingMessages(in: [.queued]).filter { !paused.contains($0.id) && verdicts[$0.id] == nil }
 		let states = messages.filter { $0.serverDraftId != nil }.flatMap { message in
 			message.attachments.filter(\.large).compactMap { attachment in
 				removedFiles.contains(Self.key(message.id, attachment.id)) ? nil
@@ -482,7 +576,9 @@ public actor LargeUploadCoordinator {
 			}
 		}
 		let window = window()
-		let refs = PartPlanner.next(states: states, inFlight: inFlight.union(running), accountId: accountId, window: window)
+		var sizes: [String: Int] = [:]
+		for message in messages { for attachment in message.attachments where attachment.large { sizes[Self.key(message.id, attachment.id)] = attachment.size } }
+		let refs = PartPlanner.next(states: states, inFlight: inFlight.union(running), accountId: accountId, window: window, sizes: sizes)
 		// On screen the free space decides. With no part of the account on its way, none will end
 		// and make room, so a message whose next part does not fit would wait for ever: it fails
 		// instead and says so ("Try again" once there is room). A window merely full of other
@@ -494,16 +590,18 @@ public actor LargeUploadCoordinator {
 		inFlight.formUnion(refs)
 		starting.formUnion(refs)
 		var failure: (any Error)?
+		var others: [String: any Error] = [:]
 		for ref in refs {
 			do {
 				try await start(ref, in: messages)
 			} catch {
 				inFlight.remove(ref)
 				deletePartFile(ref)
-				failure = failure ?? error
+				if ref.messageId == messageId { failure = failure ?? error } else { others[ref.messageId] = others[ref.messageId] ?? error }
 			}
 			starting.remove(ref)
 		}
+		for (other, error) in others { await absorb(error, of: other) }
 		if let failure { throw failure }
 	}
 
@@ -552,10 +650,11 @@ public actor LargeUploadCoordinator {
 
 	/// Changes one file's upload state on the message as stored now, in one transaction, so what
 	/// the engine or the composer wrote meanwhile is kept. A file no longer on the message is left
-	/// alone, and a message that is gone (sent or thrown away) is never written again.
-	private func update(_ messageId: String, _ attachmentId: String, _ change: (inout UploadState) -> Void) throws {
+	/// alone, and a message that is gone (sent or thrown away) is never written again, nor one that
+	/// has left the server draft `draftId` the call was made for.
+	private func update(_ messageId: String, _ attachmentId: String, draftId: String, _ change: (inout UploadState) -> Void) throws {
 		try store.updateOutgoing(id: messageId) { message in
-			guard message.attachments.contains(where: { $0.id == attachmentId && $0.large }) else { return }
+			guard message.serverDraftId == draftId, message.attachments.contains(where: { $0.id == attachmentId && $0.large }) else { return }
 			var state = message.uploads[attachmentId] ?? UploadState()
 			change(&state)
 			message.uploads[attachmentId] = state

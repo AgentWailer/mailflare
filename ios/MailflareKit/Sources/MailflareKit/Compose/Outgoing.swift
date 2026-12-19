@@ -1,7 +1,7 @@
 import Foundation
 
 /// What a draft or a send carries, as the server's draft and send routes take it.
-public struct DraftPayload: Equatable, Sendable {
+public struct DraftPayload: Codable, Equatable, Sendable {
 	public var mailboxId: String
 	public var from: String
 	public var to: [String]
@@ -103,9 +103,12 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 	/// Set just before `/api/send` is called for the current server draft. That draft being gone
 	/// afterwards means the message may have gone out; otherwise it was deleted or sent elsewhere.
 	public var sendAttempted = false
+	/// Set before the outbox asks the server for a draft and kept until it knows the draft's id: an
+	/// answer lost on the way leaves a draft the message can only find by asking again (same request id).
+	public var draftRequested = false
 
 	enum CodingKeys: String, CodingKey {
-		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, serverDraftOwned, attachments, state, createdAt, attempts, linkExpiryDays, uploads, pendingRemovals, sendAttempted
+		case id, mailboxId, from, to, cc, bcc, subject, html, text, inReplyTo, references, threadId, forwardOfMessageId, serverDraftId, serverDraftOwned, attachments, state, createdAt, attempts, linkExpiryDays, uploads, pendingRemovals, sendAttempted, draftRequested
 	}
 
 	public init(from decoder: any Decoder) throws {
@@ -133,6 +136,7 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 		uploads = try c.decodeIfPresent([String: UploadState].self, forKey: .uploads) ?? [:]
 		pendingRemovals = try c.decodeIfPresent([String].self, forKey: .pendingRemovals) ?? []
 		sendAttempted = try c.decodeIfPresent(Bool.self, forKey: .sendAttempted) ?? false
+		draftRequested = try c.decodeIfPresent(Bool.self, forKey: .draftRequested) ?? false
 	}
 
 	public init(id: String, mailboxId: String, from: String, to: [String], cc: [String], bcc: [String], subject: String, html: String, text: String,

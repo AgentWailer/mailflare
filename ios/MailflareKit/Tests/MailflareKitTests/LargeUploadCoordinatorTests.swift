@@ -272,7 +272,8 @@ private func eventually(_ what: String, _ condition: @Sendable () async throws -
 		_ = try await rig.coordinator.advance(messageId: "m1")
 		await rig.transfer.complete(rig.ref(1), status: 400)
 		try await eventually("other part cancelled") { await rig.transfer.running().isEmpty }
-		#expect(try await rig.coordinator.advance(messageId: "m1") == .failed(reason: "400"))
+		// Stored at once: the outbox shows it without waiting for an advance.
+		try await eventually("failed in the store") { try rig.store.outgoing(id: "m1")?.state == .failed(reason: "400") }
 	}
 
 	@Test func serverErrorReplansPartAndCountsAttempt() async throws {

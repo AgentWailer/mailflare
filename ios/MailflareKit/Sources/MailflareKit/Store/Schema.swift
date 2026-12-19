@@ -143,6 +143,13 @@ enum Schema {
 				t.column("createdAt", .datetime).notNull()
 			}
 		}
+		migrator.registerMigration("v6") { db in
+			// A draft whose id the device never learned (the answer to its creation was lost): the
+			// request is kept, so the sync can ask for the draft again by its request id and delete it.
+			try db.alter(table: "draft_deletions") { t in
+				t.add(column: "request", .text)
+			}
+		}
 		return migrator
 	}
 }

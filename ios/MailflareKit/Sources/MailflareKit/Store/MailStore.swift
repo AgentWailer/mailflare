@@ -285,14 +285,19 @@ public final class MailStore: Sendable {
 	}
 
 	/// Removes the message and, in the same transaction, queues the deletion of its server draft,
-	/// so neither happens without the other. Returns the removed message, or nil when there was none.
+	/// so neither happens without the other. Only a draft the outbox made is deleted (ruling R17): one
+	/// opened from the server's Drafts list stays there. A draft asked for whose answer was lost is
+	/// queued by its request, so the sync can find it. Returns the removed message, or nil when there was none.
 	@discardableResult
 	public func discardOutgoing(id: String, at date: Date = Date()) throws -> OutgoingMessage? {
 		try writer.write { db in
 			guard let json = try String.fetchOne(db, sql: "SELECT json FROM outgoing WHERE id = ?", arguments: [id]) else { return nil }
 			let message = try JSONDecoder().decode(OutgoingMessage.self, from: Data(json.utf8))
-			if let draftId = message.serverDraftId {
+			if let draftId = message.serverDraftId, message.serverDraftOwned {
 				try db.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt) VALUES (?, ?)", arguments: [draftId, date])
+			} else if message.serverDraftId == nil, message.draftRequested, message.forwardOfMessageId == nil {
+				try db.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt, request) VALUES (?, ?, ?)",
+				               arguments: [Self.requestKey + message.id, date, String(decoding: try JSONEncoder().encode(message.payload), as: UTF8.self)])
 			}
 			try db.execute(sql: "DELETE FROM outgoing WHERE id = ?", arguments: [id])
 			return message
@@ -306,8 +311,23 @@ public final class MailStore: Sendable {
 
 	/// Server drafts that still have to be deleted, oldest first.
 	public func pendingDraftDeletions() throws -> [String] {
-		try writer.read { try String.fetchAll($0, sql: "SELECT draftId FROM draft_deletions ORDER BY createdAt, rowid") }
+		try writer.read { try String.fetchAll($0, sql: "SELECT draftId FROM draft_deletions WHERE request IS NULL ORDER BY createdAt, rowid") }
 	}
+
+	/// Drafts to delete whose id is not known, oldest first: the key to complete them with, the
+	/// request id they were asked for with, and what they were asked for.
+	public func pendingDraftRequests() throws -> [(key: String, requestId: String, payload: DraftPayload)] {
+		try writer.read { db in
+			try Row.fetchAll(db, sql: "SELECT draftId, request FROM draft_deletions WHERE request IS NOT NULL ORDER BY createdAt, rowid").compactMap { row in
+				let key: String = row["draftId"]
+				let request: String = row["request"]
+				guard key.hasPrefix(Self.requestKey), let payload = try? JSONDecoder().decode(DraftPayload.self, from: Data(request.utf8)) else { return nil }
+				return (key, String(key.dropFirst(Self.requestKey.count)), payload)
+			}
+		}
+	}
+
+	private static let requestKey = "request:"
 
 	public func completeDraftDeletion(_ id: String) throws {
 		try writer.write { try $0.execute(sql: "DELETE FROM draft_deletions WHERE draftId = ?", arguments: [id]) }
