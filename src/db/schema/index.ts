@@ -460,15 +460,28 @@ export const sharedLinkFiles = sqliteTable(
 	(t) => [primaryKey({ columns: [t.linkId, t.attachmentId] }), index("shared_link_files_attachment_idx").on(t.attachmentId)],
 );
 
-/** A draft's or forward's reference to another message's linked file; the file stays owned by that message. */
+/**
+ * A message's reference to another message's linked file; the file stays owned by that message. `kind` says where it
+ * came from and whether a send may take the file over:
+ * - "forward": a forward's (or the sent copy of one). Never taken over.
+ * - "pending": a draft's while a send of it (`viaMessageId`) holds the file; the draft is not sent again meanwhile.
+ * - "recovery": a draft's (or its resend's) whose send failed or has an unknown outcome. A resend that is certainly
+ *   out takes the file over from that leftover.
+ */
 export const messageLinkedFiles = sqliteTable(
 	"message_linked_files",
 	{
 		messageId: text("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
 		attachmentId: text("attachment_id").notNull().references(() => messageAttachments.id, { onDelete: "cascade" }),
 		createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+		kind: text("kind", { enum: ["forward", "pending", "recovery"] }).notNull().default("forward"),
+		viaMessageId: text("via_message_id").references(() => messages.id, { onDelete: "set null" }),
 	},
-	(t) => [primaryKey({ columns: [t.messageId, t.attachmentId] }), index("message_linked_files_attachment_idx").on(t.attachmentId)],
+	(t) => [
+		primaryKey({ columns: [t.messageId, t.attachmentId] }),
+		index("message_linked_files_attachment_idx").on(t.attachmentId),
+		index("message_linked_files_via_idx").on(t.viaMessageId),
+	],
 );
 
 /** A multipart upload of a large file into a draft, kept so an interrupted upload can resume. */

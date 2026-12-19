@@ -13,7 +13,7 @@ import { cleanupUnpublishedAttachments, loadMessageAttachmentContents, storeMess
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
-import { LinksUnavailableError, prepareLinkedAttachments, returnLinkedFilesToDraft, takeOverUnconfirmedLinkedFiles } from "@/lib/email/linked-attachments";
+import { LinksUnavailableError, prepareLinkedAttachments, releaseDraftReferences, returnLinkedFilesToDraft, settleDraftReferences, takeOverRecoveredLinkedFiles } from "@/lib/email/linked-attachments";
 import { getFilesOrigin } from "@/lib/email/large-file-policy";
 import type { LinkLocale } from "@/lib/email/link-block-utils";
 import { DeliveryOutcomeError } from "@/lib/email/send-errors";
@@ -119,6 +119,9 @@ export async function sendEmail(
 	if (to.length + cc.length + bcc.length > MAX_RECIPIENTS) {
 		throw new Error(`A message can have at most ${MAX_RECIPIENTS} recipients`);
 	}
+	// A draft whose earlier send still holds its files (waiting, under way or out) is refused; one whose earlier send
+	// ended without going out, but could not record that, gets its references back first.
+	if (input.sourceDraftId) await settleDraftReferences(env, input.sourceDraftId, new Date(Date.now() - UNCERTAIN_AFTER_MS));
 	// An automatic reply goes to whoever wrote in, so it earns its recipient no "previously emailed" trust.
 	if (!input.automatic) for (const address of [...to, ...cc, ...bcc]) {
 		await upsertContactFromAddress(env, { userId: input.userId, address, source: "outbound" });
@@ -162,9 +165,10 @@ export async function sendEmail(
 	// together. A failed publication must not leave queued mail with no job.
 	// Linked files are not copied: their rows move from the draft to the message in the same batch, so the
 	// draft's removal afterwards no longer finds them, and the cleanup below only ever sees the new copies.
-	// In that batch the draft references each file it gave away, and keeps the references it had (the message
-	// gets its own): once the provider call begins, no further write is needed for a resend of the draft to link
-	// the same objects. References are not owned rows, so deleting the draft never deletes these objects.
+	// In that batch the draft references each file it gave away, and keeps the references it had (the message gets its
+	// own copies, of the same kind). All of the draft's are "pending" on this message until it settles, so a second send
+	// of the draft meanwhile finds nothing to carry and is refused. References are not owned rows, so deleting the draft
+	// never deletes these objects.
 	const stored = await storeMessageAttachments(env, messageId, attachments, { persist: false });
 	const linkedAt = sql<Date>`${Math.floor(Date.now() / 1000)}`;
 	stored.forEach((attachment, index) => { attachments[index].storageId = attachment.id; });
@@ -197,11 +201,18 @@ export async function sendEmail(
 				db.update(messageAttachments).set({ messageId, delivery: "link" })
 					.where(and(inArray(messageAttachments.id, linkedAttachmentIds), eq(messageAttachments.messageId, input.sourceDraftId!))),
 				// Only the rows that did move, so a draft another send emptied first gets no reference.
-				db.insert(messageLinkedFiles).select(db.select({ messageId: sql<string>`${input.sourceDraftId!}`.as("message_id"), attachmentId: messageAttachments.id, createdAt: linkedAt.as("created_at") })
+				db.insert(messageLinkedFiles).select(db.select({ messageId: sql<string>`${input.sourceDraftId!}`.as("message_id"), attachmentId: messageAttachments.id,
+					createdAt: linkedAt.as("created_at"), kind: sql<"pending">`'pending'`.as("kind"), viaMessageId: sql<string>`${messageId}`.as("via_message_id") })
 					.from(messageAttachments).where(and(inArray(messageAttachments.id, linkedAttachmentIds), eq(messageAttachments.messageId, messageId)))).onConflictDoNothing(),
 			] : []),
-			...(linkedReferenceIds.length ? [db.insert(messageLinkedFiles).select(db.select({ messageId: sql<string>`${messageId}`.as("message_id"), attachmentId: messageLinkedFiles.attachmentId, createdAt: linkedAt.as("created_at") })
-				.from(messageLinkedFiles).where(and(inArray(messageLinkedFiles.attachmentId, linkedReferenceIds), eq(messageLinkedFiles.messageId, input.sourceDraftId!)))).onConflictDoNothing()] : []),
+			...(linkedReferenceIds.length ? [
+				// Only references no other send of the draft holds; a forward's stays a forward's.
+				db.insert(messageLinkedFiles).select(db.select({ messageId: sql<string>`${messageId}`.as("message_id"), attachmentId: messageLinkedFiles.attachmentId, createdAt: linkedAt.as("created_at"),
+					kind: sql<"forward" | "recovery">`case when ${messageLinkedFiles.kind} = 'forward' then 'forward' else 'recovery' end`.as("kind"), viaMessageId: sql<string | null>`null`.as("via_message_id") })
+					.from(messageLinkedFiles).where(and(inArray(messageLinkedFiles.attachmentId, linkedReferenceIds), eq(messageLinkedFiles.messageId, input.sourceDraftId!), ne(messageLinkedFiles.kind, "pending")))).onConflictDoNothing(),
+				db.update(messageLinkedFiles).set({ kind: "pending", viaMessageId: messageId })
+					.where(and(inArray(messageLinkedFiles.attachmentId, linkedReferenceIds), eq(messageLinkedFiles.messageId, input.sourceDraftId!), ne(messageLinkedFiles.kind, "pending"))),
+			] : []),
 			db.insert(outboundJobs).values({
 				id: jobId,
 				userId: input.userId,
@@ -331,6 +342,9 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 				await db.batch([
 					db.update(outboundJobs).set({ status: providerStarted ? "unknown" : "failed", error: code, updatedAt: new Date() }).where(and(eq(outboundJobs.id, jobId), ne(outboundJobs.status, "sent"))),
 					db.update(messages).set({ status: providerStarted ? "queued" : "failed" }).where(and(eq(messages.id, messageId), ne(messages.status, "sent"))),
+					// The draft may go again, carrying the files this message keeps. Without this write it stays refused until
+					// the job counts as unknown (settleDraftReferences).
+					...(providerStarted && input.sourceDraftId ? [releaseDraftReferences(db, input.sourceDraftId, messageId)] : []),
 				]);
 			} catch { console.error("Outbound status persistence needs recovery"); }
 			// Nothing went out: the draft (if the sender still has it) gets its linked files back, so
@@ -359,8 +373,8 @@ async function persistAcceptedDelivery(env: CloudflareEnv, delivery: PreparedDel
 		db.update(messages).set({ status: "sent", providerMessageId,
 			threadId: delivery.input.threadId ?? normalizeMessageId(providerMessageId) ?? delivery.messageId }).where(eq(messages.id, delivery.messageId)),
 		db.update(outboundJobs).set({ status: "sent", error: "post_send_pending:audit,webhook", updatedAt: new Date() }).where(eq(outboundJobs.id, delivery.jobId)),
-		// Sent for certain: the linked files it references that a leftover of an uncertain send (or a draft) owns become its own.
-		...takeOverUnconfirmedLinkedFiles(db, delivery.messageId, delivery.input.userId),
+		// Sent for certain: the files it carries from a recovery, which a leftover of that uncertain send still owns, become its own.
+		...takeOverRecoveredLinkedFiles(db, delivery.messageId, delivery.input.userId, new Date(Date.now() - UNCERTAIN_AFTER_MS)),
 	]);
 }
 

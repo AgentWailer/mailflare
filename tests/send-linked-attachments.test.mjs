@@ -17,7 +17,7 @@ writeFileSync(auth, 'export const requireUser=async()=>globalThis.__linkUser;exp
 const headersMock = join(dir, 'headers.ts');
 writeFileSync(headersMock, 'export const cookies=async()=>({get:name=>globalThis.__linkCookies?.[name]===undefined?undefined:{name,value:globalThis.__linkCookies[name]}});export const headers=async()=>new Headers(globalThis.__linkHeaders??{});');
 const mocks = {
-	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>{if(globalThis.__linkProviderFailures>0){globalThis.__linkProviderFailures--;throw new Error("Synthetic provider setup failure");}return {provider:globalThis.__linkProviderName};};export const sendThroughProvider=async(_env,provider,message)=>{if(globalThis.__linkSendFailures>0){globalThis.__linkSendFailures--;globalThis.__linkOnSendFailure?.();throw new Error("Synthetic provider timeout");}globalThis.__linkProvider.push({provider:provider.provider,...message});return {messageId:"<provider-1@example.test>"};};',
+	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>{if(globalThis.__linkProviderFailures>0){globalThis.__linkProviderFailures--;throw new Error("Synthetic provider setup failure");}return {provider:globalThis.__linkProviderName};};export const sendThroughProvider=async(_env,provider,message)=>{await globalThis.__linkBeforeSend?.();if(globalThis.__linkSendFailures>0){globalThis.__linkSendFailures--;globalThis.__linkOnSendFailure?.();throw new Error("Synthetic provider timeout");}globalThis.__linkProvider.push({provider:provider.provider,...message});return {messageId:"<provider-1@example.test>"};};',
 	'@/lib/email/webhooks': 'export const dispatchWebhooks=async()=>{};',
 	'@/lib/mailboxes/audit': 'export const createAuditLog=async()=>{};',
 	'@/lib/contacts/gravatar': 'export const importGravatarAvatar=async()=>null;',
@@ -78,7 +78,7 @@ async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = 
 	globalThis.__linkProvider = sent;
 	globalThis.__linkProviderName = provider;
 	globalThis.__linkCookies = {};
-	t.after(() => { for (const key of ['__linkProviderFailures', '__linkSendFailures', '__linkOnSendFailure', '__mailflareNodeEnv', '__linkUser', '__linkProvider', '__linkProviderName', '__linkCookies']) delete globalThis[key]; });
+	t.after(() => { for (const key of ['__linkProviderFailures', '__linkSendFailures', '__linkOnSendFailure', '__linkBeforeSend', '__mailflareNodeEnv', '__linkUser', '__linkProvider', '__linkProviderName', '__linkCookies']) delete globalThis[key]; });
 	const row = (sql, ...args) => DB.db.prepare(sql).get(...args);
 	let requests = 0;
 	const draft = async () => {
@@ -586,7 +586,7 @@ function failWritesAfterProviderFailure(f) {
 	return state;
 }
 
-test('when every write after a broken-off provider call fails, the draft still links its file on the next send', async t => {
+test('when every write after a broken-off provider call fails, the draft is refused until that send counts as unknown, then links its file', async t => {
 	const f = await fixture(t);
 	const draftId = await f.draft();
 	const key = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, bytes: 32, linkedRead: true });
@@ -599,6 +599,13 @@ test('when every write after a broken-off provider call fails, the draft still l
 	const first = f.row("SELECT id FROM messages WHERE id<>? AND direction='outbound'", draftId).id;
 	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, first, 'the message that may be out keeps the file');
 	assert.deepEqual((await reopen(draftId)).attachments.map(file => [file.id, file.linked, file.sourceMessageId]), [['att_big', true, first]], 'the draft references it without any write after the provider call');
+	// As far as the database knows, that send is still under way: sending the draft again could deliver it twice.
+	const refused = await send(draftId);
+	assert.equal(refused.status, 409, JSON.stringify(await refused.clone().json()));
+	assert.equal((await refused.json()).error, 'This draft was already sent');
+	assert.equal(f.sent.length, 0, 'nothing went out');
+	// Once a send has been "sending" for longer than an uncertain one may, it counts as unknown and the draft links the file.
+	f.DB.db.prepare('UPDATE outbound_jobs SET updated_at=? WHERE message_id=?').run(Math.floor(Date.now() / 1000) - 16 * 60, first);
 	const { messageId } = await ok(await send(draftId));
 	const token = linkToken(f, messageId);
 	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
@@ -714,16 +721,21 @@ test('a resend delivered from the queue after its undo window takes the file ove
 	assert.equal((await filesGet(f.env, `/d/${linkToken(f, waiting.messageId)}/att_big`)).status, 200);
 });
 
-test('a sent forward of the sender\'s own draft takes its large file over; a received message keeps its file', async t => {
+test('a sent forward of the sender\'s own draft leaves its large file with the draft, also once the forward is deleted; a received message keeps its file', async t => {
 	const f = await fixture(t);
 	const sourceId = await f.draft();
 	const bigKey = await f.addFile(sourceId, { id: 'att_upload', filename: 'Rohschnitt.mov', declared: 60_000_000, linkedRead: true });
 	const { draft } = await forward(sourceId);
 	const { messageId } = await ok(await send(draft.id));
-	assert.equal(owner(f, 'att_upload'), messageId, 'the sent forward owns the file');
-	assert.deepEqual(references(f, sourceId), ['att_upload'], 'the source draft references it');
-	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), sourceId, null);
-	assert.ok(f.objects.has(bigKey), 'deleting the source draft keeps the object');
+	assert.equal(owner(f, 'att_upload'), sourceId, 'the source draft keeps its file');
+	assert.deepEqual(references(f, messageId), ['att_upload'], 'the sent forward references it');
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), messageId, null);
+	assert.ok(f.objects.has(bigKey), 'deleting the sent forward keeps the draft\'s object');
+	assert.equal(owner(f, 'att_upload'), sourceId);
+	assert.deepEqual((await reopen(sourceId)).attachments.map(file => [file.id, !!file.linked]), [['att_upload', false]], 'the draft still lists it as its own');
+	const own = await ok(await send(sourceId));
+	assert.match(f.sent.at(-1).text, new RegExp(`/d/${linkToken(f, own.messageId)}`), 'and sending the draft links it');
+	assert.equal(owner(f, 'att_upload'), own.messageId);
 	// A file of a received message is never taken over by a forward of it.
 	f.DB.db.prepare(`INSERT INTO messages(id,user_id,mailbox_id,direction,from_addr,to_addr,subject,status,created_at) VALUES('msg_in','owner','box','inbound','maya@partner.test','owner@example.test','Film','received',1)`).run();
 	await f.addFile('msg_in', { id: 'att_in', filename: 'Film.mov', declared: 60_000_000, linkedRead: true });
@@ -789,4 +801,103 @@ test('removing one file while a send moves it away never removes the sent messag
 	assert.ok(race.ran(), 'the send\'s batch landed during the removal');
 	everyRowHasItsObject(f);
 	assert.ok(!race.moved || (f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big')?.message_id === 'msg_racing' && f.objects.has(key)), 'a file the send took keeps its row and object');
+});
+
+// Holds the first provider call until `release()`; `reached` resolves once it waits there.
+function holdFirstProviderCall() {
+	let release, reach;
+	const reached = new Promise(resolve => { reach = resolve; });
+	const gate = new Promise(resolve => { release = resolve; });
+	let first = true;
+	globalThis.__linkBeforeSend = async () => { if (!first) return; first = false; reach(); await gate; };
+	return { reached, release };
+}
+
+test('a draft sent again while its first provider call is under way is refused: exactly one provider call', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	const hold = holdFirstProviderCall();
+	const first = send(draftId);
+	await hold.reached;
+	const second = await send(draftId);
+	assert.equal(second.status, 409, JSON.stringify(await second.clone().json()));
+	assert.equal((await second.json()).error, 'This draft was already sent');
+	hold.release();
+	const { messageId } = await ok(await first);
+	assert.equal(f.sent.length, 1, 'exactly one provider call');
+	assert.equal(owner(f), messageId);
+	assert.equal(f.row("SELECT count(*) n FROM messages WHERE direction='outbound' AND status<>'draft'").n, 1, 'the refused send published no message');
+});
+
+test('a forward draft sent again while its first provider call is under way is refused: exactly one provider call', async t => {
+	const f = await fixture(t);
+	const original = await sentOriginal(f);
+	const { draft } = await forward(original.messageId);
+	const hold = holdFirstProviderCall();
+	const first = send(draft.id);
+	await hold.reached;
+	const second = await send(draft.id);
+	assert.equal(second.status, 409, JSON.stringify(await second.clone().json()));
+	hold.release();
+	await ok(await first);
+	assert.equal(f.sent.length, 1, 'exactly one provider call');
+	assert.equal(owner(f), original.messageId, 'the original keeps its file');
+});
+
+test('a forward of a draft restored by undo leaves the file with that draft, also once the forward is sent and deleted', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	const key = await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	const waiting = await ok(await send(draftId, { undoSeconds: 10 }));
+	const cancelled = await app.cancelSchedule(new Request(`https://mailflare.test/api/messages/${waiting.messageId}/cancel-schedule`, { method: 'POST' }), { params: Promise.resolve({ messageId: waiting.messageId }) });
+	assert.equal(cancelled.status, 200);
+	const restored = waiting.messageId;
+	assert.equal(owner(f), restored, 'the restored draft owns the file');
+	const { draft } = await forward(restored);
+	const { messageId } = await ok(await send(draft.id));
+	assert.equal(owner(f), restored, 'the sent forward does not take it');
+	await app.deleteMessageWithObjects(f.env, app.getDb(f.env), messageId, null);
+	assert.ok(f.objects.has(key), 'deleting the sent forward keeps the object');
+	assert.equal(owner(f), restored);
+	const sent = await ok(await send(restored));
+	assert.match(f.sent.at(-1).text, /Video\.mp4 \(60\.0 MB\)/);
+	assert.equal(owner(f), sent.messageId);
+});
+
+test('a second send whose check ran before the first send published is refused by its own batch and leaves the first send\'s hold alone', async t => {
+	const f = await fixture(t);
+	const original = await sentOriginal(f);
+	const { draft } = await forward(original.messageId);
+	const hold = holdFirstProviderCall();
+	let first;
+	// Right after the second send looked for references held by another send of the draft, the first one publishes.
+	let armed = true;
+	const DB = f.env.DB;
+	const wrap = (statement, sql) => new Proxy(statement, { get(target, name) {
+		const value = target[name];
+		if (name === 'bind') return (...args) => wrap(value.apply(target, args), sql);
+		if (['first', 'run', 'all', 'raw'].includes(name)) return async (...args) => {
+			const result = await value.apply(target, args);
+			if (armed && /from "message_linked_files" left join "messages"/.test(sql)) { armed = false; first = send(draft.id); await hold.reached; }
+			return result;
+		};
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	f.env.DB = new Proxy(DB, { get(target, name) {
+		if (name === 'prepare') return sql => wrap(target.prepare(sql), sql);
+		const value = target[name];
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	const second = await send(draft.id);
+	assert.ok(!armed, 'the first send published during the second one');
+	assert.equal(second.status, 409, JSON.stringify(await second.clone().json()));
+	const holding = f.row("SELECT m.id FROM messages m JOIN outbound_jobs j ON j.message_id=m.id WHERE j.status='sending'").id;
+	assert.deepEqual({ ...f.row('SELECT kind, via_message_id FROM message_linked_files WHERE message_id=?', draft.id) }, { kind: 'pending', via_message_id: holding }, 'the draft\'s reference still waits on the first send');
+	const refused = f.row("SELECT m.id, j.error FROM messages m JOIN outbound_jobs j ON j.message_id=m.id WHERE m.status='failed'");
+	assert.equal(refused.error, 'draft_already_sent');
+	assert.deepEqual(references(f, refused.id), [], 'the refused message keeps no reference');
+	hold.release();
+	await ok(await first);
+	assert.equal(f.sent.length, 1, 'exactly one provider call');
 });

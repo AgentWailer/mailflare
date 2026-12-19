@@ -34,12 +34,17 @@ CREATE TABLE `message_linked_files` (
 	`message_id` text NOT NULL,
 	`attachment_id` text NOT NULL,
 	`created_at` integer NOT NULL,
+	`kind` text DEFAULT 'forward' NOT NULL,
+	`via_message_id` text,
 	PRIMARY KEY(`message_id`, `attachment_id`),
 	FOREIGN KEY (`message_id`) REFERENCES `messages`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`attachment_id`) REFERENCES `message_attachments`(`id`) ON UPDATE no action ON DELETE cascade
+	FOREIGN KEY (`attachment_id`) REFERENCES `message_attachments`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`via_message_id`) REFERENCES `messages`(`id`) ON UPDATE no action ON DELETE set null
 );
 --> statement-breakpoint
 CREATE INDEX `message_linked_files_attachment_idx` ON `message_linked_files` (`attachment_id`);
+--> statement-breakpoint
+CREATE INDEX `message_linked_files_via_idx` ON `message_linked_files` (`via_message_id`);
 --> statement-breakpoint
 CREATE TABLE `attachment_uploads` (
 	`id` text PRIMARY KEY NOT NULL,
