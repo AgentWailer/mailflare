@@ -4,7 +4,7 @@ import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
 import { agentDraftMetadata, attachmentUploadParts, attachmentUploads, messageAttachments, messages } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth/cookies";
-import { abortUploads, toDraftAttachment } from "@/lib/email/attachment-uploads";
+import { abortUploads, checkDraftLinkLimits, toDraftAttachment } from "@/lib/email/attachment-uploads";
 import { cleanupUnpublishedAttachments } from "@/lib/email/attachments";
 import { commitAgentDraftMutation, DRAFT_CHANGED_ERROR } from "@/lib/agent/draft-mutation";
 import { DRIVE_MAX_PARTS } from "@/lib/drive/utils";
@@ -52,6 +52,12 @@ export async function POST(request: Request, { params }: DraftUploadParams) {
 	const parts = await db.select({ partNumber: attachmentUploadParts.partNumber, etag: attachmentUploadParts.etag }).from(attachmentUploadParts).where(eq(attachmentUploadParts.uploadId, item.id));
 	const total = Math.ceil(item.size / item.partSize);
 	if (!total || parts.length !== total) return NextResponse.json({ error: "Some parts are missing" }, { status: 409 });
+	// Two uploads started side by side may each have fitted; the limits are checked again before the file joins the draft.
+	const overLimit = await checkDraftLinkLimits(env, item.messageId, item.size, item.id);
+	if (overLimit) {
+		await abortUploads(env, [item]);
+		return NextResponse.json({ error: overLimit }, { status: 413 });
+	}
 	let object;
 	try { object = await ctx.upload.complete(parts.sort((a, b) => a.partNumber - b.partNumber)); }
 	catch { return NextResponse.json({ error: "Could not complete the upload" }, { status: 400 }); }

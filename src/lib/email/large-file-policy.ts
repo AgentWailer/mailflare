@@ -2,6 +2,8 @@
 export const LINK_FILE_MAX_BYTES = 5_000_000_000;
 /** Largest total of linked files in one message. */
 export const LINK_MESSAGE_MAX_BYTES = 10_000_000_000;
+/** Most linked files (and pending uploads) in one message. */
+export const LINK_FILE_MAX_COUNT = 20;
 /** The composer uploads a file larger than this into the draft as soon as it is added. */
 export const LINK_UPLOAD_THRESHOLD_BYTES = 8_000_000;
 export const LINK_EXPIRY_DAYS = [7, 30, 90] as const;

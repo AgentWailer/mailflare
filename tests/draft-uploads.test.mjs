@@ -213,3 +213,35 @@ test('uploads untouched for longer than the window are aborted', async t => {
 	assert.equal(f.rows('SELECT * FROM attachment_uploads').length, 0);
 	assert.deepEqual(f.pendingParts(), []);
 });
+
+// A pending upload as a concurrent start would leave it: only its declared size counts, nothing is written.
+function insertPending(f, id, size) {
+	const now = Math.floor(Date.now() / 1000);
+	f.DB.db.prepare('INSERT INTO attachment_uploads(id,message_id,filename,content_type,size,r2_key,upload_id,part_size,fingerprint,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+		.run(id, f.draftId, `${id}.bin`, 'application/octet-stream', size, `attachments/${f.draftId}/${id}/${id}.bin`, `upload-${id}`, PART, id, now, now);
+}
+
+test('the 21st large file of a draft is 413', async t => {
+	const f = await fixture(t);
+	for (let index = 0; index < 20; index += 1) insertPending(f, `att_pending${index}`, 30_000_000);
+	const answer = await start(f.draftId, file);
+	assert.equal(answer.status, 413);
+	assert.equal((await answer.json()).error, 'Too many large files on this message');
+	assert.deepEqual(f.pendingParts(), []);
+});
+
+test('two uploads that each fit but together pass 10 GB: the second to complete is 413 and leaves nothing', async t => {
+	const f = await fixture(t);
+	const small = { ...file, name: 'Notiz.bin', size: 12_345, fingerprint: 'notiz' };
+	const { id } = await (await start(f.draftId, small)).json();
+	assert.equal((await putPart(f.draftId, id, 1, 0, 12_345)).status, 200);
+	// Started meanwhile, when the first was still small enough to leave room.
+	insertPending(f, 'att_concurrent', 9_999_990_000);
+	const done = await complete(f.draftId, id);
+	assert.equal(done.status, 413);
+	assert.equal(f.rows('SELECT * FROM message_attachments').length, 0);
+	assert.deepEqual(f.rows('SELECT id FROM attachment_uploads').map(row => row.id), ['att_concurrent']);
+	assert.equal(f.rows('SELECT * FROM attachment_upload_parts').length, 0);
+	assert.deepEqual(f.pendingParts(), [], 'the parts of the refused upload are gone');
+	assert.deepEqual((await f.BUCKET.list({ prefix: `attachments/${f.draftId}/` })).objects, []);
+});

@@ -6,8 +6,8 @@ import { agentDraftMetadata, attachmentUploadParts, attachmentUploads, messageAt
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { newId } from "@/lib/ids";
 import { cleanupUnpublishedAttachments, sanitizeFilename } from "@/lib/email/attachments";
-import { abortUploads, getDraftLinkedBytes, toDraftAttachment } from "@/lib/email/attachment-uploads";
-import { getFilesOrigin, LINK_FILE_MAX_BYTES, LINK_MESSAGE_MAX_BYTES, LINK_UPLOAD_ABANDON_MS } from "@/lib/email/large-file-policy";
+import { abortUploads, checkDraftLinkLimits, toDraftAttachment } from "@/lib/email/attachment-uploads";
+import { getFilesOrigin, LINK_FILE_MAX_BYTES, LINK_UPLOAD_ABANDON_MS } from "@/lib/email/large-file-policy";
 import { commitAgentDraftMutation, DRAFT_CHANGED_ERROR } from "@/lib/agent/draft-mutation";
 import { DRIVE_PART_BYTES } from "@/lib/drive/utils";
 import { userOwnsDraft } from "../../utils";
@@ -50,7 +50,8 @@ export async function POST(request: Request, { params }: DraftUploadStartParams)
 		}
 	}
 
-	if ((await getDraftLinkedBytes(env, id)) + size > LINK_MESSAGE_MAX_BYTES) return NextResponse.json({ error: "Linked files of this message exceed the limit" }, { status: 413 });
+	const overLimit = await checkDraftLinkLimits(env, id, size);
+	if (overLimit) return NextResponse.json({ error: overLimit }, { status: 413 });
 
 	// The upload's id becomes the attachment's id, so the object needs no move when it is finished.
 	const attachmentId = newId("att");
