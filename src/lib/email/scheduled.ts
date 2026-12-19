@@ -1,7 +1,7 @@
 import { and, eq, exists, isNotNull, inArray } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { getDb } from "@/db";
-import { messages, outboundJobs } from "@/db/schema";
+import { messageAttachments, messages, outboundJobs } from "@/db/schema";
 
 /** Matches outbound messages whose send job is still waiting for its scheduled time. */
 export function scheduledMessageCondition(db: ReturnType<typeof getDb>): SQL {
@@ -32,12 +32,15 @@ export async function getScheduledTime(db: ReturnType<typeof getDb>, messageId: 
  * send already under way is left alone. Returns false when there was nothing to cancel. */
 export async function cancelScheduledSend(db: ReturnType<typeof getDb>, messageId: string): Promise<boolean> {
 	const waiting = and(eq(outboundJobs.messageId, messageId), inArray(outboundJobs.status, ["queued", "failed"]), isNotNull(outboundJobs.scheduledAt));
+	const stillWaiting = exists(db.select({ id: outboundJobs.id }).from(outboundJobs).where(waiting));
 	// D1 batch is transactional: returning to Drafts and removing the queued job
 	// either both commit or both roll back. Delivery's conditional claim competes
 	// with this transaction, never with an intermediate state.
-	const [, deleted] = await db.batch([
-		db.update(messages).set({ status: "draft" }).where(and(eq(messages.id, messageId), inArray(messages.status, ["queued", "failed"]),
-			exists(db.select({ id: outboundJobs.id }).from(outboundJobs).where(waiting)))),
+	const [, , deleted] = await db.batch([
+		db.update(messages).set({ status: "draft" }).where(and(eq(messages.id, messageId), inArray(messages.status, ["queued", "failed"]), stillWaiting)),
+		// The files the send moved over to go as a link are the draft's again: its next send decides afresh.
+		db.update(messageAttachments).set({ delivery: "attached" }).where(and(eq(messageAttachments.messageId, messageId), eq(messageAttachments.delivery, "link"), stillWaiting,
+			exists(db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, messageId), eq(messages.status, "draft")))))),
 		db.delete(outboundJobs).where(waiting).returning({ id: outboundJobs.id }),
 	]);
 	return deleted.length > 0;

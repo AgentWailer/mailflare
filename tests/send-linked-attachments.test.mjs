@@ -174,6 +174,21 @@ test('undoSeconds 10 then cancel-schedule creates no shared_links row', async t 
 	assert.equal(f.sent.length, 0);
 });
 
+test('cancelling an undo window gives the restored draft its moved file back as attached, so the next send decides afresh', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	const result = await ok(await send(draftId, { undoSeconds: 10 }));
+	assert.equal(f.row('SELECT delivery FROM message_attachments WHERE id=?', 'att_big').delivery, 'link', 'the waiting message links it');
+	const cancel = () => app.cancelSchedule(new Request(`https://mailflare.test/api/messages/${result.messageId}/cancel-schedule`, { method: 'POST' }), { params: Promise.resolve({ messageId: result.messageId }) });
+	assert.equal((await cancel()).status, 200);
+	assert.deepEqual({ ...f.row('SELECT message_id, delivery FROM message_attachments WHERE id=?', 'att_big') }, { message_id: result.messageId, delivery: 'attached' });
+	// A message that is no longer waiting is left alone.
+	f.DB.db.prepare(`UPDATE message_attachments SET delivery='link' WHERE id='att_big'`).run();
+	await cancel();
+	assert.equal(f.row('SELECT delivery FROM message_attachments WHERE id=?', 'att_big').delivery, 'link', 'nothing changes without a waiting send');
+});
+
 test('queue delivery after undo window links without loading the linked row', async t => {
 	const f = await fixture(t, { provider: 'cloudflare' });
 	const draftId = await f.draft();
