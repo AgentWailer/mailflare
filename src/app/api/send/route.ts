@@ -7,12 +7,12 @@ import { getUndoSeconds, parseSendRequest } from "./utils";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { getSendErrorStatus } from "./error-utils";
 import { getDb } from "@/db";
-import { agentDraftMetadata, attachmentUploads, messages } from "@/db/schema";
+import { agentDraftMetadata, messages } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { listLinkedReferenceIds, loadMessageAttachmentContents, MAX_ATTACHMENT_COUNT, MissingAttachmentError } from "@/lib/email/attachments";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getFilesOrigin, LINK_UPLOAD_STALE_MS } from "@/lib/email/large-file-policy";
-import { abortUploads } from "@/lib/email/attachment-uploads";
+import { discardAbandonedDraftUploads } from "@/lib/email/attachment-uploads";
 import { normalizeExpiryDays } from "@/lib/email/shared-links-utils";
 import { LinksUnavailableError } from "@/lib/email/linked-attachments";
 import { planCloudflareAttachments } from "@/lib/email/linked-attachments-utils";
@@ -60,12 +60,11 @@ export async function POST(request: Request) {
 			const [agent] = await db.select({ draftId: agentDraftMetadata.draftId }).from(agentDraftMetadata).where(eq(agentDraftMetadata.draftId, draftId)).limit(1);
 			if (agent) return NextResponse.json({ error: "Review and confirm this AI draft before sending" }, { status: 409 });
 			// An upload touched in the last minutes is still going; one left by a reload, closed tab or crash is
-			// discarded, so the draft can be sent without the file nobody is uploading any more.
-			const pending = await db.select({ id: attachmentUploads.id, r2Key: attachmentUploads.r2Key, uploadId: attachmentUploads.uploadId, updatedAt: attachmentUploads.updatedAt })
-				.from(attachmentUploads).where(eq(attachmentUploads.messageId, draftId));
-			const staleBefore = Date.now() - LINK_UPLOAD_STALE_MS;
-			if (pending.some((upload) => upload.updatedAt.getTime() >= staleBefore)) return NextResponse.json({ code: "UPLOAD_PENDING", error: "A file is still uploading" }, { status: 409 });
-			await abortUploads(env, pending);
+			// discarded, so the draft can be sent without the file nobody is uploading any more. The claim is atomic:
+			// an upload a part renewed meanwhile stays, and holds the send.
+			if (await discardAbandonedDraftUploads(env, draftId, new Date(Date.now() - LINK_UPLOAD_STALE_MS))) {
+				return NextResponse.json({ code: "UPLOAD_PENDING", error: "A file is still uploading" }, { status: 409 });
+			}
 			// What this request carries takes its share of the in-memory budget and of the attachment count
 			// first; the draft's files that do not fit go as a link and are never read.
 			const requestBytes = attachments.reduce((total, file) => total + file.content.byteLength, 0);

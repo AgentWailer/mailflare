@@ -19,6 +19,20 @@ export async function abortUploads(env: CloudflareEnv, uploads: PendingUpload[])
 	return removed;
 }
 
+/**
+ * Claims a draft's uploads nobody has touched since `before` in one statement and aborts exactly those in storage.
+ * An upload a part renewed meanwhile is not among them and keeps its parts. Returns whether one is still pending.
+ */
+export async function discardAbandonedDraftUploads(env: CloudflareEnv, messageId: string, before: Date): Promise<boolean> {
+	const db = getDb(env);
+	const claimed = await db.delete(attachmentUploads)
+		.where(and(eq(attachmentUploads.messageId, messageId), lt(attachmentUploads.updatedAt, before)))
+		.returning({ r2Key: attachmentUploads.r2Key, uploadId: attachmentUploads.uploadId });
+	await Promise.allSettled(claimed.map((upload) => env.BUCKET.resumeMultipartUpload(upload.r2Key, upload.uploadId).abort()));
+	const [pending] = await db.select({ id: attachmentUploads.id }).from(attachmentUploads).where(eq(attachmentUploads.messageId, messageId)).limit(1);
+	return !!pending;
+}
+
 /** The uploads still pending for a message, to abort before its row (and theirs, by cascade) is deleted. */
 export async function listMessageUploads(env: CloudflareEnv, messageId: string): Promise<PendingUpload[]> {
 	return getDb(env).select({ id: attachmentUploads.id, r2Key: attachmentUploads.r2Key, uploadId: attachmentUploads.uploadId }).from(attachmentUploads).where(eq(attachmentUploads.messageId, messageId));

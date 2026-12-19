@@ -251,6 +251,43 @@ test('an upload nobody touched for over ten minutes (a reload or closed tab) is 
 	assert.deepEqual(f.aborted, [{ key: `attachments/${draftId}/up/Video.mp4`, uploadId: 'mp' }], 'its parts are discarded in storage');
 });
 
+test('an abandoned upload renewed at the last moment before the send acts on it is not aborted, and the send is 409', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	pendingUpload(f, draftId, 11);
+	// A part PUT lands right before the server first removes or aborts anything of the upload.
+	let renewed = false;
+	const renew = () => {
+		if (renewed) return;
+		renewed = true;
+		f.DB.db.prepare('UPDATE attachment_uploads SET updated_at=? WHERE id=?').run(Math.floor(Date.now() / 1000), 'up');
+	};
+	const DB = f.env.DB;
+	const wrap = (statement, sql) => new Proxy(statement, { get(target, name) {
+		const value = target[name];
+		if (name === 'bind') return (...args) => wrap(value.apply(target, args), sql);
+		if (['first', 'run', 'all', 'raw'].includes(name)) return async (...args) => {
+			if (/^\s*(delete|update)\b[\s\S]*attachment_uploads/i.test(sql)) renew();
+			return value.apply(target, args);
+		};
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	f.env.DB = new Proxy(DB, { get(target, name) {
+		if (name === 'prepare') return sql => wrap(target.prepare(sql), sql);
+		const value = target[name];
+		return typeof value === 'function' ? value.bind(target) : value;
+	} });
+	const resume = f.env.BUCKET.resumeMultipartUpload;
+	f.env.BUCKET.resumeMultipartUpload = (key, uploadId) => { const upload = resume(key, uploadId); return { abort: async () => { renew(); return upload.abort(); } }; };
+	const response = await send(draftId);
+	assert.ok(renewed, 'the upload was renewed during the send');
+	assert.equal(response.status, 409, JSON.stringify(await response.clone().json()));
+	assert.equal((await response.json()).code, 'UPLOAD_PENDING');
+	assert.deepEqual(f.aborted, [], 'the renewed upload keeps its parts');
+	assert.equal(f.row('SELECT count(*) n FROM attachment_uploads').n, 1, 'and its row');
+	assert.equal(f.sent.length, 0);
+});
+
 test('the body block is German when the request locale is de', async t => {
 	const f = await fixture(t);
 	globalThis.__linkCookies = { 'mailflare-locale': 'de' };
