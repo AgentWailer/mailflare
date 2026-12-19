@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
-import { agentDraftMetadata, attachmentUploadParts, attachmentUploads, messageAttachments, messages } from "@/db/schema";
+import { agentDraftMetadata, attachmentUploadParts, attachmentUploads, messages } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth/cookies";
 import { abortUploads, checkDraftLinkLimits, toDraftAttachment } from "@/lib/email/attachment-uploads";
 import { cleanupUnpublishedAttachments } from "@/lib/email/attachments";
@@ -63,20 +63,33 @@ export async function POST(request: Request, { params }: DraftUploadParams) {
 	catch { return NextResponse.json({ error: "Could not complete the upload" }, { status: 400 }); }
 
 	const row = { id: item.id, messageId: item.messageId, filename: item.filename, contentType: item.contentType, size: object.size, disposition: "attachment" as const, delivery: "attached" as const, r2Key: item.r2Key };
+	const stored = [{ ...toDraftAttachment(row), r2Key: row.r2Key }];
+	// A cancel (DELETE) may have discarded the upload while it was being completed. The file joins the draft
+	// only while the upload row still exists, in the same step that removes the row; otherwise the object
+	// just completed is removed and the upload is reported gone.
+	const gone = async () => {
+		await cleanupUnpublishedAttachments(env, stored);
+		return NextResponse.json({ error: "Upload not found" }, { status: 404 });
+	};
 	const [agent] = await db.select({ revision: agentDraftMetadata.revision }).from(agentDraftMetadata).where(eq(agentDraftMetadata.draftId, item.messageId)).limit(1);
 	try {
 		if (agent) {
-			await commitAgentDraftMutation(env, { draftId: item.messageId, revision: agent.revision, added: [{ ...toDraftAttachment(row), r2Key: row.r2Key }], human: true });
-			await db.delete(attachmentUploads).where(eq(attachmentUploads.id, item.id));
+			// The agent commit has its own guard, so the upload is claimed first: whoever removes its row owns it.
+			const claimed = await env.DB.prepare("DELETE FROM attachment_uploads WHERE id=?").bind(item.id).run();
+			if (!claimed.meta.changes) return await gone();
+			await commitAgentDraftMutation(env, { draftId: item.messageId, revision: agent.revision, added: stored, human: true });
 		} else {
-			await db.batch([
-				db.insert(messageAttachments).values(row),
-				db.delete(attachmentUploads).where(eq(attachmentUploads.id, item.id)),
+			const [inserted] = await env.DB.batch([
+				env.DB.prepare(`INSERT INTO message_attachments(id,message_id,filename,content_type,size,disposition,delivery,r2_key,created_at)
+					SELECT ?,?,?,?,?,'attachment','attached',?,? WHERE EXISTS (SELECT 1 FROM attachment_uploads WHERE id=?)`)
+					.bind(row.id, row.messageId, row.filename, row.contentType, row.size, row.r2Key, Math.floor(Date.now() / 1000), item.id),
+				env.DB.prepare("DELETE FROM attachment_uploads WHERE id=?").bind(item.id),
 			]);
+			if (!inserted.meta.changes) return await gone();
 		}
 	} catch (error) {
 		// Unless a row holds the completed object after all, it is removed with the upload so nothing is left behind.
-		await cleanupUnpublishedAttachments(env, [{ ...toDraftAttachment(row), r2Key: row.r2Key }]);
+		await cleanupUnpublishedAttachments(env, stored);
 		await db.delete(attachmentUploads).where(eq(attachmentUploads.id, item.id)).catch(() => undefined);
 		if (error instanceof Error && error.message === DRAFT_CHANGED_ERROR) return NextResponse.json({ error: error.message, code: "draft_changed" }, { status: 409 });
 		throw error;

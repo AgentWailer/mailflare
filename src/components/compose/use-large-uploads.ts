@@ -219,8 +219,11 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 		runs.current.delete(id);
 		if (item.state !== "done" && active) {
 			// Gone here at once; the server's upload is discarded once its start has answered. If its complete
-			// went through meanwhile, the attachment it became is removed instead.
-			discardRun(active);
+			// went through meanwhile, the attachment it became is removed instead: at once when this run already
+			// knows (the chip had not caught up), otherwise when the upload DELETE answers 404.
+			if (active.done && active.draftId && active.uploadId) {
+				void authFetch(`/api/drafts/${encodeURIComponent(active.draftId)}/attachments/${encodeURIComponent(active.uploadId)}`, { method: "DELETE", redirectOnUnauthorized: false }).catch(() => null);
+			} else discardRun(active);
 		} else if (item.attachment) {
 			const draftId = item.attachment.messageId ?? (await provider.current().catch(() => null));
 			if (!draftId) return false;

@@ -245,3 +245,23 @@ test('two uploads that each fit but together pass 10 GB: the second to complete 
 	assert.deepEqual(f.pendingParts(), [], 'the parts of the refused upload are gone');
 	assert.deepEqual((await f.BUCKET.list({ prefix: `attachments/${f.draftId}/` })).objects, []);
 });
+
+test('a cancel that discards the upload while complete runs leaves no attachment row and no object', async t => {
+	const f = await fixture(t);
+	const small = { name: 'kurz.mp4', size: 12_345, contentType: 'video/mp4', fingerprint: 'kurz-1' };
+	const { id } = await (await start(f.draftId, small)).json();
+	assert.equal((await putPart(f.draftId, id, 1, 0, small.size)).status, 200);
+	// The cancel's DELETE lands after complete has checked the parts: the upload row goes while the object is assembled.
+	const resume = f.BUCKET.resumeMultipartUpload.bind(f.BUCKET);
+	f.BUCKET.resumeMultipartUpload = (key, uploadId) => {
+		const upload = resume(key, uploadId);
+		const finish = upload.complete.bind(upload);
+		upload.complete = async (parts) => { f.DB.db.prepare('DELETE FROM attachment_uploads WHERE id=?').run(id); return finish(parts); };
+		return upload;
+	};
+	const done = await complete(f.draftId, id);
+	assert.equal(done.status, 404, 'the upload is reported gone');
+	assert.equal(f.rows('SELECT * FROM message_attachments WHERE message_id=?', f.draftId).length, 0, 'no attachment row');
+	assert.deepEqual((await f.BUCKET.list({ prefix: `attachments/${f.draftId}/` })).objects, [], 'no object');
+	assert.equal(f.rows('SELECT * FROM attachment_uploads').length, 0);
+});
