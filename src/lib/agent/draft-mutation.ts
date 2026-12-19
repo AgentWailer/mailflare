@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { agentDraftMetadata, messageAttachments, messages } from "@/db/schema";
 import type { StoredAttachment } from "@/lib/email/attachment-types";
+import { abortUploads, listMessageUploads } from "@/lib/email/attachment-uploads";
 
 export const DRAFT_CHANGED_ERROR = "Draft changed or sending is in progress; reopen it before editing";
 
@@ -54,7 +55,10 @@ export async function commitAgentDraftMutation(env: CloudflareEnv, input: {
 export async function discardAgentDraft(env: CloudflareEnv, draftId: string, revision: number, rawR2Key: string | null) {
 	const db = getDb(env);
 	const files = await db.select({ key: messageAttachments.r2Key }).from(messageAttachments).where(eq(messageAttachments.messageId, draftId));
+	const uploads = await listMessageUploads(env, draftId);
 	const removed = await db.delete(messages).where(and(eq(messages.id, draftId), editableAgentRevision(draftId, revision))).returning({ id: messages.id });
 	if (!removed.length) throw new Error(DRAFT_CHANGED_ERROR);
+	// The upload rows went with the draft by cascade; their parts are aborted in storage.
+	await abortUploads(env, uploads).catch(() => undefined);
 	await Promise.allSettled([...files.map(file => file.key), ...(rawR2Key ? [rawR2Key] : [])].map(key => env.BUCKET.delete(key)));
 }
