@@ -328,6 +328,13 @@ public actor LargeUploadCoordinator {
 	private func absorb(_ error: any Error, of messageId: String) async {
 		if case APIError.accessDenied = error {
 			needsSignIn = true
+		} else if error is NotEnoughSpace {
+			// Stored at once, as the attempt limit is: no caller waits, and the outbox shows the
+			// reason and "Try again" without a sync. No verdict, so a retry starts afresh.
+			_ = try? store.updateOutgoing(id: messageId) { message in
+				if message.state == .queued { message.state = .failed(reason: SyncEngine.notEnoughSpaceReason) }
+			}
+			await cancelParts { $0.messageId == messageId }
 		} else if let reason = Self.refusal(error) {
 			await decide(messageId, .failed(reason: reason))
 		}
@@ -464,9 +471,11 @@ public actor LargeUploadCoordinator {
 		}
 		let window = window()
 		let refs = PartPlanner.next(states: states, inFlight: inFlight.union(running), accountId: accountId, window: window)
-		// On screen the free space decides: with no part of the message on its way and none that
-		// fits, it would wait for ever. It fails instead and says so; "Try again" once there is room.
-		if case .foreground = window, refs.isEmpty, !inFlight.union(running).contains(where: { $0.messageId == messageId }),
+		// On screen the free space decides. With no part of the account on its way, none will end
+		// and make room, so a message whose next part does not fit would wait for ever: it fails
+		// instead and says so ("Try again" once there is room). A window merely full of other
+		// parts is not that: the message is planned again as they end.
+		if case .foreground = window, refs.isEmpty, inFlight.union(running).isEmpty,
 		   states.contains(where: { $0.messageId == messageId && !$0.state.isComplete && $0.state.uploaded.count < ($0.state.parts ?? 0) }) {
 			throw NotEnoughSpace()
 		}

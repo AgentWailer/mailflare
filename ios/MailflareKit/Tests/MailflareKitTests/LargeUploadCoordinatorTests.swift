@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import MailflareKit
 
@@ -118,6 +119,46 @@ private func eventually(_ what: String, _ condition: @Sendable () async throws -
 		try await background.queue(sizes: [60])
 		_ = try await background.coordinator.advance(messageId: "m1")
 		#expect(await background.transfer.started == [background.ref(1), background.ref(2)])
+	}
+
+	@Test func aWindowFullOfAnotherMessagesPartsDoesNotFailTheNext() async throws {
+		// Room for ten parts of 10 bytes; m1 has ten and takes the whole window.
+		let free = LargeUploadCoordinator.diskReserve + 100
+		let rig = try await Rig(isForeground: { true }, freeSpace: { _ in free })
+		try await rig.queue("m1", draftId: "d1", sizes: [100])
+		try await rig.queue("m2", draftId: "d2", sizes: [20])
+		let runner = rig.running()
+		defer { runner.cancel() }
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		#expect(await rig.transfer.started.count == 10)
+
+		#expect(try await rig.coordinator.advance(messageId: "m2") == .uploading(fraction: 0), "not failed for space")
+		#expect(try rig.store.outgoing(id: "m2")?.state == .queued)
+		#expect(await rig.transfer.started.allSatisfy { $0.messageId == "m1" })
+
+		// A part of m1 ends: its slot goes to m2.
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		try await eventually("m2 gets a part") { await rig.transfer.started.contains(rig.ref("m2", "a1", 1)) }
+		#expect(try rig.store.outgoing(id: "m2")?.state == .queued)
+	}
+
+	@Test func spaceGoneWhenTheLastPartEndsFailsTheMessageAtOnce() async throws {
+		let free = Mutex(LargeUploadCoordinator.diskReserve + 20)
+		let rig = try await Rig(isForeground: { true }, freeSpace: { _ in free.withLock { $0 } })
+		try await rig.queue(sizes: [30])
+		let runner = rig.running()
+		defer { runner.cancel() }
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		#expect(await rig.transfer.started == [rig.ref(1), rig.ref(2)])
+
+		// The phone fills up meanwhile; a part still on its way will make room, the last one will not.
+		free.withLock { $0 = LargeUploadCoordinator.diskReserve + 5 }
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.coordinator.eventsHandled()
+		#expect(try rig.store.outgoing(id: "m1")?.state == .queued)
+		await rig.transfer.complete(rig.ref(2), status: 200)
+		try await eventually("failed in the store") { try rig.store.outgoing(id: "m1")?.state == .failed(reason: SyncEngine.notEnoughSpaceReason) }
+		#expect(await rig.transfer.started.count == 2, "nothing cut into the reserve")
 	}
 
 	@Test func resumesFromServerUploadedParts() async throws {
