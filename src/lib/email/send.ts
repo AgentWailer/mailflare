@@ -1,4 +1,4 @@
-import { and, eq, ne, lte, or, like, isNotNull, inArray } from "drizzle-orm";
+import { and, eq, ne, lte, or, like, isNotNull, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { auditLogs, messageAttachments, messageLinkedFiles, messages, outboundJobs } from "@/db/schema";
 import { newId } from "@/lib/ids";
@@ -13,7 +13,7 @@ import { cleanupUnpublishedAttachments, loadMessageAttachmentContents, storeMess
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
-import { LinksUnavailableError, prepareLinkedAttachments } from "@/lib/email/linked-attachments";
+import { LinksUnavailableError, prepareLinkedAttachments, returnLinkedFilesToDraft } from "@/lib/email/linked-attachments";
 import { getFilesOrigin } from "@/lib/email/large-file-policy";
 import type { LinkLocale } from "@/lib/email/link-block-utils";
 import { DeliveryOutcomeError } from "@/lib/email/send-errors";
@@ -229,6 +229,25 @@ export async function sendEmail(
 		if (!published) { await cleanupUnpublishedAttachments(env, stored); throw error; }
 	}
 
+	// Another send of the same draft got there first: its files are gone from the draft, and this
+	// message would go out without them or their link.
+	if (linkedAttachmentIds.length || linkedReferenceIds.length) {
+		const count = { n: sql<number>`count(*)` };
+		const [owned] = linkedAttachmentIds.length ? await db.select(count).from(messageAttachments)
+			.where(and(inArray(messageAttachments.id, linkedAttachmentIds), eq(messageAttachments.messageId, messageId))) : [{ n: 0 }];
+		const [referenced] = linkedReferenceIds.length ? await db.select(count).from(messageLinkedFiles)
+			.where(and(inArray(messageLinkedFiles.attachmentId, linkedReferenceIds), eq(messageLinkedFiles.messageId, messageId))) : [{ n: 0 }];
+		if (Number(owned.n) < linkedAttachmentIds.length || Number(referenced.n) < linkedReferenceIds.length) {
+			await db.batch([
+				db.update(outboundJobs).set({ status: "failed", error: "draft_already_sent", updatedAt: new Date() }).where(eq(outboundJobs.id, jobId)),
+				db.update(messages).set({ status: "failed" }).where(eq(messages.id, messageId)),
+			]);
+			await returnLinkedFilesToDraft(env, { messageId, sourceDraftId: input.sourceDraftId, linkedAttachmentIds, linkedReferenceIds })
+				.catch(() => console.error("Linked files of a refused send stay on it"));
+			throw new Error("This draft was already sent");
+		}
+	}
+
 	const delivery: PreparedDelivery = {
 		input: { ...input, attachments: undefined },
 		messageId,
@@ -305,6 +324,11 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 					db.update(messages).set({ status: providerStarted ? "queued" : "failed" }).where(and(eq(messages.id, messageId), ne(messages.status, "sent"))),
 				]);
 			} catch { console.error("Outbound status persistence needs recovery"); }
+			// Nothing went out: the draft (if the sender still has it) gets its linked files back, so
+			// sending it again carries them instead of going out without file or link.
+			if (!providerStarted) await returnLinkedFilesToDraft(env, { messageId, sourceDraftId: input.sourceDraftId,
+				linkedAttachmentIds: input.linkedAttachmentIds, linkedReferenceIds: input.linkedReferenceIds })
+				.catch(() => console.error("Linked files of a failed send could not be given back to its draft"));
 			if (providerStarted) throw new DeliveryOutcomeError(
 				acceptedId ? "delivery_status_pending" : "delivery_unknown",
 				acceptedId

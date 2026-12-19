@@ -1,12 +1,15 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
-import { messageAttachments, messageLinkedFiles } from "@/db/schema";
+import { messageAttachments, messageLinkedFiles, messages, sharedLinks } from "@/db/schema";
 import type { AttachmentContent } from "./attachment-types";
 import { getFilesOrigin } from "./large-file-policy";
 import { ensureSharedLink } from "./shared-links";
 import { normalizeExpiryDays, sharedLinkUrl } from "./shared-links-utils";
 import { appendLinkBlock, buildLinkBlock, toLinkLocale, type LinkLocale } from "./link-block-utils";
 import { CLOUDFLARE_MESSAGE_LIMIT_BYTES, planCloudflareAttachments } from "./linked-attachments-utils";
+
+/** Length of a link token: 32 bytes as base64url without padding. */
+const LINK_TOKEN_LENGTH = 43;
 
 export class LinksUnavailableError extends Error {
 	constructor() { super("Download links are unavailable: FILES_ORIGIN is not configured"); this.name = "LinksUnavailableError"; }
@@ -54,32 +57,59 @@ export async function prepareLinkedAttachments(
 ): Promise<{ attachments: AttachmentContent[]; html?: string; text?: string }> {
 	let attachments = input.attachments;
 	let estimatedBytes = 0;
+	let toMark: { id: string; filename: string; size: number }[] = [];
 	if (provider === "cloudflare") {
 		const plan = planCloudflareAttachments(input.attachments, input);
 		attachments = plan.direct;
 		estimatedBytes = plan.estimatedBytes;
-		if (plan.link.length) {
-			if (!getFilesOrigin(env)) throw new LinksUnavailableError();
-			const ids = plan.link.map((attachment) => {
-				if (!attachment.storageId) throw new Error("Large attachment was not stored in object storage");
-				return attachment.storageId;
-			});
-			await getDb(env).update(messageAttachments).set({ delivery: "link" })
-				.where(and(inArray(messageAttachments.id, ids), eq(messageAttachments.messageId, input.messageId)));
-		}
+		toMark = plan.link.map((attachment) => {
+			if (!attachment.storageId) throw new Error("Large attachment was not stored in object storage");
+			return { id: attachment.storageId, filename: attachment.filename, size: attachment.content.byteLength };
+		});
 	}
-	const linked = await listLinkedFiles(env, input.messageId);
+	const linked = [...await listLinkedFiles(env, input.messageId), ...toMark];
 	if (!linked.length) {
 		if (provider === "cloudflare" && estimatedBytes > CLOUDFLARE_MESSAGE_LIMIT_BYTES) throw new Error("Message exceeds Cloudflare's 5 MiB email size limit");
 		return { attachments, html: input.html, text: input.text };
 	}
 	const origin = getFilesOrigin(env);
 	if (!origin) throw new LinksUnavailableError();
-	const link = await ensureSharedLink(env, { messageId: input.messageId, userId: input.userId, attachmentIds: linked.map((file) => file.id), expiryDays: normalizeExpiryDays(input.expiryDays) });
-	const block = buildLinkBlock({ url: sharedLinkUrl(origin, link.token), files: linked, expiresAt: link.expiresAt, locale: toLinkLocale(input.locale) });
-	const body = appendLinkBlock(input, block);
-	if (provider === "cloudflare" && estimatedBytes + new TextEncoder().encode(block.html + block.text).byteLength + 4096 > CLOUDFLARE_MESSAGE_LIMIT_BYTES) {
-		throw new Error("Message exceeds Cloudflare's 5 MiB email size limit even with download links");
+	const expiryDays = normalizeExpiryDays(input.expiryDays);
+	const locale = toLinkLocale(input.locale);
+	// Every check that can fail runs before anything is written: no row marked, no link created.
+	if (provider === "cloudflare") {
+		const draft = buildLinkBlock({ url: sharedLinkUrl(origin, "x".repeat(LINK_TOKEN_LENGTH)), files: linked, expiresAt: new Date(Date.now() + expiryDays * 24 * 60 * 60_000), locale });
+		if (estimatedBytes + new TextEncoder().encode(draft.html + draft.text).byteLength + 4096 > CLOUDFLARE_MESSAGE_LIMIT_BYTES) {
+			throw new Error("Message exceeds Cloudflare's 5 MiB email size limit even with download links");
+		}
 	}
-	return { attachments, ...body };
+	if (toMark.length) {
+		await getDb(env).update(messageAttachments).set({ delivery: "link" })
+			.where(and(inArray(messageAttachments.id, toMark.map((file) => file.id)), eq(messageAttachments.messageId, input.messageId)));
+	}
+	const link = await ensureSharedLink(env, { messageId: input.messageId, userId: input.userId, attachmentIds: linked.map((file) => file.id), expiryDays });
+	const block = buildLinkBlock({ url: sharedLinkUrl(origin, link.token), files: linked, expiresAt: link.expiresAt, locale });
+	return { attachments, ...appendLinkBlock(input, block) };
+}
+
+/**
+ * Gives a send's linked files back to its draft after the send failed before any provider call: the rows the
+ * publish batch moved (as "attached" again, so the next send decides afresh), the draft's references, and no
+ * link for the failed message. Nothing happens once the draft is gone. Returns whether anything was given back.
+ */
+export async function returnLinkedFilesToDraft(env: CloudflareEnv, input: { messageId: string; sourceDraftId?: string; linkedAttachmentIds?: string[]; linkedReferenceIds?: string[] }): Promise<boolean> {
+	const attachmentIds = input.linkedAttachmentIds ?? [];
+	const referenceIds = input.linkedReferenceIds ?? [];
+	if (!input.sourceDraftId || (!attachmentIds.length && !referenceIds.length)) return false;
+	const db = getDb(env);
+	const [draft] = await db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, input.sourceDraftId), eq(messages.status, "draft"))).limit(1);
+	if (!draft) return false;
+	await db.batch([
+		db.update(messageAttachments).set({ messageId: draft.id, delivery: "attached" })
+			.where(and(inArray(messageAttachments.id, attachmentIds.length ? attachmentIds : [""]), eq(messageAttachments.messageId, input.messageId))),
+		db.update(messageLinkedFiles).set({ messageId: draft.id })
+			.where(and(inArray(messageLinkedFiles.attachmentId, referenceIds.length ? referenceIds : [""]), eq(messageLinkedFiles.messageId, input.messageId))),
+		db.delete(sharedLinks).where(eq(sharedLinks.messageId, input.messageId)),
+	]);
+	return true;
 }

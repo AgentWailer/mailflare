@@ -49,7 +49,7 @@ export function publicDeliveryError(error: string | null): string | null {
 	if (!error) return null;
 	if (error.startsWith('{"accepted":')) return "delivery_accepted_unrecorded";
 	if (error.startsWith("attachment_retry:")) return "attachment_unavailable";
-	return ["queue_pending", "delivery_unknown", "preparation_failed", "attachment_missing", "attachment_unavailable"].includes(error) ? error : null;
+	return ["queue_pending", "delivery_unknown", "preparation_failed", "attachment_missing", "attachment_unavailable", "draft_already_sent"].includes(error) ? error : null;
 }
 
 export async function getScheduledDeliveryState(db: ReturnType<typeof getDb>, messageId: string) {

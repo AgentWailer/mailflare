@@ -17,7 +17,7 @@ writeFileSync(auth, 'export const requireUser=async()=>globalThis.__linkUser;exp
 const headersMock = join(dir, 'headers.ts');
 writeFileSync(headersMock, 'export const cookies=async()=>({get:name=>globalThis.__linkCookies?.[name]===undefined?undefined:{name,value:globalThis.__linkCookies[name]}});export const headers=async()=>new Headers(globalThis.__linkHeaders??{});');
 const mocks = {
-	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>({provider:globalThis.__linkProviderName});export const sendThroughProvider=async(_env,provider,message)=>{globalThis.__linkProvider.push({provider:provider.provider,...message});return {messageId:"<provider-1@example.test>"};};',
+	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>{if(globalThis.__linkProviderFailures>0){globalThis.__linkProviderFailures--;throw new Error("Synthetic provider setup failure");}return {provider:globalThis.__linkProviderName};};export const sendThroughProvider=async(_env,provider,message)=>{globalThis.__linkProvider.push({provider:provider.provider,...message});return {messageId:"<provider-1@example.test>"};};',
 	'@/lib/email/webhooks': 'export const dispatchWebhooks=async()=>{};',
 	'@/lib/mailboxes/audit': 'export const createAuditLog=async()=>{};',
 	'@/lib/contacts/gravatar': 'export const importGravatarAvatar=async()=>null;',
@@ -29,7 +29,7 @@ await build({
 		export {POST as createDraft} from './src/app/api/drafts/route';
 		export {POST as sendRoute} from './src/app/api/send/route';
 		export {POST as cancelSchedule} from './src/app/api/messages/[messageId]/cancel-schedule/route';
-		export {processOutboundQueue} from './src/lib/email/send';
+		export {processOutboundQueue,sendEmail} from './src/lib/email/send';
 	`, resolveDir: root },
 	outfile: join(dir, 'entry.mjs'), bundle: true, format: 'esm', platform: 'node', packages: 'external', tsconfig: 'tsconfig.json',
 	alias: { '@/lib/auth/cookies': auth, 'cloudflare:workers': './server/runtime/cloudflare-workers.ts', 'next/headers': headersMock, 'next/server': 'next/server.js' },
@@ -71,7 +71,7 @@ async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = 
 	globalThis.__linkProvider = sent;
 	globalThis.__linkProviderName = provider;
 	globalThis.__linkCookies = {};
-	t.after(() => { for (const key of ['__mailflareNodeEnv', '__linkUser', '__linkProvider', '__linkProviderName', '__linkCookies']) delete globalThis[key]; });
+	t.after(() => { for (const key of ['__linkProviderFailures', '__mailflareNodeEnv', '__linkUser', '__linkProvider', '__linkProviderName', '__linkCookies']) delete globalThis[key]; });
 	const row = (sql, ...args) => DB.db.prepare(sql).get(...args);
 	let requests = 0;
 	const draft = async () => {
@@ -232,4 +232,48 @@ test('the draft is gone after send and the linked object still exists', async t 
 	assert.equal(f.row('SELECT count(*) n FROM messages WHERE id=?', draftId).n, 0, 'the draft is gone');
 	assert.ok(f.objects.has(key), 'the linked object survives the draft removal');
 	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, messageId);
+});
+
+test('a send that fails before the provider gives the linked file back to the draft, and the next send carries it', async t => {
+	const f = await fixture(t, { provider: 'cloudflare' });
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	globalThis.__linkProviderFailures = 1;
+	const failed = await send(draftId);
+	assert.equal(failed.status, 500, JSON.stringify(await failed.clone().json()));
+	assert.equal(f.sent.length, 0);
+	assert.deepEqual({ ...f.row('SELECT message_id, delivery FROM message_attachments WHERE id=?', 'att_big') }, { message_id: draftId, delivery: 'attached' }, 'the draft holds the file again');
+	assert.equal(f.row("SELECT count(*) n FROM messages WHERE status='failed'").n, 1);
+	assert.equal(f.DB.db.prepare('SELECT count(*) n FROM shared_links').get().n, 0);
+	const { messageId } = await ok(await send(draftId));
+	assert.equal(f.sent.length, 1);
+	assert.match(f.sent[0].text, /Video\.mp4 \(60\.0 MB\)/);
+	assert.match(f.sent[0].text, /files\.example\.test\/d\//);
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, messageId);
+});
+
+test('a second send of a draft whose linked file another send already took is refused and delivers nothing', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_big', filename: 'Video.mp4', declared: 60_000_000, linkedRead: true });
+	const first = await ok(await send(draftId));
+	// The losing request loaded the draft before the winner moved the file, then publishes.
+	await assert.rejects(app.sendEmail(f.env, { userId: 'owner', mailboxId: 'box', from: 'owner@example.test', to: 'maya@partner.test', subject: 'Unterlagen', text: 'Anbei.',
+		sourceDraftId: draftId, linkedAttachmentIds: ['att_big'] }), /already sent/);
+	assert.equal(f.sent.length, 1, 'only the first send went out');
+	const loser = f.row("SELECT m.status, j.status job, j.error FROM messages m JOIN outbound_jobs j ON j.message_id=m.id WHERE m.id<>?", first.messageId);
+	assert.deepEqual({ ...loser }, { status: 'failed', job: 'failed', error: 'draft_already_sent' });
+	assert.equal(f.row('SELECT message_id FROM message_attachments WHERE id=?', 'att_big').message_id, first.messageId, 'the file stays with the sent message');
+});
+
+test('files carried by the request use up the in-memory budget, so a draft file that would fit alone goes as a link', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	await f.addFile(draftId, { id: 'att_mid', filename: 'Scan.pdf', bytes: 10_000_000, linkedRead: true });
+	// 16 MB in the request plus the draft's 10 MB passes 25 MB; either alone would fit.
+	const carried = ['Report-1.pdf', 'Report-2.pdf'].map(filename => ({ filename, type: 'application/pdf', contentBase64: Buffer.alloc(8_000_000, 1).toString('base64') }));
+	const { messageId } = await ok(await send(draftId, { attachments: carried }));
+	assert.deepEqual(f.sent[0].attachments.map(file => file.filename), ['Report-1.pdf', 'Report-2.pdf']);
+	assert.deepEqual({ ...f.row('SELECT message_id, delivery FROM message_attachments WHERE id=?', 'att_mid') }, { message_id: messageId, delivery: 'link' });
+	assert.match(f.sent[0].text, /Scan\.pdf \(10\.0 MB\)/);
 });
