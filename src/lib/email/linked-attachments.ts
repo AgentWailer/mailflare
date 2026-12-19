@@ -5,7 +5,7 @@ import type { AttachmentContent } from "./attachment-types";
 import { getFilesOrigin } from "./large-file-policy";
 import { ensureSharedLink } from "./shared-links";
 import { normalizeExpiryDays, sharedLinkUrl } from "./shared-links-utils";
-import { appendLinkBlock, buildLinkBlock, toLinkLocale, type LinkLocale } from "./link-block-utils";
+import { buildLinkBlock, insertLinkBlock, toLinkLocale, type LinkLocale } from "./link-block-utils";
 import { CLOUDFLARE_MESSAGE_LIMIT_BYTES, planCloudflareAttachments } from "./linked-attachments-utils";
 
 /** Length of a link token: 32 bytes as base64url without padding. */
@@ -48,7 +48,7 @@ async function listLinkedFiles(env: CloudflareEnv, messageId: string): Promise<{
  * Decides, right before the provider call, what goes attached and what as the message's one download link.
  * Resend and SES attach every in-memory file; Cloudflare links a file over 3 MB or one that would take the
  * message past 5 MiB (minus a margin) and marks its row "link". With anything linked, the link is created
- * (expiry counted from now) and a block naming the page, each file and the expiry is appended to the body.
+ * (expiry counted from now) and a block naming the page, each file and the expiry goes into the body, above any quote.
  */
 export async function prepareLinkedAttachments(
 	env: CloudflareEnv,
@@ -89,7 +89,7 @@ export async function prepareLinkedAttachments(
 	}
 	const link = await ensureSharedLink(env, { messageId: input.messageId, userId: input.userId, attachmentIds: linked.map((file) => file.id), expiryDays });
 	const block = buildLinkBlock({ url: sharedLinkUrl(origin, link.token), files: linked, expiresAt: link.expiresAt, locale });
-	return { attachments, ...appendLinkBlock(input, block) };
+	return { attachments, ...insertLinkBlock(input, block) };
 }
 
 /**
