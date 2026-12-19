@@ -205,6 +205,26 @@ func page(_ messages: [MessageRow] = [], removed: [String] = [], cursor: String 
 		#expect(try second.list(ListScope(folder: .all), limit: 10, now: testNow).count == 1)
 	}
 
+	@Test func `a second store on the same file waits for the other's write instead of failing`() async throws {
+		let directory = FileManager.default.temporaryDirectory.appending(path: "mailflare-store-\(UUID().uuidString)")
+		defer { try? FileManager.default.removeItem(at: directory) }
+		// Switching straight back to an account opens its file again while the old store still closes.
+		let closing = try MailStore.open(userId: "u1", directory: directory)
+		let reopened = try MailStore.open(userId: "u1", directory: directory)
+		try closing.saveOutgoing(outgoing("m1"))
+		let writing = Task.detached {
+			try closing.updateOutgoing(id: "m1") { message in
+				Thread.sleep(forTimeInterval: 0.5)
+				message.attempts = 1
+			}
+		}
+		try await Task.sleep(for: .milliseconds(100))
+		try reopened.saveOutgoing(outgoing("m2"))
+		_ = try await writing.value
+		#expect(try reopened.outgoing(id: "m1")?.attempts == 1)
+		#expect(try reopened.outgoing(id: "m2") != nil)
+	}
+
 	@Test func `a list observation emits again after a page is applied`() async throws {
 		let store = try MailStore.inMemory()
 		var iterator = store.observeList(ListScope(folder: .inbox), limit: 50).makeAsyncIterator()

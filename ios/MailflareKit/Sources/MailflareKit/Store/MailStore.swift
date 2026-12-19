@@ -45,6 +45,9 @@ public final class MailStore: Sendable {
 	private static var configuration: Configuration {
 		var configuration = Configuration()
 		configuration.foreignKeysEnabled = true
+		// Switching straight back to an account opens its file again while the old store still
+		// finishes a write: the new one waits for it instead of failing with SQLITE_BUSY.
+		configuration.busyMode = .timeout(5)
 		return configuration
 	}
 
