@@ -6,9 +6,9 @@ public enum PartEvent: Sendable {
 	case progress(PartRef, sent: Int64)
 	/// The system holds the part until there is a connection.
 	case waiting(PartRef)
-	/// The transfer ended. `status` is the server's answer if one arrived; a redirect arrives as
-	/// its 3xx, because it means Cloudflare Access wants a sign-in. `error` is the transport's,
-	/// `.cancelled` when the part was cancelled.
+	/// The transfer ended. `status` is the server's answer if one arrived. `error` is the
+	/// transport's: `.cancelled` when the part was cancelled, `.userAuthenticationRequired` (with no
+	/// status) when the request was redirected, which means Cloudflare Access wants a sign-in.
 	case finished(PartRef, status: Int?, error: URLError?)
 }
 

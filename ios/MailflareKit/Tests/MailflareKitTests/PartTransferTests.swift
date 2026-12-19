@@ -63,16 +63,59 @@ import Testing
 
 	@Test func `the fake fails a part without the server seeing it`() async throws {
 		let server = FakeServer()
+		await server.addDraft(id: "d1")
+		guard case let .upload(uploadId, _, _, _) = try await server.startUpload(draftId: "d1", name: "big.bin", size: 10, contentType: "application/octet-stream", fingerprint: "f") else {
+			Issue.record("no upload"); return
+		}
 		let transfer = FakePartTransfer(server: server)
+		let ref = PartRef(accountId: "acc", messageId: "m1", attachmentId: uploadId, part: 2)
 		var events = transfer.events.makeAsyncIterator()
-		await transfer.start(partRequest(), file: URL(fileURLWithPath: "/tmp/part-2"), ref: ref)
+		await transfer.start(partRequest(upload: uploadId), file: URL(fileURLWithPath: "/tmp/part-2"), ref: ref)
 
 		await transfer.fail(ref, URLError(.timedOut))
 		guard case let .finished(found, status, error)? = await events.next() else {
 			Issue.record("no finished event"); return
 		}
 		#expect(found == ref && status == nil && error?.code == .timedOut)
-		#expect(await server.composeCalls.isEmpty)
+		#expect(await server.uploads[uploadId]?.parts == [])
+	}
+
+	@Test func `a redirected part is detected from the task's addresses`() {
+		let put = URL(string: "https://mail.example.test/api/drafts/d1/uploads/u1?part=2")!
+		let signIn = URL(string: "https://team.cloudflareaccess.com/cdn-cgi/access/login")!
+		#expect(!BackgroundPartTransfer.wasRedirected(original: put, current: put, response: put))
+		#expect(!BackgroundPartTransfer.wasRedirected(original: put, current: nil, response: nil))
+		#expect(BackgroundPartTransfer.wasRedirected(original: put, current: signIn, response: signIn))
+		#expect(BackgroundPartTransfer.wasRedirected(original: put, current: put, response: signIn))
+	}
+
+	@Test func `a redirected part finishes as sign-in needed, not as stored`() {
+		guard case let .finished(_, status, error)? = BackgroundPartTransfer.finishedEvent(description: ref.taskDescription, status: 200, error: nil, redirected: true) else {
+			Issue.record("no event"); return
+		}
+		#expect(status == nil && error?.code == .userAuthenticationRequired)
+	}
+
+	@Test func `the end of background events is kept until a handler is set`() {
+		final class Counter: @unchecked Sendable { var calls = 0 }
+
+		// Handler first: the end of the events runs it once.
+		let early = Counter()
+		var signal = BackgroundEventsSignal()
+		#expect(signal.set { early.calls += 1 } == nil)
+		signal.finished()?()
+		#expect(early.calls == 1)
+		#expect(signal.finished() == nil && signal.current == nil)
+
+		// Events first: setting the handler afterwards runs it at once, and only once.
+		let late = Counter()
+		var waiting = BackgroundEventsSignal()
+		#expect(waiting.finished() == nil)
+		waiting.set { late.calls += 1 }?()
+		#expect(late.calls == 1)
+		#expect(waiting.current == nil)
+		#expect(waiting.finished() == nil)
+		#expect(late.calls == 1)
 	}
 
 	@Test func `a dropped answer reaches the server but sends no event`() async throws {
