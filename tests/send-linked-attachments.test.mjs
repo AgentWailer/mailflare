@@ -427,6 +427,20 @@ test('a referenced file in the trash is not linked again: the forward sends with
 	assert.equal(f.row('SELECT count(*) n FROM shared_links WHERE message_id=?', messageId).n, 0);
 });
 
+test('forwarding the user\'s own draft references a file over the attachment cap instead of reading it', async t => {
+	const f = await fixture(t);
+	const sourceId = await f.draft();
+	const bigKey = await f.addFile(sourceId, { id: 'att_upload', filename: 'Rohschnitt.mov', declared: 60_000_000, linkedRead: true });
+	await f.addFile(sourceId, { id: 'att_note', filename: 'Note.txt', bytes: 1_000 });
+	const objectsBefore = f.objects.size;
+	const { draft } = await forward(sourceId);
+	assert.deepEqual(draft.attachments.filter(file => file.linked).map(file => [file.id, file.sourceMessageId]), [['att_upload', sourceId]], 'referenced, never copied');
+	assert.deepEqual(draft.attachments.filter(file => !file.linked).map(file => file.filename), ['Note.txt']);
+	assert.equal(f.objects.size, objectsBefore + 1, 'only the small file was copied');
+	assert.ok(f.objects.has(bigKey));
+	assert.equal(f.row('SELECT count(*) n FROM message_linked_files WHERE message_id=? AND attachment_id=?', draft.id, 'att_upload').n, 1);
+});
+
 test('removing a reference from a forward draft leaves the original untouched', async t => {
 	const f = await fixture(t);
 	const original = await sentOriginal(f);

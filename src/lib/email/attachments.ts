@@ -150,9 +150,10 @@ export class MissingAttachmentError extends Error {
 
 /**
  * Carry a message's attachments over to another message (a forward draft). Attached files are copied:
- * R2 keys are unique per row, so deleting the draft never touches the original. Files the source delivers
- * as a link (its rows marked "link" and the files it references itself) are referenced, never copied:
- * they stay owned by their original message, and deleting it removes the reference by cascade.
+ * R2 keys are unique per row, so deleting the draft never touches the original. Files that can only go as a
+ * link (rows marked "link", rows over the attachment cap such as a draft's upload, and the files the source
+ * references itself) are referenced, never copied or read: they stay owned by their original message, and
+ * deleting it removes the reference by cascade.
  */
 export async function copyMessageAttachments(
 	env: CloudflareEnv,
@@ -161,11 +162,12 @@ export async function copyMessageAttachments(
 ): Promise<AttachmentMetadata[]> {
 	const db = getDb(env);
 	const rows = await db.select().from(messageAttachments).where(and(eq(messageAttachments.messageId, fromMessageId), isNull(messageAttachments.trashedAt)));
-	const linked = [...rows.filter(row => row.delivery === "link"), ...await selectReferencedRows(env, fromMessageId)];
+	const isReference = (row: typeof messageAttachments.$inferSelect) => row.delivery === "link" || row.size > MAX_ATTACHMENT_SIZE;
+	const linked = [...rows.filter(isReference), ...await selectReferencedRows(env, fromMessageId)];
 	const copied: StoredAttachment[] = [];
 	try {
 		for (const row of rows) {
-			if (row.delivery === "link") continue;
+			if (isReference(row)) continue;
 			const object = await env.BUCKET.get(row.r2Key);
 			if (!object) throw new MissingAttachmentError(row.filename);
 			const id = newId("att");
