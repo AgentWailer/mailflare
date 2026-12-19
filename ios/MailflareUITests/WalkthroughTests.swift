@@ -27,7 +27,7 @@ final class WalkthroughTests: XCTestCase {
 		}
 	}
 
-	@MainActor private func launch(reset: Bool = false, offline: Bool = false, dark: Bool = false) -> XCUIApplication {
+	@MainActor private func launch(reset: Bool = false, offline: Bool = false, dark: Bool = false, generatedFiles: [Int] = []) -> XCUIApplication {
 		let app = XCUIApplication()
 		app.launchArguments = ["-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
 		// iOS would offer to save the made-up password and cover the app until answered.
@@ -35,6 +35,8 @@ final class WalkthroughTests: XCTestCase {
 		if reset { app.launchEnvironment["MAILFLARE_UI_RESET"] = "1" }
 		if offline { app.launchEnvironment["MAILFLARE_UI_OFFLINE"] = "1" }
 		if dark { app.launchEnvironment["MAILFLARE_UI_DARK"] = "1" }
+		// The system's file importer cannot be filled from here: a tap on File attaches files of these sizes instead.
+		if !generatedFiles.isEmpty { app.launchEnvironment["MAILFLARE_UI_GENERATED_FILES"] = generatedFiles.map(String.init).joined(separator: ",") }
 		app.launch()
 		return app
 	}
@@ -115,9 +117,9 @@ final class WalkthroughTests: XCTestCase {
 		_ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
 	}
 
-	@MainActor private func signInFresh(capturing: Bool = true) -> XCUIApplication {
+	@MainActor private func signInFresh(capturing: Bool = true, email account: String = "anna@example.test", generatedFiles: [Int] = []) -> XCUIApplication {
 		// Setup: server, access key, sign-in.
-		let app = launch(reset: true)
+		let app = launch(reset: true, generatedFiles: generatedFiles)
 		expect(app.staticTexts["Dein Mailflare"], "The server step")
 		if capturing { capture("01-server") }
 		let address = app.textFields["Serveradresse"]
@@ -138,7 +140,7 @@ final class WalkthroughTests: XCTestCase {
 		expect(app.textFields["E-Mail-Adresse"], "The sign-in step")
 		let email = app.textFields["E-Mail-Adresse"]
 		focus(email, in: app)
-		email.typeText("anna@example.test")
+		email.typeText(account)
 		let passwordField = app.secureTextFields["Passwort"]
 		focus(passwordField, in: app)
 		passwordField.typeText(password)
@@ -583,5 +585,84 @@ final class WalkthroughTests: XCTestCase {
 		expect(app.staticTexts["Gruß aus dem Simulator"].firstMatch, "The written message in the outbox")
 		sleep(2)
 		capture("33-outbox")
+	}
+
+	/// Signs in to the fixture as a client of its API, the way the app does, to look at what arrived.
+	private func fixtureRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil, session: String? = nil) throws -> (Int, Any?) {
+		var request = URLRequest(url: URL(string: server + path)!)
+		request.httpMethod = method
+		request.setValue("simulator.access", forHTTPHeaderField: "CF-Access-Client-Id")
+		request.setValue("simulator-secret", forHTTPHeaderField: "CF-Access-Client-Secret")
+		request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+		if let session { request.setValue(session, forHTTPHeaderField: "X-Mailflare-Session") }
+		if let body { request.httpBody = try JSONSerialization.data(withJSONObject: body) }
+		// Written once by the task before it signals, read only after the wait.
+		final class Answer: @unchecked Sendable { var value: (Int, Data)? }
+		let answer = Answer()
+		let done = DispatchSemaphore(value: 0)
+		URLSession.shared.dataTask(with: request) { data, response, _ in
+			answer.value = ((response as? HTTPURLResponse)?.statusCode ?? 0, data ?? Data())
+			done.signal()
+		}.resume()
+		_ = done.wait(timeout: .now() + 30)
+		let (status, data) = try XCTUnwrap(answer.value, "\(path) did not answer")
+		return (status, try? JSONSerialization.jsonObject(with: data))
+	}
+
+	/// Ben's domain on the fixture sends. A 20 MB file goes up in parts and out as a download link;
+	/// a 300 MB file is attached through the same copy, and the app's memory is measured meanwhile.
+	@MainActor func testSendsLargeFileAsLink() throws {
+		let app = signInFresh(capturing: false, email: "ben@links.example.test", generatedFiles: [20_000_000, 300_000_000])
+		expectList("Posteingang", in: app, "The inbox")
+		expect(upToDate(in: app), "A finished first sync", timeout: 60)
+
+		app.buttons["Neue Nachricht"].firstMatch.tap()
+		let to = app.textFields["compose.to"]
+		expect(to, "The recipient line")
+		to.tap()
+		to.typeText("kunde@example.org,")
+		let subject = app.textFields["compose.subject"]
+		subject.tap()
+		subject.typeText("Großer Anhang")
+		app.buttons["Anhängen"].firstMatch.tap()
+		app.buttons["Datei"].firstMatch.tap()
+		expect(app.staticTexts["Datei-20MB.bin"].firstMatch, "The 20 MB file as an attachment")
+		expect(app.buttons["compose.linkExpiry"].firstMatch, "The link lifetime, offered for a large file")
+		capture("40-compose-large-file")
+		app.buttons["Senden"].firstMatch.tap()
+		XCTAssertTrue(to.waitForNonExistence(timeout: 10), "The composer closes after sending")
+
+		// The outbox shows in the sidebar while it holds a message, and goes when it went out.
+		openMenu(app)
+		let outbox = entry("Ausgang", in: app)
+		XCTAssertTrue(outbox.waitForNonExistence(timeout: 180), "The message with the large file went out")
+		capture("41-outbox-empty")
+
+		// On the server the sent message carries the file as a link, and its text the link's address.
+		let (status, login) = try fixtureRequest("/api/app/login", method: "POST", body: ["email": "ben@links.example.test", "password": password, "deviceName": "Walk-through"])
+		XCTAssertEqual(status, 200)
+		let token = try XCTUnwrap((login as? [String: Any])?["token"] as? String)
+		let (_, list) = try fixtureRequest("/api/messages?status=sent", session: token)
+		let sent = try XCTUnwrap(((list as? [String: Any])?["messages"] as? [[String: Any]])?.first { $0["subject"] as? String == "Großer Anhang" }, "The sent message")
+		let (_, detail) = try fixtureRequest("/api/messages/\(try XCTUnwrap(sent["id"] as? String))", session: token)
+		let message = try XCTUnwrap(detail as? [String: Any])
+		let link = try XCTUnwrap(message["sharedLink"] as? [String: Any], "The message has a download link")
+		XCTAssertEqual((link["files"] as? [[String: Any]])?.first?["filename"] as? String, "Datei-20MB.bin")
+		let body = try XCTUnwrap(message["body"] as? [String: Any])
+		XCTAssertTrue(((body["htmlBody"] as? String) ?? (body["textBody"] as? String) ?? "").contains("/d/"), "The text carries the link")
+
+		// A 300 MB file is copied by the file system, never held in memory.
+		app.buttons["Verfassen"].firstMatch.tap()
+		expect(app.textFields["compose.to"], "A new message")
+		let options = XCTMeasureOptions()
+		options.iterationCount = 1
+		measure(metrics: [XCTMemoryMetric(application: app)], options: options) {
+			app.buttons["Anhängen"].firstMatch.tap()
+			app.buttons["Datei"].firstMatch.tap()
+			expect(app.staticTexts["Datei-300MB.bin"].firstMatch, "The 300 MB file as an attachment")
+		}
+		capture("42-compose-300mb")
+		app.buttons["Abbrechen"].firstMatch.tap()
+		app.buttons["Verwerfen"].firstMatch.tap()
 	}
 }

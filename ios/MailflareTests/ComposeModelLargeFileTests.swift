@@ -1,0 +1,192 @@
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+import MailflareKit
+@testable import Mailflare
+
+/// Stands in for the outbox and keeps what the composer asked of it.
+actor OutboxStub: ComposeOutbox {
+	private(set) var paused: [String] = []
+	private(set) var reconciled: [(previous: OutgoingMessage, current: OutgoingMessage)] = []
+	private(set) var discardedDrafts: [OutgoingMessage] = []
+	private(set) var discarded: [String] = []
+
+	func pauseUploads(messageId: String) { paused.append(messageId) }
+
+	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) -> OutgoingMessage {
+		reconciled.append((previous, current))
+		var result = current
+		let kept = Set(current.attachments.map(\.id))
+		for attachment in previous.attachments where !kept.contains(attachment.id) { result.uploads[attachment.id] = nil }
+		return result
+	}
+
+	func discardServerDraft(of message: OutgoingMessage) -> OutgoingMessage {
+		discardedDrafts.append(message)
+		var kept = message
+		kept.serverDraftId = nil
+		kept.uploads = [:]
+		kept.pendingRemovals = []
+		return kept
+	}
+
+	func discardOutgoing(id: String) { discarded.append(id) }
+}
+
+/// Writes a file of `size` bytes a megabyte at a time, so making it takes no more memory than that.
+nonisolated func generatedFile(size: Int, named name: String = "Datei.bin", in directory: URL = FileManager.default.temporaryDirectory) throws -> URL {
+	let folder = directory.appending(path: "mailflare-generated-\(UUID().uuidString)", directoryHint: .isDirectory)
+	try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+	let file = folder.appending(path: name, directoryHint: .notDirectory)
+	FileManager.default.createFile(atPath: file.path, contents: nil)
+	let handle = try FileHandle(forWritingTo: file)
+	defer { try? handle.close() }
+	let piece = Data((0..<1_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+	var written = 0
+	while written < size {
+		let count = min(piece.count, size - written)
+		try handle.write(contentsOf: count == piece.count ? piece : piece.prefix(count))
+		written += count
+	}
+	return file
+}
+
+/// The memory the process holds now, as the system counts it against the app.
+nonisolated func physicalFootprint() -> Int64 {
+	var info = task_vm_info_data_t()
+	var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+	let result = withUnsafeMutablePointer(to: &info) {
+		$0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+	}
+	return result == KERN_SUCCESS ? Int64(info.phys_footprint) : 0
+}
+
+/// The highest footprint seen while `work` runs, above the footprint before it.
+@MainActor func peakFootprintGrowth(during work: () throws -> Void) rethrows -> Int64 {
+	let before = physicalFootprint()
+	let peak = Mutex<Int64>(before)
+	let running = Mutex(true)
+	let sampler = Thread {
+		while running.withLock({ $0 }) {
+			let now = physicalFootprint()
+			peak.withLock { $0 = max($0, now) }
+			usleep(1_000)
+		}
+	}
+	sampler.start()
+	defer { running.withLock { $0 = false } }
+	try work()
+	let now = physicalFootprint()
+	peak.withLock { $0 = max($0, now) }
+	return peak.withLock { $0 } - before
+}
+
+@MainActor @Suite struct ComposeModelLargeFileTests {
+	private let files = FileManager.default.temporaryDirectory.appending(path: "mailflare-large-compose-\(UUID().uuidString)")
+
+	private func session(_ transport: RouteTransport = .signedIn()) throws -> AccountSession {
+		let access = ServerAccess(baseURL: URL(string: "https://mail.example.test")!, accessClientId: "i", accessClientSecret: "s")
+		let account = AccountCredentials(userId: "u1", email: "me@example.test", name: "Me", role: "user", sessionToken: "dev_u1")
+		let api = APIClient(access: access, sessionToken: "dev_u1", transport: transport)
+		let store = try MailStore.inMemory()
+		try store.replaceMailboxes([
+			MailboxInfo(id: "box", userId: "u1", localPart: "me", hostname: "example.test", displayName: "Me", permission: "full_access", isPrimary: true, senderAddresses: ["me@example.test"]),
+		], folders: [], counts: MailCounts())
+		return AccountSession(account: account, api: api, store: store, engine: SyncEngine(api: api, store: store))
+	}
+
+	/// A message with one large file that is up on the server, as the outbox keeps it.
+	private func storedMessage(in session: AccountSession, serverDraftId: String?) throws -> OutgoingMessage {
+		let file = try generatedFile(size: 20_000_000, named: "Film.mov", in: files)
+		let large = OutgoingAttachment(id: "big", filename: "Film.mov", type: "video/quicktime", file: file, size: 20_000_000, large: true)
+		var message = OutgoingMessage(id: "out-1", mailboxId: "box", from: "me@example.test", to: ["anna@example.org"], cc: [], bcc: [], subject: "Der Film", html: "<p>Hier</p>", text: "Hier",
+		                              inReplyTo: nil, references: nil, threadId: nil, forwardOfMessageId: nil, serverDraftId: serverDraftId, attachments: [large],
+		                              state: .failed(reason: "Offline"), createdAt: Date(timeIntervalSince1970: 1_795_000_000), linkExpiryDays: 7,
+		                              uploads: ["big": UploadState(serverUploadId: "big-up", partSize: 67_108_864, parts: 1, uploaded: [1], completedAttachmentId: "big-up")])
+		message.pendingRemovals = []
+		try session.store.saveOutgoing(message)
+		return message
+	}
+
+	@Test func `a file over 8 MB goes as a download link`() async throws {
+		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files)
+		await model.load()
+		let source = try generatedFile(size: 20_000_000)
+		defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+		try model.attach(fileAt: source, type: "application/octet-stream")
+		let attached = try #require(model.attachments.first)
+		#expect(attached.large && attached.size == 20_000_000)
+		#expect(model.hasLargeAttachment, "the link lifetime is offered")
+		#expect(model.linkExpiryDays == 30)
+	}
+
+	@Test func `without room for the copy and its parts the file is refused`() async throws {
+		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files, freeSpace: { _ in 10_000_000 })
+		await model.load()
+		let source = try generatedFile(size: 20_000_000)
+		defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+		#expect(throws: ComposeModel.AttachmentError.notEnoughSpace) { try model.attach(fileAt: source, type: "application/octet-stream") }
+		#expect(model.attachments.isEmpty)
+	}
+
+	@Test func `a reopened message keeps its uploads and link lifetime when it is sent again`() async throws {
+		let transport = RouteTransport.signedIn()
+		let session = try session(transport)
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		#expect(await outbox.paused == [stored.id], "opening the message stops its uploads")
+		#expect(model.linkExpiryDays == 7 && model.hasLargeAttachment)
+		// Nothing goes out in this test: the queued message stays as it was saved.
+		transport.goOffline()
+		#expect(await model.send())
+		let saved = try #require(try session.store.outgoing(id: stored.id))
+		#expect(saved.state == .queued)
+		#expect(saved.uploads == stored.uploads)
+		#expect(saved.linkExpiryDays == 7)
+		#expect(saved.serverDraftId == "draft-1")
+		#expect(await outbox.reconciled.count == 1)
+		#expect(await outbox.discardedDrafts.isEmpty, "a message that is sent keeps its server draft")
+	}
+
+	@Test func `removing a large file from a reopened message reconciles it away, and keeping it as a draft gives up the server draft`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		model.linkExpiryDays = 90
+		model.removeAttachment(try #require(model.attachments.first))
+		await model.saveDraft()
+
+		let call = try #require(await outbox.reconciled.first)
+		#expect(call.previous.attachments.map(\.id) == ["big"])
+		#expect(call.current.attachments.isEmpty, "the removed file is missing from what is kept")
+		#expect(await outbox.discardedDrafts.map(\.id) == [stored.id])
+		let saved = try #require(try session.store.outgoing(id: stored.id))
+		#expect(saved.state == .draft && saved.serverDraftId == nil && saved.uploads.isEmpty)
+		#expect(saved.linkExpiryDays == 90)
+	}
+
+	@Test func `a message the outbox holds is discarded through the outbox`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		await model.discard()
+		#expect(await outbox.discarded == [stored.id])
+	}
+
+	@Test func `attaching a 300 MB file copies it without holding it in memory`() async throws {
+		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files)
+		await model.load()
+		let source = try generatedFile(size: 300_000_000)
+		defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+		let growth = try peakFootprintGrowth { try model.attach(fileAt: source, type: "video/quicktime") }
+		#expect(model.attachments.first?.large == true)
+		#expect(growth < 100_000_000, "peak memory grew by \(growth) bytes")
+	}
+}

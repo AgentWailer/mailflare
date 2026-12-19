@@ -35,7 +35,7 @@ struct ComposeView: View {
 	}
 
 	private func close() {
-		if model.hasContent { isAskingToKeep = true } else { model.discard(); dismiss() }
+		if model.hasContent { isAskingToKeep = true } else { Task { await model.discard(); dismiss() } }
 	}
 
 	private func send() {
@@ -52,12 +52,26 @@ struct ComposeView: View {
 	private func attach(_ url: URL, type: String) {
 		do {
 			try model.attach(fileAt: url, type: type)
-		} catch ComposeModel.AttachmentError.tooLarge {
-			attachmentProblem = String(localized: "This file is larger than 10 MB and cannot be attached.")
-		} catch ComposeModel.AttachmentError.tooMany {
-			attachmentProblem = String(localized: "A message can carry ten attachments at most.")
 		} catch {
-			attachmentProblem = String(localized: "This file could not be read.")
+			attachmentProblem = error.message
+		}
+	}
+
+	/// Files from the file importer, or the files a walk-through has made in its place.
+	private func attachPicked(_ urls: [URL]) {
+		for url in urls {
+			let scoped = url.startAccessingSecurityScopedResource()
+			attach(url, type: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream")
+			if scoped { url.stopAccessingSecurityScopedResource() }
+		}
+	}
+
+	private func pickFiles() {
+		if let generated = GeneratedFiles.next() {
+			attachPicked([generated])
+			try? FileManager.default.removeItem(at: generated.deletingLastPathComponent())
+		} else {
+			isPickingFiles = true
 		}
 	}
 
@@ -98,6 +112,7 @@ struct ComposeView: View {
 					RichTextEditor(text: $model.body)
 						.frame(minHeight: RichTextEditor.leastHeight)
 					if !model.attachments.isEmpty || model.forwardsAttachments { attachments }
+					if model.hasLargeAttachment { linkLifetime }
 					if model.hasQuote {
 						Hairline()
 						Toggle(isOn: $model.includesQuote) {
@@ -148,7 +163,7 @@ struct ComposeView: View {
 					HStack(spacing: 0) {
 						Menu {
 							Button("Photo or video", systemImage: "photo") { isPickingPhotos = true }
-							Button("File", systemImage: "doc") { isPickingFiles = true }
+							Button("File", systemImage: "doc", action: pickFiles)
 						} label: {
 							IconGlyph(symbol: "paperclip")
 						}
@@ -169,8 +184,8 @@ struct ComposeView: View {
 			.sheet(isPresented: $isRefining) { RefineSheet(model: model) }
 			.task { await model.load() }
 			.confirmationDialog("Keep this message?", isPresented: $isAskingToKeep, titleVisibility: .visible) {
-				Button("Save as draft") { model.saveDraft(); dismiss() }
-				Button("Discard", role: .destructive) { model.discard(); dismiss() }
+				Button("Save as draft") { Task { await model.saveDraft(); dismiss() } }
+				Button("Discard", role: .destructive) { Task { await model.discard(); dismiss() } }
 			}
 			.alert("Attachment", isPresented: Binding(get: { attachmentProblem != nil }, set: { if !$0 { attachmentProblem = nil } })) {
 				Button("OK", role: .cancel) {}
@@ -179,11 +194,7 @@ struct ComposeView: View {
 			}
 			.fileImporter(isPresented: $isPickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
 				guard case .success(let urls) = result else { return }
-				for url in urls {
-					let scoped = url.startAccessingSecurityScopedResource()
-					attach(url, type: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream")
-					if scoped { url.stopAccessingSecurityScopedResource() }
-				}
+				attachPicked(urls)
 			}
 			.photosPicker(isPresented: $isPickingPhotos, selection: $pickedPhotos, maxSelectionCount: ComposeModel.maxAttachments, matching: .any(of: [.images, .videos]))
 			.onChange(of: pickedPhotos) { _, items in
@@ -191,6 +202,16 @@ struct ComposeView: View {
 				pickedPhotos = []
 				Task {
 					for item in items {
+						// A video comes as a file: as data a long one would be held in memory whole.
+						if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+							guard let movie = try? await item.loadTransferable(type: MovieFile.self) else {
+								attachmentProblem = String(localized: "This file could not be read.")
+								continue
+							}
+							attach(movie.url, type: UTType(filenameExtension: movie.url.pathExtension)?.preferredMIMEType ?? "video/quicktime")
+							try? FileManager.default.removeItem(at: movie.url.deletingLastPathComponent())
+							continue
+						}
 						guard let data = try? await item.loadTransferable(type: Data.self) else {
 							attachmentProblem = String(localized: "This file could not be read.")
 							continue
@@ -266,10 +287,15 @@ struct ComposeView: View {
 			ForEach(model.attachments, id: \.self) { attachment in
 				// A card from margin to margin; what it holds is inset by the same distance at both ends.
 				// The name of a file is written as the reader writes it, and both marks are one size.
+				// A file that goes as a download link says so with its mark, and how large it is.
 				HStack(spacing: Metrics.space2) {
-					Image(systemName: "paperclip").font(.system(size: Metrics.icon)).foregroundStyle(Theme.secondaryText)
+					Image(systemName: attachment.large ? "link" : "paperclip").font(.system(size: Metrics.icon)).foregroundStyle(Theme.secondaryText)
+						.accessibilityLabel(attachment.large ? Text("Download link") : Text("Attachment"))
 					Text(attachment.filename).font(Typo.body).foregroundStyle(Theme.foreground).lineLimit(1).truncationMode(.middle)
 					Spacer(minLength: 0)
+					if attachment.large {
+						Text(Int64(attachment.size), format: .byteCount(style: .file)).font(Typo.caption).foregroundStyle(Theme.secondaryText)
+					}
 					IconButton(symbol: "xmark.circle.fill", label: "Remove \(attachment.filename)", edge: .trailing) { model.removeAttachment(attachment) }
 						.foregroundStyle(Theme.secondaryText)
 				}
@@ -289,5 +315,55 @@ struct ComposeView: View {
 		// The text ends with its own air below; together with this the attachments stand a group's distance from it.
 		.padding(.top, Metrics.space1)
 		.padding(.bottom, Metrics.space4)
+	}
+
+	/// How long the download links stay valid. Shown only while a file goes as a link.
+	private var linkLifetime: some View {
+		VStack(spacing: 0) {
+			Hairline()
+			HStack(spacing: Metrics.space2) {
+				Image(systemName: "link").accessibilityHidden(true)
+				Text("Link valid")
+				Spacer(minLength: 0)
+				Picker("Link valid", selection: $model.linkExpiryDays) {
+					ForEach(LargeFilePolicy.linkExpiryChoices, id: \.self) { Text("\($0) days").tag($0) }
+				}
+				.labelsHidden()
+				.tint(Theme.foreground)
+				.accessibilityIdentifier("compose.linkExpiry")
+			}
+			.font(Typo.body)
+			.foregroundStyle(Theme.foreground)
+			.frame(minHeight: Metrics.row)
+		}
+	}
+}
+
+/// Files a walk-through attaches in place of the system's file importer, which it cannot fill:
+/// `MAILFLARE_UI_GENERATED_FILES=20000000,300000000` makes a file of each size, one per tap on File.
+/// They are written a megabyte at a time, as large as they are, and go the importer's way from there.
+private enum GeneratedFiles {
+	static var sizes = (ProcessInfo.processInfo.environment["MAILFLARE_UI_GENERATED_FILES"] ?? "").split(separator: ",").compactMap { Int($0) }
+
+	static func next() -> URL? {
+		guard !sizes.isEmpty else { return nil }
+		let size = sizes.removeFirst()
+		let file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString)/Datei-\(size / 1_000_000)MB.bin", directoryHint: .notDirectory)
+		do {
+			try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+			guard FileManager.default.createFile(atPath: file.path, contents: nil) else { return nil }
+			let handle = try FileHandle(forWritingTo: file)
+			defer { try? handle.close() }
+			let piece = Data(repeating: 0x6D, count: 1_000_000)
+			var written = 0
+			while written < size {
+				let count = min(piece.count, size - written)
+				try handle.write(contentsOf: count == piece.count ? piece : piece.prefix(count))
+				written += count
+			}
+		} catch {
+			return nil
+		}
+		return file
 	}
 }
