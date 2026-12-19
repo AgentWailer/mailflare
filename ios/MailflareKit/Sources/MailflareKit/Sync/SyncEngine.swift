@@ -190,8 +190,9 @@ public actor SyncEngine {
 	/// Why a message stays whose server draft vanished while its large files were going up. The app
 	/// recognises it to show its own wording.
 	public static let draftGoneReason = "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."
-	/// Why a message stays whose large files kept running into server errors.
-	static let uploadFailedReason = "upload failed"
+	/// Why a message stays whose large files kept running into server errors. The app recognises
+	/// it to show its own wording.
+	public static let uploadFailedReason = "upload failed"
 
 	/// Sends the messages that wait to go out, oldest first. Each one becomes a draft on the
 	/// server and is sent from it: the draft goes with the send, so trying again after a lost

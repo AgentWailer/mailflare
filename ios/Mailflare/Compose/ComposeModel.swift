@@ -87,6 +87,8 @@ final class ComposeModel {
 	/// True while the message is being kept, sent or thrown away; a second tap must wait.
 	private(set) var isSaving = false
 	private(set) var loadError: String?
+	/// Why the message could not be kept just now; it stays open with the user's edits.
+	var saveProblem: String?
 	/// True when the original's attachments travel with a forward; they are copied on the server.
 	private(set) var forwardsAttachments = false
 
@@ -108,6 +110,8 @@ final class ComposeModel {
 	private var uploads: [String: UploadState] = [:]
 	/// The outbox message this composer holds open; the outbox leaves it alone until it is released.
 	private var heldId: String?
+	/// Set once the composer has gone: a message it was about to take stays with the outbox.
+	private var isClosed = false
 	/// True once the message has a row in the outbox: opened from it, or kept by this composer.
 	private var isInOutbox = false
 
@@ -221,8 +225,16 @@ final class ComposeModel {
 				forwardsAttachments = !(draft.attachments ?? []).isEmpty
 			case .outgoing(let outgoingId):
 				// While it is edited the outbox neither uploads nor sends it; what is up stays on the server.
-				await outbox.holdOutgoing(id: outgoingId)
+				// Noted before the call, so a composer closed meanwhile gives it back.
+				guard !isClosed else { return }
 				heldId = outgoingId
+				await outbox.holdOutgoing(id: outgoingId)
+				guard heldId == outgoingId else {
+					// Closed while the hold was on its way: its release may have reached the outbox
+					// first, so the hold is given back again. Otherwise the message would never go.
+					await outbox.releaseOutgoing(id: outgoingId)
+					return
+				}
 				guard let stored = try session.store.outgoing(id: outgoingId) else { throw APIError.notFound }
 				restore(stored)
 				isInOutbox = true
@@ -406,7 +418,14 @@ final class ComposeModel {
 		isSaving = true
 		defer { isSaving = false }
 		var current = message(state: state)
-		let previous = try? session.store.outgoing(id: id)
+		let previous: OutgoingMessage?
+		do {
+			previous = try session.store.outgoing(id: id)
+		} catch {
+			// Not known whether the outbox still has it: nothing is kept or given back, the edits stay.
+			saveProblem = String(localized: "The message could not be saved. Try again.")
+			return false
+		}
 		if previous == nil, isInOutbox {
 			// The row went while the message was open: it went out, or was thrown away elsewhere.
 			// Keeping it again would send it a second time.
@@ -438,6 +457,7 @@ final class ComposeModel {
 			await release()
 			return true
 		} catch {
+			saveProblem = String(localized: "The message could not be saved. Try again.")
 			return false
 		}
 	}
@@ -466,6 +486,12 @@ final class ComposeModel {
 		}
 	}
 
+	/// The composer went, however: the outbox gets its message back, also one still being taken.
+	func close() async {
+		isClosed = true
+		await release()
+	}
+
 	/// Gives the message back to the outbox. Kept, sent or thrown away, or the composer closed.
 	func release() async {
 		guard let heldId else { return }
@@ -482,9 +508,10 @@ final class ComposeModel {
 		return true
 	}
 
-	/// Puts the message aside on this device.
-	func saveDraft() async {
-		_ = await store(.draft)
+	/// Puts the message aside on this device. False when it could not be kept; `saveProblem` says so.
+	@discardableResult
+	func saveDraft() async -> Bool {
+		await store(.draft)
 	}
 
 	/// Throws the message away, with its files. A message the outbox holds goes through the outbox,

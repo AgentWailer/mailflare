@@ -2577,6 +2577,22 @@
         }
       }
     },
+    "Not saved": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht gespeichert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not saved"
+          }
+        }
+      }
+    },
     "Not sent": {
       "localizations": {
         "de": {
@@ -4241,6 +4257,22 @@
         }
       }
     },
+    "The files could not be uploaded. Try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Dateien konnten nicht hochgeladen werden. Versuch es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The files could not be uploaded. Try again."
+          }
+        }
+      }
+    },
     "The first sync brings the last days onto this device.": {
       "localizations": {
         "de": {
@@ -4285,6 +4317,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "The mail on this device could not be opened."
+          }
+        }
+      }
+    },
+    "The message could not be saved. Try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Nachricht konnte nicht gespeichert werden. Versuch es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The message could not be saved. Try again."
           }
         }
       }

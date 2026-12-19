@@ -13,8 +13,29 @@ actor OutboxStub: ComposeOutbox {
 	private(set) var discardedDrafts: [OutgoingMessage] = []
 	private(set) var discarded: [String] = []
 
-	func holdOutgoing(id: String) { held.append(id) }
-	func releaseOutgoing(id: String) { released.append(id) }
+	/// What the outbox keeps its hands off now, like the engine's set: a release that arrives
+	/// before its hold does not undo it.
+	private(set) var holding: Set<String> = []
+	private var holdsWait = false
+	private var waitingHold: CheckedContinuation<Void, Never>?
+
+	func holdOutgoing(id: String) async {
+		held.append(id)
+		if holdsWait { await withCheckedContinuation { waitingHold = $0 } }
+		holding.insert(id)
+	}
+
+	func releaseOutgoing(id: String) {
+		released.append(id)
+		holding.remove(id)
+	}
+
+	/// Holds wait for `finishHold()` before they take effect.
+	func delayHolds() { holdsWait = true }
+	func finishHold() {
+		waitingHold?.resume()
+		waitingHold = nil
+	}
 
 	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) -> OutgoingMessage {
 		reconciled.append((previous, current))
@@ -180,6 +201,48 @@ nonisolated func physicalFootprint() -> Int64 {
 		#expect(await outbox.reconciled.isEmpty)
 		#expect(await outbox.discardedDrafts.isEmpty)
 		#expect(await outbox.released == [stored.id])
+	}
+
+	@Test func `a composer closed while it takes the message gives it back`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		await outbox.delayHolds()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		let loading = Task { await model.load() }
+		while await outbox.held.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+		// The sheet goes while the hold is on its way; its release reaches the outbox first.
+		await model.close()
+		await outbox.finishHold()
+		await loading.value
+		#expect(await outbox.holding.isEmpty, "the outbox sends the message again")
+	}
+
+	@Test func `a composer closed before it took the message never holds it`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.close()
+		await model.load()
+		#expect(await outbox.holding.isEmpty)
+	}
+
+	@Test func `a store that cannot be read keeps the edits and the hold, and says so`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		model.subject = "Geändert"
+		try session.store.close()
+
+		#expect(await model.send() == false)
+		#expect(await model.saveDraft() == false)
+		#expect(model.saveProblem != nil)
+		#expect(model.subject == "Geändert")
+		#expect(await outbox.holding == [stored.id], "not taken for a message that went")
+		#expect(await outbox.reconciled.isEmpty)
 	}
 
 	@Test func `a server draft opened from the Drafts list stays when the message is put aside`() async throws {

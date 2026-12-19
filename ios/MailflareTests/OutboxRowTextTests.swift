@@ -34,6 +34,12 @@ import MailflareKit
 		#expect(OutboxRowText.text(for: failed, progress: 0, waiting: false, words: Presentation(language: "en")) == "The draft was deleted or sent on another device.")
 	}
 
+	@Test func `a message whose files kept failing says so in the app's language`() {
+		let failed = message(.failed(reason: SyncEngine.uploadFailedReason))
+		#expect(OutboxRowText.text(for: failed, progress: 0, waiting: false, words: german) == "Die Dateien konnten nicht hochgeladen werden. Versuch es noch einmal.")
+		#expect(OutboxRowText.text(for: failed, progress: 0, waiting: false, words: Presentation(language: "en")) == "The files could not be uploaded. Try again.")
+	}
+
 	@Test func `a message without uploads under way has no upload text`() {
 		#expect(OutboxRowText.text(for: message(.queued, uploaded: true), progress: 1, waiting: false, words: german) == nil)
 		#expect(OutboxRowText.text(for: message(.draft), progress: 0, waiting: false, words: german) == nil)

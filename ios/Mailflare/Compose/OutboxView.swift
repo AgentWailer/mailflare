@@ -148,9 +148,12 @@ enum OutboxRowText {
 	static func text(for message: OutgoingMessage, progress: Double, waiting: Bool, words: Presentation = .current) -> String? {
 		switch message.state {
 		case .failed(let reason):
-			// The engine's own wording for a vanished draft; other reasons are the server's.
+			// The engine's own wordings, for a vanished draft and for files that kept failing; other reasons are the server's.
 			if reason == SyncEngine.draftGoneReason {
 				return String(localized: "The draft was deleted or sent on another device.", bundle: words.bundle, locale: words.locale)
+			}
+			if reason == SyncEngine.uploadFailedReason {
+				return String(localized: "The files could not be uploaded. Try again.", bundle: words.bundle, locale: words.locale)
 			}
 			return reason
 		case .queued where message.hasUnfinishedUploads:

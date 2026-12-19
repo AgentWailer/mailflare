@@ -186,12 +186,17 @@ struct ComposeView: View {
 			.sheet(isPresented: $isRefining) { RefineSheet(model: model) }
 			.task { await model.load() }
 			// However the composer goes, the outbox gets its message back.
-			.onDisappear { Task { await model.release() } }
+			.onDisappear { Task { await model.close() } }
 			.confirmationDialog("Keep this message?", isPresented: $isAskingToKeep, titleVisibility: .visible) {
-				Button("Save as draft") { Task { await model.saveDraft(); dismiss() } }
+				Button("Save as draft") { Task { if await model.saveDraft() { dismiss() } } }
 					.disabled(model.isSaving)
 				Button("Discard", role: .destructive) { Task { await model.discard(); dismiss() } }
 					.disabled(model.isSaving)
+			}
+			.alert("Not saved", isPresented: Binding(get: { model.saveProblem != nil }, set: { if !$0 { model.saveProblem = nil } })) {
+				Button("OK", role: .cancel) {}
+			} message: {
+				Text(model.saveProblem ?? "")
 			}
 			.alert("Attachment", isPresented: Binding(get: { attachmentProblem != nil }, set: { if !$0 { attachmentProblem = nil } })) {
 				Button("OK", role: .cancel) {}
@@ -328,7 +333,7 @@ struct ComposeView: View {
 		VStack(spacing: 0) {
 			Hairline()
 			HStack(spacing: Metrics.space2) {
-				Image(systemName: "link").accessibilityHidden(true)
+				Image(systemName: "link").font(.system(size: Metrics.icon)).accessibilityHidden(true)
 				Text("Link valid")
 				Spacer(minLength: 0)
 				Picker("Link valid", selection: $model.linkExpiryDays) {
