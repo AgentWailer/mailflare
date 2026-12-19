@@ -249,22 +249,31 @@ test('a file outside the link is 404 under a valid token', async t => {
 	assert.equal((await f.fetch(`/d/${f.token}/video`)).status, 404, 'trashed attachment');
 });
 
-test('the rate limit charges page views and unresolved tokens, never file requests under a valid link', async t => {
+test('the rate limit charges every routed request before any database work, so a limited client learns nothing about a token', async t => {
 	const keys = [];
-	const f = await fixture(t, { FILES_RATE_LIMIT: { limit: async ({ key }) => { keys.push(key); return { success: false }; } } });
+	let allow = false;
+	const f = await fixture(t, { FILES_RATE_LIMIT: { limit: async ({ key }) => { keys.push(key); return { success: allow }; } } });
+	const queries = [t.mock.method(f.env.DB, 'prepare'), t.mock.method(f.env.DB, 'batch')];
 	const ip = { 'CF-Connecting-IP': '203.0.113.7' };
-	const page = await f.fetch(`/d/${f.token}`, { headers: ip });
-	assert.equal(page.status, 429);
-	assert.equal(page.headers.get('cache-control'), 'private, no-store');
-	assert.deepEqual(keys, ['files:203.0.113.7']);
-	assert.equal((await f.fetch('/d/unknown-token', { headers: ip })).status, 429, 'page of an unknown token');
-	assert.equal((await f.fetch('/d/unknown-token/video', { headers: ip })).status, 429, 'file under an unknown token');
-	assert.equal(keys.length, 3);
-	const ranged = await f.fetch(`/d/${f.token}/video`, { headers: { ...ip, Range: 'bytes=100-199' } });
-	assert.equal(ranged.status, 206);
-	assert.equal((await f.fetch(`/d/${f.token}/video`, { headers: ip })).status, 200);
-	assert.equal((await f.fetch(`/d/${f.token}/private`, { headers: ip })).status, 404, 'a file outside a valid link is not charged');
-	assert.equal(keys.length, 3, 'file requests under a valid token are not charged');
+	const routed = [
+		[`/d/${f.token}`], ['/d/unknown-token'],
+		[`/d/${f.token}/video`], ['/d/unknown-token/video'], [`/d/${f.token}/private`],
+		[`/d/${f.token}/video`, { headers: { Range: 'bytes=100-199' } }],
+		[`/d/${f.token}/video`, { method: 'HEAD' }], ['/d/unknown-token/video', { method: 'HEAD' }],
+	];
+	for (const [path, init = {}] of routed) {
+		const response = await f.fetch(path, { ...init, headers: { ...ip, ...init.headers } });
+		assert.equal(response.status, 429, `${init.method ?? 'GET'} ${path}`);
+		assert.equal(response.headers.get('cache-control'), 'private, no-store', path);
+	}
+	assert.deepEqual(queries.map(query => query.mock.callCount()), [0, 0], 'no database query while the client is limited');
+	assert.equal(keys.length, routed.length, 'every routed request is charged');
+	assert.ok(keys.every(key => key === 'files:203.0.113.7'));
+	assert.equal((await f.fetch('/login', { headers: ip })).status, 404);
+	assert.equal(keys.length, routed.length, 'a path the host does not serve is not charged');
+	allow = true;
+	assert.equal((await f.fetch(`/d/${f.token}/video`, { headers: ip })).status, 200, 'once allowed, the file is served');
+	assert.ok(queries[0].mock.callCount() > 0, 'the probe sees the queries of a served request');
 	assert.equal(await f.count(), 1);
 });
 

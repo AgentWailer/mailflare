@@ -56,13 +56,13 @@ async function route(request: Request, env: CloudflareEnv, ctx: Pick<ExecutionCo
 	const isFile = shaped && segments.length === 4 && (request.method === "GET" || request.method === "HEAD");
 	if (!isPage && !isFile) return notFound();
 	const [, , token, attachmentId] = segments;
-	// Page views are charged up front; file requests only when their token does not resolve, so the
-	// many range requests of one download under a valid link are never turned away.
-	if (isPage && !(await allowRequest(env, request))) return tooMany();
+	// Every request for a page or a file is charged before any database work: a limited client gets the
+	// same 429 for a valid token as for a guessed one, and costs no query.
+	if (!(await allowRequest(env, request))) return tooMany();
 	const resolved = TOKEN.test(token) ? await resolveSharedLink(env, token) : null;
 	const live = resolved && resolved.files.length > 0 ? resolved : null;
 	if (isPage) return downloadPage(request, env, token, live);
-	if (!live) return (await allowRequest(env, request)) ? notFound() : tooMany();
+	if (!live) return notFound();
 	if (!ATTACHMENT_ID.test(attachmentId)) return notFound();
 	return serveFile(request, env, ctx, live, attachmentId);
 }

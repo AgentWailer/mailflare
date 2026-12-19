@@ -185,7 +185,7 @@ Files too large to attach (over 25 MB, or whatever does not fit the message) are
 - `FILES_ORIGIN` names the host (here `https://files.steffenvonlindern.de`). Like `APP_URL`, it is a Worker variable set in the Cloudflare dashboard (or through the API), not in `wrangler.jsonc`; `keep_vars` keeps it across deploys. A self-hoster picks their own host. Without the variable the feature stays off: the composer refuses large files and explains why, and `/api/send` answers `409 { code: "LINKS_UNAVAILABLE" }`.
 - The host is a Workers custom domain on the `mailflare` Worker (`PUT /accounts/<id>/workers/domains`). **Order matters:** deploy the code with the files-host routing, then set `FILES_ORIGIN`, then attach the custom domain. Attached earlier, the whole app is reachable on that host without Access. Check the live version is the merge commit or newer first.
 - No Access application may cover the host. Check `GET /accounts/<id>/access/apps` before and after attaching it.
-- `FILES_RATE_LIMIT` (namespace `1003`, 60 per minute per client) is charged on page views and unknown tokens, not on file downloads.
+- `FILES_RATE_LIMIT` (namespace `1003`, 300 per minute per client) is charged on every page view and file request (`GET` and `HEAD`, each range request of a download included) before any database work, so a limited client gets the same `429` for a valid token as for a guessed one. Paths the host does not serve are not charged.
 - The nightly cleanup at 02:40 UTC removes links ended more than 90 days ago (at most 500 per run) and abandoned uploads.
 - The Node/Docker runtime does not serve the files host.
 - Links made before this feature (`/api/shared-files/`) are not repaired. Their table and route stay until a later cleanup.
