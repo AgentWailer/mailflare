@@ -6,6 +6,7 @@ import { processPaperlessJob } from "./src/lib/paperless/jobs";
 import { processBulkJob } from "./src/lib/messages/bulk-jobs";
 import { withStorage } from "./src/lib/storage";
 import { applyAppCachePolicy } from "./src/lib/http/cache-policy";
+import { handleFilesHostRequest, isFilesHost } from "./src/lib/files-host/handler";
 import vinextHandler from "vinext/server/fetch-handler";
 import {
 	processInboundMessage,
@@ -36,6 +37,7 @@ export { RealtimeHub } from "./src/lib/realtime/hub";
 export default {
 	async fetch(request: Request, rawEnv: CloudflareEnv, ctx: ExecutionContext) {
 		const env = withStorage(rawEnv);
+		if (isFilesHost(request, env)) return handleFilesHostRequest(request, env);
 		const url = new URL(request.url);
 		if (url.pathname === "/api/realtime") {
 			if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
