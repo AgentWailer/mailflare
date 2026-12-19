@@ -289,16 +289,21 @@ final class AppModel {
 	}
 
 	private func remove(_ account: AccountCredentials) async {
+		let active = session?.account.userId == account.userId ? session : nil
+		if let active {
+			statusTask?.cancel()
+			// Its sync stops first: a run still under way could start parts again after they are cancelled.
+			await active.engine.stop()
+		}
 		// Its parts stop before their files go; the parts directory goes with the account's folder.
 		if let uploads = transfers[account.userId] {
 			await uploads.coordinator?.cancelAll()
 			uploads.retire()
 		}
-		let wasActive = session?.account.userId == account.userId
-		if wasActive {
-			statusTask?.cancel()
-			try? session?.store.close()
-			session = nil
+		let wasActive = active != nil
+		if let active {
+			try? active.store.close()
+			if session === active { session = nil }
 		}
 		try? dependencies.credentials.removeAccount(userId: account.userId)
 		try? MailStore.destroy(userId: account.userId, directory: dependencies.storeDirectory)
@@ -321,7 +326,8 @@ final class AppModel {
 
 	/// iOS woke the app for an account's background uploads and gave `completion` to call when it
 	/// is done, or (without one) the transfer has delivered every event of that wake. Resumes the
-	/// account's uploads if it is the active one, runs one pass of the outbox, and calls what iOS
+	/// account's uploads if it is the active one, runs one sending pass of the outbox (nothing is
+	/// pulled: the time of a background wake is short), and calls what iOS
 	/// gave once the events are handled.
 	func backgroundUploadsWoke(accountId: String, completion: (@Sendable () -> Void)? = nil) async {
 		if phase == .loading { await start() }
@@ -331,14 +337,15 @@ final class AppModel {
 			return
 		}
 		if let completion {
-			uploadsWakeHandlers[accountId] = completion
+			// A wake whose handler is still kept is over: iOS gets every handler back once.
+			uploadsWakeHandlers.updateValue(completion, forKey: accountId)?()
 			uploads.transfer.backgroundEventsFinished = { [weak self] in
 				Task { @MainActor in await self?.backgroundUploadsWoke(accountId: accountId) }
 			}
 		}
 		if let session, session.account.userId == accountId {
 			await session.uploads?.resume()
-			await session.engine.syncNow()
+			await session.engine.sendOutgoingNow()
 			updateBadge()
 		}
 		if completion == nil { uploadsWakeHandlers.removeValue(forKey: accountId)?() }
@@ -367,11 +374,8 @@ final class AppModel {
 		guard let access else { phase = .needsServer; return }
 		statusTask?.cancel()
 		do {
-			if let previous = session, previous.account.userId != account.userId {
-				// Only the active account's uploads run; finished parts stay on the server.
-				if let uploads = previous.uploads { Task { await uploads.cancelAll() } }
-				try? previous.store.close()
-			}
+			let previous = session
+			let switchedAway = previous.map { $0.account.userId != account.userId } ?? false
 			let store = try session?.account.userId == account.userId ? session!.store : MailStore.open(userId: account.userId, directory: dependencies.storeDirectory)
 			let api = client(access, token: account.sessionToken)
 			let cache = store.directory.map { AttachmentCache(directory: $0.appending(path: "attachments", directoryHint: .isDirectory)) }
@@ -390,6 +394,13 @@ final class AppModel {
 				}
 			}
 			Task {
+				// The previous engine stops first, so none of its runs starts parts again after they are cancelled.
+				await previous?.engine.stop()
+				if let previous, switchedAway {
+					// Only the active account's uploads run; finished parts stay on the server.
+					await previous.uploads?.cancelAll()
+					try? previous.store.close()
+				}
 				// A coordinator replaced for the same account stops its parts before the new one starts them again.
 				await replaced?.cancelAll()
 				await uploads?.resume()

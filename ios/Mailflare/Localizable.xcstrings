@@ -4161,6 +4161,22 @@
         }
       }
     },
+    "The draft was deleted or sent on another device.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The draft was deleted or sent on another device."
+          }
+        }
+      }
+    },
     "The first sync brings the last days onto this device.": {
       "localizations": {
         "de": {

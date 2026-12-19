@@ -315,6 +315,7 @@ GERMAN = {
     # A literal percent sign is doubled in the key and the translation: they are format strings.
     "Uploading … %lld %%": "Wird hochgeladen … %lld %%",
     "Waiting for a connection": "Wartet auf Netz",
+    "The draft was deleted or sent on another device.": "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet.",
     "Reply": "Antworten",
     "Reply all": "Allen antworten",
     "Forward": "Weiterleiten",

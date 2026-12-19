@@ -16,8 +16,7 @@ struct OutboxView: View {
 			ScreenHeader(title: "Outbox") { dismiss() }
 			List {
 				ForEach(messages) { message in
-					Button { composer.intent = .outgoing(id: message.id) } label: { row(message) }
-						.buttonStyle(.plain)
+					row(message)
 						// The row lays itself out on the margin and draws its own line from margin to margin.
 						.listRowInsets(EdgeInsets())
 						.listRowSeparator(.hidden)
@@ -77,24 +76,22 @@ struct OutboxView: View {
 	}
 
 	/// Who it goes to and how it stands on one baseline, the subject under it, and why it was refused.
+	/// The summary opens the message; "Try again" is a control of its own beside it, not inside it.
 	private func row(_ message: OutgoingMessage) -> some View {
-		VStack(alignment: .leading, spacing: 0) {
+		let text = OutboxRowText.text(for: message, progress: progress[message.id] ?? 0, waiting: waiting.contains(message.id))
+		let failed: Bool = if case .failed = message.state { true } else { false }
+		return VStack(alignment: .leading, spacing: 0) {
 			VStack(alignment: .leading, spacing: Metrics.space1) {
-				HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
-					Text(message.to.isEmpty ? String(localized: "No recipient") : message.to.map { MailAddress($0).label }.joined(separator: ", ")).font(Typo.bodyStrong).lineLimit(1)
-					Spacer(minLength: 0)
-					state(message.state).fixedSize().layoutPriority(1)
-				}
-				Text(message.subject.isEmpty ? String(localized: "(No subject)") : message.subject).font(Typo.body).lineLimit(1)
-				if let text = OutboxRowText.text(for: message, progress: progress[message.id] ?? 0, waiting: waiting.contains(message.id)) {
-					if case .failed = message.state {
-						Text("Not sent: \(text)").font(Typo.footnote).foregroundStyle(Theme.danger)
-						Button("Try again") { retry(message) }
-							.buttonStyle(.pill(compact: true))
-							.padding(.top, Metrics.space1)
-					} else {
-						Text(text).font(Typo.footnote).foregroundStyle(Theme.secondaryText).monospacedDigit()
-					}
+				summary(message, text: text, failed: failed)
+					.contentShape(Rectangle())
+					.onTapGesture { open(message) }
+					.accessibilityElement(children: .combine)
+					.accessibilityAddTraits(.isButton)
+					.accessibilityAction { open(message) }
+				if failed {
+					Button("Try again") { retry(message) }
+						.buttonStyle(.pill(compact: true))
+						.padding(.top, Metrics.space1)
 				}
 			}
 			.padding(.vertical, Metrics.space3)
@@ -103,7 +100,29 @@ struct OutboxView: View {
 		}
 		.padding(.horizontal, Metrics.margin)
 		.foregroundStyle(Theme.foreground)
-		.contentShape(Rectangle())
+	}
+
+	private func open(_ message: OutgoingMessage) {
+		composer.intent = .outgoing(id: message.id)
+	}
+
+	private func summary(_ message: OutgoingMessage, text: String?, failed: Bool) -> some View {
+		VStack(alignment: .leading, spacing: Metrics.space1) {
+			HStack(alignment: .firstTextBaseline, spacing: Metrics.space2) {
+				Text(message.to.isEmpty ? String(localized: "No recipient") : message.to.map { MailAddress($0).label }.joined(separator: ", ")).font(Typo.bodyStrong).lineLimit(1)
+				Spacer(minLength: 0)
+				state(message.state).fixedSize().layoutPriority(1)
+			}
+			Text(message.subject.isEmpty ? String(localized: "(No subject)") : message.subject).font(Typo.body).lineLimit(1)
+			if let text {
+				if failed {
+					Text("Not sent: \(text)").font(Typo.footnote).foregroundStyle(Theme.danger)
+				} else {
+					Text(text).font(Typo.footnote).foregroundStyle(Theme.secondaryText).monospacedDigit()
+				}
+			}
+		}
+		.frame(maxWidth: .infinity, alignment: .leading)
 	}
 
 	@ViewBuilder private func state(_ state: OutgoingMessage.State) -> some View {
@@ -129,6 +148,10 @@ enum OutboxRowText {
 	static func text(for message: OutgoingMessage, progress: Double, waiting: Bool, words: Presentation = .current) -> String? {
 		switch message.state {
 		case .failed(let reason):
+			// The engine's own wording for a vanished draft; other reasons are the server's.
+			if reason == SyncEngine.draftGoneReason {
+				return String(localized: "The draft was deleted or sent on another device.", bundle: words.bundle, locale: words.locale)
+			}
 			return reason
 		case .queued where message.hasUnfinishedUploads:
 			if waiting { return String(localized: "Waiting for a connection", bundle: words.bundle, locale: words.locale) }

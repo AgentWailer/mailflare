@@ -24,9 +24,14 @@ import MailflareKit
 		#expect(OutboxRowText.text(for: message(.queued), progress: 0.5, waiting: true, words: german) == "Wartet auf Netz")
 	}
 
-	@Test func `a refused message gives its reason`() {
-		let reason = "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."
-		#expect(OutboxRowText.text(for: message(.failed(reason: reason)), progress: 0.5, waiting: true, words: german) == reason)
+	@Test func `a refused message gives the server's reason`() {
+		#expect(OutboxRowText.text(for: message(.failed(reason: "500 Upload failed")), progress: 0.5, waiting: true, words: german) == "500 Upload failed")
+	}
+
+	@Test func `a message whose draft vanished says so in the app's language`() {
+		let failed = message(.failed(reason: SyncEngine.draftGoneReason))
+		#expect(OutboxRowText.text(for: failed, progress: 0, waiting: false, words: german) == "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet.")
+		#expect(OutboxRowText.text(for: failed, progress: 0, waiting: false, words: Presentation(language: "en")) == "The draft was deleted or sent on another device.")
 	}
 
 	@Test func `a message without uploads under way has no upload text`() {

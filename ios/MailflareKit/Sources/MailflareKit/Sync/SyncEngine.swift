@@ -13,6 +13,8 @@ public actor SyncEngine {
 	private let uploads: LargeUploadCoordinator?
 
 	private var running: Task<Void, Never>?
+	/// Set by `stop()`: the engine is being thrown away and starts no more work.
+	private var isStopped = false
 	/// Set when something was done on the device after the current run had passed the outbox.
 	private var hasLocalChanges = false
 	private var failureObservers: [UUID: AsyncStream<ActionFailure>.Continuation] = [:]
@@ -70,20 +72,59 @@ public actor SyncEngine {
 
 	/// Runs a sync, or joins the one that is running.
 	public func syncNow() async {
+		await exclusively {
+			// An action taken during a run is sent by another run right after it.
+			for _ in 0..<4 {
+				await self.run()
+				guard await self.hasLocalChanges else { return }
+			}
+		}
+	}
+
+	/// Sends what waits in the outbox and nothing else: no changes are pulled. For a background
+	/// wake, whose time is short. Joins a run that is under way instead, which sends too.
+	public func sendOutgoingNow() async {
+		await exclusively {
+			do {
+				try await self.flushDraftDeletions()
+				try await self.sendOutgoing()
+			} catch {
+				await self.settle(error)
+			}
+		}
+	}
+
+	/// Cancels the run under way and waits for it to end; afterwards nothing starts any more.
+	/// For an engine that is about to be thrown away, before its account's uploads are stopped.
+	public func stop() async {
+		isStopped = true
+		guard let running else { return }
+		running.cancel()
+		await running.value
+	}
+
+	/// Runs `work` unless other work is under way, which is joined instead.
+	private func exclusively(_ work: @escaping @Sendable () async -> Void) async {
+		guard !isStopped else { return }
 		if let running {
 			await running.value
 			return
 		}
-		let task = Task {
-			// An action taken during a run is sent by another run right after it.
-			for _ in 0..<4 {
-				await self.run()
-				guard self.hasLocalChanges else { return }
-			}
-		}
+		let task = Task { await work() }
 		running = task
 		await task.value
 		running = nil
+	}
+
+	/// The status a pass that ended with `error` leaves.
+	private func settle(_ error: any Error) {
+		switch error {
+		case APIError.offline: set(.offline(last: try? store.lastSync()))
+		case APIError.accessDenied: set(.accessDenied)
+		case APIError.signedOut: set(.signedOut)
+		case is CancellationError: break
+		default: set(.failed(message: Self.reason(for: error)))
+		}
 	}
 
 	// MARK: Actions
@@ -113,8 +154,9 @@ public actor SyncEngine {
 
 	// MARK: Sending mail
 
-	/// Why a message stays whose server draft vanished while its large files were going up.
-	static let draftGoneReason = "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."
+	/// Why a message stays whose server draft vanished while its large files were going up. The app
+	/// recognises it to show its own wording.
+	public static let draftGoneReason = "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."
 	/// Why a message stays whose large files kept running into server errors.
 	static let uploadFailedReason = "upload failed"
 
@@ -414,16 +456,10 @@ public actor SyncEngine {
 			try attachments?.prune(keeping: try store.attachmentIds())
 			try store.markSynced(at: now())
 			set(.idle(last: now()))
-		} catch APIError.offline {
-			set(.offline(last: try? store.lastSync()))
-		} catch APIError.accessDenied {
-			set(.accessDenied)
-		} catch APIError.signedOut {
-			set(.signedOut)
 		} catch is CancellationError {
 			set(.idle(last: try? store.lastSync()))
 		} catch {
-			set(.failed(message: Self.reason(for: error)))
+			settle(error)
 		}
 	}
 

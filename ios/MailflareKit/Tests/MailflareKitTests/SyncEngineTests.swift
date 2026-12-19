@@ -334,6 +334,27 @@ import Testing
 		#expect(await !rig.transfer.started.isEmpty, "the upload was started")
 	}
 
+	@Test func sendOnlyPassSendsWithoutPulling() async throws {
+		let rig = try await UploadRig()
+		try rig.store.saveOutgoing(outgoing(plainId, subject: "Plain"))
+		await rig.engine.sendOutgoingNow()
+
+		#expect(await rig.server.sent.map(\.subject) == ["Plain"])
+		#expect(await rig.server.syncCursors.isEmpty, "nothing was pulled")
+		#expect(try rig.store.outgoing(id: plainId) == nil)
+	}
+
+	@Test func stoppedEngineStartsNoMoreWork() async throws {
+		let rig = try await UploadRig()
+		try rig.store.saveOutgoing(outgoing(plainId, subject: "Plain"))
+		await rig.engine.stop()
+		await rig.engine.syncNow()
+		await rig.engine.sendOutgoingNow()
+
+		#expect(await rig.server.sent.isEmpty)
+		#expect(await rig.server.syncCursors.isEmpty)
+	}
+
 	@Test func noSendWhileUploadUnfinished() async throws {
 		let rig = try await UploadRig()
 		var message = try rig.queue(uploadId, sizes: [25])
