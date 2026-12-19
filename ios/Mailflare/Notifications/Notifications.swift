@@ -76,6 +76,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 		Task { await MailflareApp.model.pushTokenReceived(token) }
 	}
 
+	/// The background uploads of an account have events for the app: the model handles them and
+	/// calls `completionHandler` once they are all in.
+	func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+		guard let accountId = BackgroundPartTransfer.identifierBelongs(identifier) else {
+			completionHandler()
+			return
+		}
+		nonisolated(unsafe) let done = completionHandler
+		Task { await MailflareApp.model.backgroundUploadsWoke(accountId: accountId, completion: { done() }) }
+	}
+
 	/// A notification woke the app: fetch the mail so it is there when the notification is tapped.
 	func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
 		await MailflareApp.model.backgroundSync()

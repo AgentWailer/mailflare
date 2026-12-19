@@ -5,6 +5,9 @@ import MailflareKit
 struct OutboxView: View {
 	let session: AccountSession
 	@State private var messages: [OutgoingMessage] = []
+	/// How far the large files of each uploading message are, and which of them wait for a network.
+	@State private var progress: [String: Double] = [:]
+	@State private var waiting: Set<String> = []
 	@Environment(ComposeCoordinator.self) private var composer
 	@Environment(\.dismiss) private var dismiss
 
@@ -21,8 +24,9 @@ struct OutboxView: View {
 						.listRowBackground(Theme.card)
 						.swipeActions {
 							Button("Delete", systemImage: "trash", role: .destructive) {
-								try? session.store.deleteOutgoing(id: message.id)
-								for attachment in message.attachments { try? FileManager.default.removeItem(at: attachment.file) }
+								// Stops its uploads and removes its server draft too.
+								let engine = session.engine
+								Task { await engine.discardOutgoing(id: message.id) }
 							}
 						}
 				}
@@ -34,6 +38,42 @@ struct OutboxView: View {
 		.background(Theme.card)
 		.toolbar(.hidden, for: .navigationBar)
 		.task { for await messages in session.store.observeOutgoing() { self.messages = messages } }
+		.task(id: uploading) { await watchUploads(uploading) }
+	}
+
+	/// The messages whose large files are going up.
+	private var uploading: [String] {
+		messages.filter { $0.state == .queued && $0.hasUnfinishedUploads }.map(\.id)
+	}
+
+	/// Asks the coordinator how the uploads stand, twice a second while the outbox shows some.
+	private func watchUploads(_ ids: [String]) async {
+		guard let uploads = session.uploads, !ids.isEmpty else { return }
+		while !Task.isCancelled {
+			var progress: [String: Double] = [:]
+			var waiting: Set<String> = []
+			for id in ids {
+				progress[id] = await uploads.progress(messageId: id)
+				if await uploads.isWaiting(messageId: id) { waiting.insert(id) }
+			}
+			self.progress = progress
+			self.waiting = waiting
+			try? await Task.sleep(for: .milliseconds(500))
+		}
+	}
+
+	/// Queues a refused message again. Its finished parts stay on the server and are not sent again.
+	private func retry(_ message: OutgoingMessage) {
+		_ = try? session.store.updateOutgoing(id: message.id) { stored in
+			guard case .failed = stored.state else { return }
+			stored.state = .queued
+			stored.attempts = 0
+		}
+		let engine = session.engine
+		Task {
+			await engine.noteLocalChange()
+			await engine.syncNow()
+		}
 	}
 
 	/// Who it goes to and how it stands on one baseline, the subject under it, and why it was refused.
@@ -46,8 +86,15 @@ struct OutboxView: View {
 					state(message.state).fixedSize().layoutPriority(1)
 				}
 				Text(message.subject.isEmpty ? String(localized: "(No subject)") : message.subject).font(Typo.body).lineLimit(1)
-				if case .failed(let reason) = message.state {
-					Text("Not sent: \(reason)").font(Typo.footnote).foregroundStyle(Theme.danger)
+				if let text = OutboxRowText.text(for: message, progress: progress[message.id] ?? 0, waiting: waiting.contains(message.id)) {
+					if case .failed = message.state {
+						Text("Not sent: \(text)").font(Typo.footnote).foregroundStyle(Theme.danger)
+						Button("Try again") { retry(message) }
+							.buttonStyle(.pill(compact: true))
+							.padding(.top, Metrics.space1)
+					} else {
+						Text(text).font(Typo.footnote).foregroundStyle(Theme.secondaryText).monospacedDigit()
+					}
 				}
 			}
 			.padding(.vertical, Metrics.space3)
@@ -73,5 +120,22 @@ struct OutboxView: View {
 			Text(title)
 		}
 		.font(Typo.footnote)
+	}
+}
+
+/// The line under a message in the outbox that says how it stands: its uploads, or why it was refused.
+enum OutboxRowText {
+	/// Nil when there is nothing to say beyond the message's state.
+	static func text(for message: OutgoingMessage, progress: Double, waiting: Bool, words: Presentation = .current) -> String? {
+		switch message.state {
+		case .failed(let reason):
+			return reason
+		case .queued where message.hasUnfinishedUploads:
+			if waiting { return String(localized: "Waiting for a connection", bundle: words.bundle, locale: words.locale) }
+			let percent = Int((min(max(progress, 0), 1) * 100).rounded(.down))
+			return String(localized: "Uploading … \(percent) %", bundle: words.bundle, locale: words.locale)
+		case .draft, .queued:
+			return nil
+		}
 	}
 }

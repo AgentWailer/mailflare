@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import MailflareKit
 
 /// What the app needs from outside, so tests can supply their own.
@@ -17,6 +18,8 @@ struct AppDependencies {
 	var requestNotifications: @MainActor () async -> Void = {}
 	/// Sets the number at the app's icon.
 	var setBadge: @Sendable (Int) -> Void = { _ in }
+	/// Makes the background transfer of an account's large files. Nil leaves such messages waiting.
+	var makeTransfer: (String) -> BackgroundPartTransfer? = { _ in nil }
 }
 
 /// One signed-in account in use: its server client, its mail on the device and its sync.
@@ -25,12 +28,15 @@ final class AccountSession {
 	let api: APIClient
 	let store: MailStore
 	let engine: SyncEngine
+	/// Moves the large files of the account's queued messages up; nil when there is no background transfer.
+	let uploads: LargeUploadCoordinator?
 
-	init(account: AccountCredentials, api: APIClient, store: MailStore, engine: SyncEngine) {
+	init(account: AccountCredentials, api: APIClient, store: MailStore, engine: SyncEngine, uploads: LargeUploadCoordinator? = nil) {
 		self.account = account
 		self.api = api
 		self.store = store
 		self.engine = engine
+		self.uploads = uploads
 	}
 }
 
@@ -72,6 +78,11 @@ final class AppModel {
 	private var pendingServer: URL?
 	private var challengeToken: String?
 	private var statusTask: Task<Void, Never>?
+	/// Each account's background transfer, made at most once in a process: a second session with
+	/// the same identifier is not allowed. Kept after a sign-out for the same reason.
+	private var transfers: [String: AccountUploads] = [:]
+	/// What iOS gave to be called once the events of an account's background uploads are handled.
+	private var uploadsWakeHandlers: [String: @Sendable () -> Void] = [:]
 	private static let activeUserKey = "activeUserId"
 
 	init(dependencies: AppDependencies) {
@@ -265,19 +276,24 @@ final class AppModel {
 	func signOut(userId: String) async {
 		guard let account = accounts.first(where: { $0.userId == userId }), let access else { return }
 		try? await client(access, token: account.sessionToken).signOut()
-		remove(account)
+		await remove(account)
 		await dependencies.removeWebData(account.userId)
 	}
 
 	/// The server no longer accepts this account's session: its mail must not stay on the device.
 	func handleSignedOut(userId: String) async {
 		guard let account = accounts.first(where: { $0.userId == userId }) else { return }
-		remove(account)
+		await remove(account)
 		await dependencies.removeWebData(account.userId)
 		notice = String(localized: "\(account.email) was signed out on the server. Its mail was removed from this device.")
 	}
 
-	private func remove(_ account: AccountCredentials) {
+	private func remove(_ account: AccountCredentials) async {
+		// Its parts stop before their files go; the parts directory goes with the account's folder.
+		if let uploads = transfers[account.userId] {
+			await uploads.coordinator?.cancelAll()
+			uploads.retire()
+		}
 		let wasActive = session?.account.userId == account.userId
 		if wasActive {
 			statusTask?.cancel()
@@ -303,6 +319,31 @@ final class AppModel {
 		updateBadge()
 	}
 
+	/// iOS woke the app for an account's background uploads and gave `completion` to call when it
+	/// is done, or (without one) the transfer has delivered every event of that wake. Resumes the
+	/// account's uploads if it is the active one, runs one pass of the outbox, and calls what iOS
+	/// gave once the events are handled.
+	func backgroundUploadsWoke(accountId: String, completion: (@Sendable () -> Void)? = nil) async {
+		if phase == .loading { await start() }
+		// Making the transfer is what has the system deliver the wake's events to it.
+		guard let uploads = transfer(for: accountId) else {
+			completion?()
+			return
+		}
+		if let completion {
+			uploadsWakeHandlers[accountId] = completion
+			uploads.transfer.backgroundEventsFinished = { [weak self] in
+				Task { @MainActor in await self?.backgroundUploadsWoke(accountId: accountId) }
+			}
+		}
+		if let session, session.account.userId == accountId {
+			await session.uploads?.resume()
+			await session.engine.syncNow()
+			updateBadge()
+		}
+		if completion == nil { uploadsWakeHandlers.removeValue(forKey: accountId)?() }
+	}
+
 	// MARK: Session
 
 	private func client(_ access: ServerAccess, token: String?) -> APIClient {
@@ -326,12 +367,18 @@ final class AppModel {
 		guard let access else { phase = .needsServer; return }
 		statusTask?.cancel()
 		do {
-			if session?.account.userId != account.userId { try? session?.store.close() }
+			if let previous = session, previous.account.userId != account.userId {
+				// Only the active account's uploads run; finished parts stay on the server.
+				if let uploads = previous.uploads { Task { await uploads.cancelAll() } }
+				try? previous.store.close()
+			}
 			let store = try session?.account.userId == account.userId ? session!.store : MailStore.open(userId: account.userId, directory: dependencies.storeDirectory)
 			let api = client(access, token: account.sessionToken)
 			let cache = store.directory.map { AttachmentCache(directory: $0.appending(path: "attachments", directoryHint: .isDirectory)) }
-			let engine = SyncEngine(api: api, store: store, settings: syncSettings(for: store), attachments: cache, isOnWiFi: { Connectivity.shared.isOnWiFi })
-			let session = AccountSession(account: account, api: api, store: store, engine: engine)
+			let (uploads, replaced) = uploadCoordinator(account: account, access: access, api: api, store: store)
+			let engine = SyncEngine(
+				api: api, store: store, settings: syncSettings(for: store), attachments: cache, uploads: uploads, isOnWiFi: { Connectivity.shared.isOnWiFi })
+			let session = AccountSession(account: account, api: api, store: store, engine: engine, uploads: uploads)
 			self.session = session
 			dependencies.defaults.set(account.userId, forKey: Self.activeUserKey)
 			errorMessage = nil
@@ -343,12 +390,36 @@ final class AppModel {
 				}
 			}
 			Task {
+				// A coordinator replaced for the same account stops its parts before the new one starts them again.
+				await replaced?.cancelAll()
+				await uploads?.resume()
 				await engine.syncNow()
 				if let allowed = try? await api.externalContentAllowed() { try? store.setSetting(SettingKey.externalContent, allowed ? "1" : "0") }
 			}
 		} catch {
 			errorMessage = String(localized: "The mail on this device could not be opened.")
 			phase = .needsSignIn
+		}
+	}
+
+	/// The account's transfer, made the first time it is asked for.
+	private func transfer(for accountId: String) -> AccountUploads? {
+		if let existing = transfers[accountId] { return existing }
+		guard let transfer = dependencies.makeTransfer(accountId) else { return nil }
+		let uploads = AccountUploads(transfer: transfer)
+		transfers[accountId] = uploads
+		return uploads
+	}
+
+	/// The coordinator of the account's uploads for this store and sign-in, and the one it
+	/// replaced, if any. Part files are kept next to the account's mail.
+	private func uploadCoordinator(account: AccountCredentials, access: ServerAccess, api: APIClient, store: MailStore)
+		-> (current: LargeUploadCoordinator?, replaced: LargeUploadCoordinator?) {
+		guard let directory = store.directory, let uploads = transfer(for: account.userId) else { return (nil, nil) }
+		return uploads.coordinator(for: AccountUploads.Binding(store: ObjectIdentifier(store), access: access, sessionToken: account.sessionToken)) { transfer in
+			LargeUploadCoordinator(
+				accountId: account.userId, api: api, store: store, transfer: transfer, partsDirectory: directory.appending(path: "parts", directoryHint: .isDirectory),
+				requestForPart: { try api.partRequest(draftId: $0, uploadId: $1, part: $2) })
 		}
 	}
 
@@ -366,4 +437,84 @@ final class AppModel {
 			Haptics.play(.error)
 		}
 	}
+}
+
+/// The background transfer of one account and the coordinator its events go to. The transfer
+/// lives as long as the process; the coordinator holds the account's store and sign-in, so it is
+/// made again when one of them changes. Its events come through a relay of its own, so the
+/// coordinator's `run()` stays the only reader and ends when the coordinator is replaced.
+final class AccountUploads {
+	struct Binding: Equatable {
+		let store: ObjectIdentifier
+		let access: ServerAccess
+		let sessionToken: String
+	}
+
+	let transfer: BackgroundPartTransfer
+	private(set) var coordinator: LargeUploadCoordinator?
+	private var binding: Binding?
+	private let relay = Relay()
+	private var isReading = false
+
+	init(transfer: BackgroundPartTransfer) {
+		self.transfer = transfer
+	}
+
+	/// The coordinator bound to `binding`: the current one if it is, a new one otherwise, together
+	/// with the one it replaced.
+	func coordinator(for binding: Binding, make: (any PartTransfer) -> LargeUploadCoordinator)
+		-> (current: LargeUploadCoordinator, replaced: LargeUploadCoordinator?) {
+		if let coordinator, self.binding == binding { return (coordinator, nil) }
+		let replaced = coordinator
+		let (events, continuation) = AsyncStream.makeStream(of: PartEvent.self)
+		relay.replace(with: continuation)
+		let current = make(RelayedTransfer(base: transfer, events: events))
+		coordinator = current
+		self.binding = binding
+		Task { await current.run() }
+		// Read from the first coordinator on: until then the transfer keeps its events, such as
+		// those of a wake that came while another account was active.
+		if !isReading {
+			isReading = true
+			let events = transfer.events
+			let relay = relay
+			Task.detached {
+				for await event in events { relay.yield(event) }
+			}
+		}
+		return (current, replaced)
+	}
+
+	/// Ends the coordinator's reading after a sign-out; its store is gone. The transfer stays.
+	func retire() {
+		relay.replace(with: nil)
+		coordinator = nil
+		binding = nil
+	}
+
+	/// Hands the transfer's events to the current coordinator's stream.
+	private nonisolated final class Relay: Sendable {
+		private let continuation = Mutex<AsyncStream<PartEvent>.Continuation?>(nil)
+
+		func replace(with next: AsyncStream<PartEvent>.Continuation?) {
+			continuation.withLock { current in
+				current?.finish()
+				current = next
+			}
+		}
+
+		func yield(_ event: PartEvent) {
+			_ = continuation.withLock { $0?.yield(event) }
+		}
+	}
+}
+
+/// The account's transfer as one coordinator sees it: its parts, with events of its own.
+private nonisolated struct RelayedTransfer: PartTransfer {
+	let base: BackgroundPartTransfer
+	let events: AsyncStream<PartEvent>
+
+	func start(_ request: URLRequest, file: URL, ref: PartRef) async { await base.start(request, file: file, ref: ref) }
+	func running() async -> Set<PartRef> { await base.running() }
+	func cancel(where matches: @Sendable (PartRef) -> Bool) async { await base.cancel(where: matches) }
 }

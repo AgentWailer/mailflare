@@ -312,6 +312,9 @@ GERMAN = {
     "Not sent": "Nicht gesendet",
     "Draft": "Entwurf",
     "Waiting to send": "Wartet auf Versand",
+    # A literal percent sign is doubled in the key and the translation: they are format strings.
+    "Uploading … %lld %%": "Wird hochgeladen … %lld %%",
+    "Waiting for a connection": "Wartet auf Netz",
     "Reply": "Antworten",
     "Reply all": "Allen antworten",
     "Forward": "Weiterleiten",
