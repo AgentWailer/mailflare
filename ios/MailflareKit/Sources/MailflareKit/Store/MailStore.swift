@@ -286,8 +286,9 @@ public final class MailStore: Sendable {
 
 	/// Removes the message and, in the same transaction, queues the deletion of its server draft,
 	/// so neither happens without the other. Only a draft the outbox made is deleted (ruling R17): one
-	/// opened from the server's Drafts list stays there. A draft asked for whose answer was lost is
-	/// queued by its request, so the sync can find it. Returns the removed message, or nil when there was none.
+	/// opened from the server's Drafts list stays there, and the large files this device put on it are
+	/// queued for removal instead. A draft asked for whose answer was lost is queued by its request,
+	/// so the sync can find it. Returns the removed message, or nil when there was none.
 	@discardableResult
 	public func discardOutgoing(id: String, at date: Date = Date()) throws -> OutgoingMessage? {
 		try writer.write { db in
@@ -295,7 +296,14 @@ public final class MailStore: Sendable {
 			let message = try JSONDecoder().decode(OutgoingMessage.self, from: Data(json.utf8))
 			if let draftId = message.serverDraftId, message.serverDraftOwned {
 				try db.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt) VALUES (?, ?)", arguments: [draftId, date])
-			} else if message.serverDraftId == nil, message.draftRequested, message.forwardOfMessageId == nil {
+			} else if let draftId = message.serverDraftId {
+				// An unfinished upload and the file it may have become share one id.
+				let large = Set(message.attachments.filter(\.large).map(\.id))
+				let serverIds = message.uploads.filter { large.contains($0.key) }.values.compactMap { $0.completedAttachmentId ?? $0.serverUploadId }
+				for serverId in Set(serverIds + message.pendingRemovals) {
+					try db.execute(sql: "INSERT OR IGNORE INTO draft_file_removals (draftId, serverId, createdAt) VALUES (?, ?, ?)", arguments: [draftId, serverId, date])
+				}
+			} else if message.draftRequested, message.forwardOfMessageId == nil {
 				try db.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt, request) VALUES (?, ?, ?)",
 				               arguments: [Self.requestKey + message.id, date, String(decoding: try JSONEncoder().encode(message.payload), as: UTF8.self)])
 			}
@@ -331,6 +339,17 @@ public final class MailStore: Sendable {
 
 	public func completeDraftDeletion(_ id: String) throws {
 		try writer.write { try $0.execute(sql: "DELETE FROM draft_deletions WHERE draftId = ?", arguments: [id]) }
+	}
+
+	/// Large files of discarded messages still to be taken off drafts that stay, oldest first.
+	public func pendingDraftFileRemovals() throws -> [(draftId: String, serverId: String)] {
+		try writer.read { db in
+			try Row.fetchAll(db, sql: "SELECT draftId, serverId FROM draft_file_removals ORDER BY createdAt, rowid").map { ($0["draftId"], $0["serverId"]) }
+		}
+	}
+
+	public func completeDraftFileRemoval(draftId: String, serverId: String) throws {
+		try writer.write { try $0.execute(sql: "DELETE FROM draft_file_removals WHERE draftId = ? AND serverId = ?", arguments: [draftId, serverId]) }
 	}
 
 	public func observeOutgoing() -> AsyncStream<[OutgoingMessage]> {

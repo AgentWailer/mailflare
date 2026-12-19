@@ -150,6 +150,16 @@ enum Schema {
 				t.add(column: "request", .text)
 			}
 		}
+		migrator.registerMigration("v7") { db in
+			// Large files of discarded messages on a server draft that stays (one opened from the
+			// Drafts list): the sync abandons the upload and removes the file. Kept beside the deletions.
+			try db.create(table: "draft_file_removals") { t in
+				t.column("draftId", .text).notNull()
+				t.column("serverId", .text).notNull()
+				t.column("createdAt", .datetime).notNull()
+				t.primaryKey(["draftId", "serverId"])
+			}
+		}
 		return migrator
 	}
 }

@@ -846,7 +846,8 @@ private struct UploadRig {
 	private let runner: Task<Void, Never>
 
 	init(isForeground: @escaping @Sendable () -> Bool = { false },
-	     freeSpace: @escaping @Sendable (URL) -> Int64? = LargeUploadCoordinator.availableCapacity(at:)) async throws {
+	     freeSpace: @escaping @Sendable (URL) -> Int64? = LargeUploadCoordinator.availableCapacity(at:),
+	     retryDelay: Duration = .seconds(30)) async throws {
 		await server.setPartSize(10)
 		store = try MailStore.inMemory()
 		transfer = FakePartTransfer(server: server)
@@ -858,7 +859,7 @@ private struct UploadRig {
 				var request = URLRequest(url: URL(string: "https://mail.example.test/api/drafts/\(draftId)/uploads/\(uploadId)?part=\(part)")!)
 				request.httpMethod = "PUT"
 				return request
-			}, isForeground: isForeground, freeSpace: freeSpace)
+			}, isForeground: isForeground, freeSpace: freeSpace, retryDelay: retryDelay)
 		engine = SyncEngine(api: server, store: store, settings: SyncSettings(pageSize: 50), uploads: coordinator, now: { testNow })
 		let coordinator = coordinator
 		runner = Task { await coordinator.run() }
@@ -1017,43 +1018,6 @@ extension SyncEngineTests {
 		#expect(await rig.server.sent.map(\.linked) == [["file1.bin"]])
 	}
 
-	// D (Sol F2, ruling R18): an empty file is always inline, so a removed one cannot ride along
-	// on the draft after the answer of its upload was lost.
-	@Test func aRemovedEmptyFileDoesNotRideAlongAfterALostStartAnswer() async throws {
-		let rig = try await UploadRig()
-		let inline = (0..<LargeFilePolicy.maxInlineCount).map { index in
-			OutgoingAttachment(id: "inline-\(index)", filename: "inline-\(index).txt", type: "text/plain",
-			                   file: rig.directory.appending(path: "inline-\(index).txt"), size: 1)
-		}
-		for file in inline { try Data([0]).write(to: file.file) }
-		let empty = rig.directory.appending(path: "empty.bin")
-		try Data().write(to: empty)
-		// The composer decides how the eleventh, empty file travels.
-		let large = try LargeFilePolicy.classify(size: 0, existing: inline)
-		try rig.store.saveOutgoing(outgoing(uploadId, subject: "Large", attachments: inline + [
-			OutgoingAttachment(id: "a1", filename: "empty.bin", type: "application/octet-stream", file: empty, size: 0, large: large),
-		]))
-		// The first try does not go out: the user then takes the empty file off and sends again.
-		await rig.server.loseNextEmptyUploadAnswer()
-		await rig.server.refuseSend(subject: "Large", with: .server(status: 503, message: nil))
-		await rig.engine.sendOutgoingNow()
-		await rig.server.allowSend(subject: "Large")
-		await rig.engine.holdOutgoing(id: uploadId)
-		let previous = try #require(try rig.store.outgoing(id: uploadId))
-		var edited = previous
-		edited.attachments = inline
-		edited.state = .queued
-		let reconciled = await rig.engine.reconcileUploads(previous: previous, current: edited)
-		try rig.store.updateOutgoing(id: uploadId) { $0 = reconciled }
-		await rig.engine.releaseOutgoing(id: uploadId)
-
-		await rig.engine.sendOutgoingNow()
-
-		let sent = await rig.server.sent
-		#expect(sent.count == 1)
-		#expect(sent.allSatisfy { $0.linked.isEmpty }, "the removed file must not ride along: \(sent)")
-	}
-
 	// G (Sol F4): a part the server refuses fails the message once its event is handled.
 	@Test func aRefusedPartReachesTheOutboxAtOnce() async throws {
 		let rig = try await UploadRig()
@@ -1171,3 +1135,224 @@ private actor TaskBox {
 	private(set) var task: Task<Void, Never>?
 	func set(_ task: Task<Void, Never>) { self.task = task }
 }
+
+/// Council review round 2: the repros of Claude Fable (`r2…`) and Sol (`round2…`), by item of the findings.
+extension SyncEngineTests {
+	// Item 1 (Fable F1): closing an unchanged outbox message (ruling R16) only releases it; its upload goes on.
+	@Test func r2ClosingAnUnchangedUploadingMessageLetsItsUploadGoOn() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [25])
+		await rig.engine.sendWhenUploadsFinish()
+		await rig.engine.syncNow()
+		#expect(await rig.transfer.running() == [rig.ref(1), rig.ref(2)])
+
+		// ComposeModel.load() of .outgoing, then Cancel without a change: hold, then release. Nothing else is called.
+		#expect(await rig.engine.holdOutgoing(id: uploadId))
+		await rig.engine.releaseOutgoing(id: uploadId)
+		await rig.coordinator.eventsHandled()
+		try await Task.sleep(for: .milliseconds(300))
+		await rig.coordinator.eventsHandled()
+
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .queued)
+		let running = await rig.transfer.running()
+		#expect(!running.isEmpty, "the message is back in the outbox, queued, but no part of it is on its way: \(running)")
+		// A background wake's own resume does not skip it either.
+		await rig.coordinator.resume()
+		#expect(!(await rig.transfer.running()).isEmpty, "resume() does not start it either")
+	}
+
+	// Item 1 (Sol F4): the same with one part; the outbox pass the release starts brings it back.
+	@Test func round2ClosingUnchangedRestartsThePausedUpload() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendWhenUploadsFinish()
+		await rig.engine.sendOutgoingNow()
+		#expect(await rig.transfer.running() == [rig.ref(1)])
+
+		_ = await rig.engine.holdOutgoing(id: uploadId)
+		await rig.coordinator.eventsHandled()
+		#expect(await rig.transfer.running().isEmpty)
+		await rig.engine.releaseOutgoing(id: uploadId)
+
+		try await eventually("an unchanged close lets the part go again") { await rig.transfer.running() == [rig.ref(1)] }
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .queued)
+	}
+
+	// Item 3 (Sol F5): a refusal of a file removed in the composer, reported late, leaves the edited message alone.
+	@Test func round2LateRefusalOfRemovedFileLeavesTheEditedMessage() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [10, 10])
+		await rig.engine.sendWhenUploadsFinish()
+		await rig.engine.sendOutgoingNow()
+		_ = await rig.engine.holdOutgoing(id: uploadId)
+		await rig.coordinator.eventsHandled()
+		let previous = try #require(try rig.store.outgoing(id: uploadId))
+		var edited = previous
+		edited.attachments.removeFirst()
+		edited = await rig.engine.reconcileUploads(previous: previous, current: edited)
+		_ = try rig.store.updateOutgoing(id: uploadId) { $0 = edited }
+		await rig.engine.releaseOutgoing(id: uploadId)
+
+		// The transfer reports the refusal issued before the edit only now.
+		await rig.coordinator.handle(.finished(rig.ref(1), status: 413, error: nil))
+		let fresh = try #require(try rig.store.outgoing(id: uploadId))
+		#expect(fresh.attachments.map(\.id) == ["a2"])
+		#expect(fresh.state == .queued, "late refusal of a1 changed the state of the edited message: \(fresh.state)")
+	}
+
+	// Item 4 (Sol F3): a complete that fails once on screen, with no part left to end, is tried again by itself.
+	@Test func round2ForegroundFinalCompleteFailureIsTriedAgain() async throws {
+		let rig = try await UploadRig(isForeground: { true }, freeSpace: { _ in 1_000_000_000 }, retryDelay: .milliseconds(20))
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendWhenUploadsFinish()
+		await rig.engine.sendOutgoingNow()
+		await rig.server.failCalls("completeUpload", [.server(status: 503, message: nil)])
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.coordinator.eventsHandled()
+
+		try await eventually("the complete is tried again and the message goes") { await !rig.server.sent.isEmpty }
+		#expect(await rig.calls("complete-upload").count == 2)
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+	}
+
+	// Item 4 (Sol F3): in a wake, a complete that keeps failing uses up its attempts and says so.
+	@Test func round2WakeEndsWithTheFailureOfAPersistentlyFailingComplete() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendWhenUploadsFinish()
+		await rig.engine.sendOutgoingNow()
+		await rig.transfer.dropAnswer(rig.ref(1))
+		// The part's success is already recorded.
+		_ = try rig.store.updateOutgoing(id: uploadId) { $0.uploads["a1"]?.uploaded.insert(1) }
+		await rig.server.failCalls("completeUpload", Array(repeating: .server(status: 503, message: nil), count: 10))
+
+		await rig.engine.sendAfterUploadEvents()
+
+		let row = try #require(try rig.store.outgoing(id: uploadId))
+		let active = await rig.transfer.running()
+		let completeCalls = await rig.calls("complete-upload")
+		#expect(row.state != .queued || !active.isEmpty,
+		        "wake left queued with \(row.attempts) attempts, \(completeCalls.count) complete calls, and no active parts")
+	}
+
+	// Item 8 (Fable F3): an empty file is no longer always inline, so it cannot be the eleventh inline file.
+	@Test func r2AnEmptyFileDoesNotPushTheInlineFilesPastTheirCount() throws {
+		let inline = (0..<LargeFilePolicy.maxInlineCount).map { index in
+			OutgoingAttachment(id: "inline-\(index)", filename: "inline-\(index).txt", type: "text/plain", file: URL(fileURLWithPath: "/tmp/inline-\(index).txt"), size: 1)
+		}
+		let outcome = Result { try LargeFilePolicy.classify(size: 0, existing: inline) }
+		let inlineAfter = inline.count + ((try? outcome.get()) == false ? 1 : 0)
+		#expect(inlineAfter <= LargeFilePolicy.maxInlineCount, "classify took an 11th inline file: \(outcome)")
+	}
+
+	// Item 8 (Sol F6): an empty file already stored in an outbox message fails it with a reason; nothing is lost.
+	@Test func r2AStoredEmptyFileFailsTheMessageAndKeepsIt() async throws {
+		let rig = try await UploadRig()
+		let empty = rig.directory.appending(path: "empty.bin")
+		try Data().write(to: empty)
+		try rig.store.saveOutgoing(outgoing(uploadId, subject: "Empty", attachments: [
+			OutgoingAttachment(id: "a1", filename: "empty.bin", type: "application/octet-stream", file: empty, size: 0),
+		]))
+
+		await rig.engine.sendOutgoingNow()
+
+		let row = try #require(try rig.store.outgoing(id: uploadId))
+		#expect(row.state == .failed(reason: SyncEngine.emptyFileReason))
+		#expect(row.attachments.map(\.filename) == ["empty.bin"])
+		#expect(FileManager.default.fileExists(atPath: empty.path))
+		#expect(await rig.server.sent.isEmpty)
+		#expect(await rig.server.draftCount == 0, "nothing was asked of the server")
+	}
+
+	// Item 9 (Fable F2): a message made from a draft of the web's Drafts list put its large file on that
+	// draft. Thrown away on the phone, the draft stays (ruling R17), but without the phone's file.
+	@Test func r2DiscardingAMessageMadeFromAServerDraftTakesItsFilesOffThatDraft() async throws {
+		let rig = try await UploadRig()
+		let web = "msg_written_on_the_web"
+		await rig.server.addDraft(id: web)
+		let file = rig.directory.appending(path: "big.bin")
+		try Data(repeating: 7, count: 10).write(to: file)
+		try rig.store.saveOutgoing(outgoing(uploadId, subject: "Large", attachments: [
+			OutgoingAttachment(id: "a1", filename: "big.bin", type: "application/octet-stream", file: file, size: 10, large: true),
+		], serverDraftId: web))
+		#expect(try rig.store.outgoing(id: uploadId)?.serverDraftOwned == false)
+		// The send itself does not go through, so the message stays in the outbox with its file on the draft.
+		await rig.server.refuseSend(subject: "Large", with: .server(status: 503, message: nil))
+		await rig.engine.sendOutgoingNow()
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.coordinator.eventsHandled()
+		#expect(await rig.server.draftFiles[web]?.map(\.filename) == ["big.bin"])
+
+		// The user opens it from the outbox and taps Discard (ComposeModel.discard -> discardOutgoing).
+		await rig.engine.discardOutgoing(id: uploadId)
+		await rig.engine.syncNow()
+
+		#expect(try rig.store.outgoing(id: uploadId) == nil)
+		#expect(!FileManager.default.fileExists(atPath: file.path))
+		#expect(await rig.server.draftCount == 1)
+		let left = await rig.server.draftFiles[web]?.map(\.filename) ?? []
+		#expect(left.isEmpty, "the discarded message's file is still on the web's draft and goes out when that draft is sent: \(left)")
+	}
+
+	// Item 9 (Fable F2b): the same with the upload still under way: it is abandoned.
+	@Test func r2DiscardingAMessageMadeFromAServerDraftAbandonsItsUnfinishedUpload() async throws {
+		let rig = try await UploadRig()
+		let web = "msg_written_on_the_web"
+		await rig.server.addDraft(id: web)
+		let file = rig.directory.appending(path: "big.bin")
+		try Data(repeating: 7, count: 25).write(to: file)
+		try rig.store.saveOutgoing(outgoing(uploadId, subject: "Large", attachments: [
+			OutgoingAttachment(id: "a1", filename: "big.bin", type: "application/octet-stream", file: file, size: 25, large: true),
+		], serverDraftId: web))
+		await rig.engine.sendOutgoingNow()
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.coordinator.eventsHandled()
+		#expect(await rig.server.uploads.count == 1)
+
+		await rig.engine.discardOutgoing(id: uploadId)
+		await rig.engine.syncNow()
+
+		#expect(await rig.server.uploads.isEmpty, "the unfinished upload of the discarded message is left on the web's draft")
+	}
+
+	// Item 9: thrown away offline, the files are taken off the web's draft once there is a network.
+	@Test func r2FilesOfADiscardedMessageLeaveTheServerDraftOnceOnline() async throws {
+		let rig = try await UploadRig()
+		let web = "msg_written_on_the_web"
+		await rig.server.addDraft(id: web)
+		let file = rig.directory.appending(path: "big.bin")
+		try Data(repeating: 7, count: 10).write(to: file)
+		try rig.store.saveOutgoing(outgoing(uploadId, subject: "Large", attachments: [
+			OutgoingAttachment(id: "a1", filename: "big.bin", type: "application/octet-stream", file: file, size: 10, large: true),
+		], serverDraftId: web))
+		await rig.server.refuseSend(subject: "Large", with: .server(status: 503, message: nil))
+		await rig.engine.sendOutgoingNow()
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.coordinator.eventsHandled()
+
+		await rig.server.setFailure(.offline)
+		await rig.engine.discardOutgoing(id: uploadId)
+		await rig.engine.syncNow()
+		#expect(await rig.server.draftFiles[web]?.map(\.filename) == ["big.bin"])
+
+		await rig.server.setFailure(nil)
+		await rig.engine.syncNow()
+		#expect(await rig.server.draftFiles[web]?.isEmpty == true)
+		#expect(await rig.server.draftCount == 1, "the web's draft stays")
+	}
+
+	// Item 5: a message kept as a draft gives up its server draft, and its part files go with it.
+	@Test func r2SavingAsDraftDeletesThePartFiles() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [25])
+		await rig.engine.sendOutgoingNow()
+		let parts = rig.directory.appending(path: "parts/\(uploadId)", directoryHint: .isDirectory)
+		#expect(FileManager.default.fileExists(atPath: parts.path), "parts were cut for the upload")
+
+		let row = try #require(try rig.store.outgoing(id: uploadId))
+		_ = await rig.engine.discardServerDraft(of: row)
+
+		#expect(!FileManager.default.fileExists(atPath: parts.path))
+	}
+}
+

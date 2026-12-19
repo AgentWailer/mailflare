@@ -62,13 +62,20 @@ public actor LargeUploadCoordinator {
 	/// Told the message id when a part's end found its server draft gone; without it, the next `advance` says so.
 	private var onDraftGone: (@Sendable (String) async -> Void)?
 	/// Uploads whose parts the server was asked for in this process, as `messageId|attachmentId|uploadId`:
-	/// answers may have been lost while the app was away, so a stored upload is asked once before it goes on.
+	/// answers may have been lost while the app was away, so a stored upload is asked once before it goes on,
+	/// and none of its parts is planned until the server has answered.
 	private var checkedUploads: Set<String> = []
+	/// How long a start or complete that failed with nothing of its message on the way waits before it goes again.
+	private let retryDelay: Duration
+	/// Messages with such a retry waiting.
+	private var retrying: Set<String> = []
 
 	public init(accountId: String, api: any MailAPI, store: MailStore, transfer: any PartTransfer, partsDirectory: URL,
 	            requestForPart: @escaping @Sendable (String, String, Int) throws -> URLRequest,
 	            isForeground: @escaping @Sendable () -> Bool = { false },
-	            freeSpace: @escaping @Sendable (URL) -> Int64? = LargeUploadCoordinator.availableCapacity(at:)) {
+	            freeSpace: @escaping @Sendable (URL) -> Int64? = LargeUploadCoordinator.availableCapacity(at:),
+	            retryDelay: Duration = .seconds(20)) {
+		self.retryDelay = retryDelay
 		self.isForeground = isForeground
 		self.freeSpace = freeSpace
 		self.accountId = accountId
@@ -135,6 +142,16 @@ public actor LargeUploadCoordinator {
 	public func pause(messageId: String) async {
 		paused.insert(messageId)
 		await cancelParts { $0.messageId == messageId }
+	}
+
+	/// Lets the message's files go on again once the composer has given it back. The outbox starts them.
+	public func unpause(messageId: String) {
+		paused.remove(messageId)
+	}
+
+	/// Deletes the part files kept for the message: once it is sent, thrown away or no longer on its server draft.
+	public func deletePartFiles(messageId: String) {
+		try? FileManager.default.removeItem(at: partsDirectory.appending(path: messageId, directoryHint: .isDirectory))
 	}
 
 	/// Drops what a part's end decided for the message, once the outbox has acted on it or the
@@ -246,6 +263,7 @@ public actor LargeUploadCoordinator {
 
 	/// Reads the transfer's events for as long as the coordinator lives. The only reader of them.
 	public func run() async {
+		deleteStrayPartFiles()
 		for await event in transfer.events { await handle(event) }
 		// Replaced or retired: no marker comes any more, so nobody waits for one.
 		readingEnded = true
@@ -290,6 +308,11 @@ public actor LargeUploadCoordinator {
 			return
 		}
 		guard !again else { return }
+		// The end of a part of a file removed, finished or started again meanwhile says nothing about the message now.
+		if error?.code != .cancelled, error?.code != .userAuthenticationRequired, !isCurrentUpload(ref) {
+			await replanOthers()
+			return
+		}
 		switch (status, error?.code) {
 		case (_, .cancelled?):
 			// Paused or cancelled on purpose: started again when the message is advanced. Its slot goes to the others.
@@ -319,6 +342,16 @@ public actor LargeUploadCoordinator {
 			}
 			await proceed(ref.messageId)
 		}
+	}
+
+	/// Whether a part's end belongs to a file the stored message still sends as a link, not removed in
+	/// the composer, with an upload under way. The end does not name its upload, so a file that
+	/// finished or has no upload any more does not count.
+	private func isCurrentUpload(_ ref: PartRef) -> Bool {
+		guard !removedFiles.contains(Self.key(ref.messageId, ref.attachmentId)), let message = try? store.outgoing(id: ref.messageId),
+		      message.attachments.contains(where: { $0.id == ref.attachmentId && $0.large }),
+		      let state = message.uploads[ref.attachmentId] else { return false }
+		return state.serverUploadId != nil && !state.isComplete
 	}
 
 	/// Counts a server error against the message. The limit is kept here, not only by the next sync:
@@ -390,10 +423,36 @@ public actor LargeUploadCoordinator {
 			await cancelParts { $0.messageId == messageId }
 		} else if let reason = Self.refusal(error) {
 			await decide(messageId, .failed(reason: reason))
-		} else if case APIError.server = error {
-			// A start or complete the server failed: an attempt, so a complete that keeps failing ends.
-			_ = await countAttempt(messageId)
+		} else if Self.isServerFailure(error) {
+			// A start or complete the server failed or throttled: an attempt, so a complete that keeps failing ends.
+			guard await countAttempt(messageId) else { return }
+			await retryLater(messageId)
 		}
+	}
+
+	private static func isServerFailure(_ error: any Error) -> Bool {
+		switch error {
+		case APIError.server, APIError.rateLimited: true
+		default: false
+		}
+	}
+
+	/// With no part of the message on its way, no part's end comes to try the failed call again:
+	/// it goes again after `retryDelay`. Each failure counts as an attempt, so this ends.
+	private func retryLater(_ messageId: String) async {
+		let running = await transfer.running()
+		guard !retrying.contains(messageId), !inFlight.union(running).contains(where: { $0.messageId == messageId }) else { return }
+		retrying.insert(messageId)
+		let delay = retryDelay
+		Task { [weak self] in
+			try? await Task.sleep(for: delay)
+			await self?.retry(messageId)
+		}
+	}
+
+	private func retry(_ messageId: String) async {
+		retrying.remove(messageId)
+		await proceed(messageId)
 	}
 
 	/// What a part's end decided, with no caller waiting: stored at once, so the outbox shows it
@@ -471,8 +530,7 @@ public actor LargeUploadCoordinator {
 			if state.isComplete { return nil }
 			if let uploadId = state.serverUploadId, !checkedUploads.contains(key + "|" + uploadId) {
 				// Stored before this process: the server says which parts it holds; answers may have
-				// been lost while the app was away.
-				checkedUploads.insert(key + "|" + uploadId)
+				// been lost while the app was away. Noted as asked only once it answered.
 				let answer: UploadStart
 				do {
 					answer = try await api.startUpload(draftId: draftId, name: attachment.filename, size: attachment.size, contentType: attachment.type,
@@ -480,8 +538,10 @@ public actor LargeUploadCoordinator {
 				} catch let error as APIError where error == .notFound || Self.refusal(error) != nil {
 					// Not found, or refused as a new upload (413, 409): the draft tells whether this one finished.
 					if let gone = try await settle(messageId, attachment.id, locked: true) { return gone }
+					checkedUploads.insert(key + "|" + uploadId)
 					continue
 				}
+				checkedUploads.insert(key + "|" + uploadId)
 				switch answer {
 				case let .upload(id, partSize, parts, uploaded) where id == uploadId:
 					try update(messageId, attachment.id, draftId: draftId) { state in
@@ -570,9 +630,12 @@ public actor LargeUploadCoordinator {
 		guard !suspended, !needsSignIn else { return }
 		let messages = try store.outgoingMessages(in: [.queued]).filter { !paused.contains($0.id) && verdicts[$0.id] == nil }
 		let states = messages.filter { $0.serverDraftId != nil }.flatMap { message in
-			message.attachments.filter(\.large).compactMap { attachment in
-				removedFiles.contains(Self.key(message.id, attachment.id)) ? nil
-					: message.uploads[attachment.id].map { (messageId: message.id, attachmentId: attachment.id, state: $0) }
+			message.attachments.filter(\.large).compactMap { attachment -> (messageId: String, attachmentId: String, state: UploadState)? in
+				let key = Self.key(message.id, attachment.id)
+				// A stored upload the server has not been asked about yet may hold parts this device missed.
+				guard !removedFiles.contains(key), let state = message.uploads[attachment.id],
+				      state.serverUploadId.map({ checkedUploads.contains(key + "|" + $0) }) ?? true else { return nil }
+				return (messageId: message.id, attachmentId: attachment.id, state: state)
 			}
 		}
 		let window = window()
@@ -663,6 +726,15 @@ public actor LargeUploadCoordinator {
 
 	private func directory(_ messageId: String, _ attachmentId: String) -> URL {
 		partsDirectory.appending(path: messageId, directoryHint: .isDirectory).appending(path: attachmentId, directoryHint: .isDirectory)
+	}
+
+	/// Part files of messages that went while the app was not running, or before this version deleted them.
+	private func deleteStrayPartFiles() {
+		guard let names = try? FileManager.default.contentsOfDirectory(atPath: partsDirectory.path),
+		      let stored = try? Set(store.outgoingMessages().map(\.id)) else { return }
+		for name in names where !stored.contains(name) {
+			try? FileManager.default.removeItem(at: partsDirectory.appending(path: name))
+		}
 	}
 
 	/// The transfer deletes the files of tasks it started itself; after a relaunch it cannot.

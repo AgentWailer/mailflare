@@ -20,12 +20,10 @@ public enum LargeFilePolicy {
 	public static let defaultLinkExpiryDays = 30
 
 	/// Whether a new file of `size` bytes goes as a link. A small file also goes as a link
-	/// when the inline files would otherwise pass their count or byte limit.
-	/// An empty file is always inline (ruling R18): the server stores it at once, so an answer lost
-	/// on the way would leave a file on the draft the phone cannot name, and cannot remove.
+	/// when the inline files would otherwise pass their count or byte limit. The composer refuses
+	/// empty files before this: the server takes none.
 	public static func classify(size: Int, existing: [OutgoingAttachment]) throws(AttachLimit) -> Bool {
 		if size > maxFileSize { throw .fileTooLarge }
-		if size == 0 { return false }
 		let inline = existing.filter { !$0.large }
 		let large = size > largeThreshold
 			|| inline.count + 1 > maxInlineCount
