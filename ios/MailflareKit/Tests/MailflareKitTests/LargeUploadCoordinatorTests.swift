@@ -204,10 +204,44 @@ private func eventually(_ what: String, _ condition: @Sendable () async throws -
 		_ = try await rig.coordinator.advance(messageId: "m1")
 		await rig.transfer.complete(rig.ref(1), status: 503)
 		try await eventually("part 1 again") { await rig.transfer.started.count == 3 }
-		await rig.transfer.fail(rig.ref(2), URLError(.timedOut))
+		await rig.transfer.complete(rig.ref(2), status: 500)
 		try await eventually("part 2 again") { await rig.transfer.started.count == 4 }
 		#expect(await rig.transfer.started == [rig.ref(1), rig.ref(2), rig.ref(1), rig.ref(2)])
 		#expect(try rig.store.outgoing(id: "m1")?.attempts == 2)
+	}
+
+	@Test func lostConnectionReplansPartWithoutCountingAttempt() async throws {
+		let rig = try await Rig()
+		try await rig.queue(sizes: [25])
+		let runner = rig.running()
+		defer { runner.cancel() }
+
+		// Network loss on the way is the background session's to wait out, not a failure of the file.
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		await rig.transfer.fail(rig.ref(1), URLError(.networkConnectionLost))
+		try await eventually("part 1 again") { await rig.transfer.started.count == 3 }
+		await rig.transfer.fail(rig.ref(2), URLError(.timedOut))
+		try await eventually("part 2 again") { await rig.transfer.started.count == 4 }
+		await rig.transfer.fail(rig.ref(1), URLError(.notConnectedToInternet))
+		try await eventually("part 1 a third time") { await rig.transfer.started.count == 5 }
+		#expect(try rig.store.outgoing(id: "m1")?.attempts == 0)
+	}
+
+	@Test func lateEndsOfAMessageThatIsGoneDoNotBringItBack() async throws {
+		let rig = try await Rig()
+		try await rig.queue(sizes: [25])
+		let runner = rig.running()
+		defer { runner.cancel() }
+
+		_ = try await rig.coordinator.advance(messageId: "m1")
+		// Sent or thrown away meanwhile: its parts still end, with an answer and without.
+		try rig.store.deleteOutgoing(id: "m1")
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.transfer.complete(rig.ref(2), status: 503)
+		try await eventually("both ends handled") { await rig.transfer.running().isEmpty }
+		try await Task.sleep(for: .milliseconds(50))
+		#expect(try rig.store.outgoing(id: "m1") == nil)
+		#expect(try rig.store.outgoingMessages().isEmpty)
 	}
 
 	@Test func staleEndOfRestartedPartIsTolerated() async throws {

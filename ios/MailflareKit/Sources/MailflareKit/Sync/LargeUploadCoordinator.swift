@@ -139,10 +139,7 @@ public actor LargeUploadCoordinator {
 				}
 			}
 			try? FileManager.default.removeItem(at: directory(messageId, attachmentId))
-			if var message = try store.outgoing(id: messageId), message.uploads[attachmentId] != nil {
-				message.uploads[attachmentId] = nil
-				try store.saveOutgoing(message)
-			}
+			try store.updateOutgoing(id: messageId) { $0.uploads[attachmentId] = nil }
 		}
 	}
 
@@ -233,13 +230,20 @@ public actor LargeUploadCoordinator {
 		case let (status?, _) where Self.isRefusal(status):
 			await decide(ref.messageId, .failed(reason: SyncEngine.reason(for: APIError.server(status: status, message: nil))))
 		default:
-			// A server or transport error: the part goes again, and the message counts the attempt.
-			if var message = try? store.outgoing(id: ref.messageId) {
-				message.attempts += 1
-				try? store.saveOutgoing(message)
+			// The part goes again. A server error counts as an attempt of the message; a lost
+			// connection does not: the background session waits for the network (spec, Errors).
+			if status != nil || !Self.isConnectionLoss(error) {
+				_ = try? store.updateOutgoing(id: ref.messageId) { $0.attempts += 1 }
 			}
 			await proceed(ref.messageId)
 		}
+	}
+
+	/// A transport error that only says the network went or is not there yet.
+	private static func isConnectionLoss(_ error: URLError?) -> Bool {
+		guard let code = error?.code else { return false }
+		return [.networkConnectionLost, .timedOut, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+		        .internationalRoamingOff, .callIsActive, .dataNotAllowed, .backgroundSessionWasDisconnected].contains(code)
 	}
 
 	/// After a part ended: completes what is due and fills the free slots, unless nothing may start now.
@@ -449,16 +453,16 @@ public actor LargeUploadCoordinator {
 
 	// MARK: Storage
 
-	/// Changes one file's upload state, on the message as stored now, so other fields edited
-	/// meanwhile are kept. A file no longer on the message is left alone.
+	/// Changes one file's upload state on the message as stored now, in one transaction, so what
+	/// the engine or the composer wrote meanwhile is kept. A file no longer on the message is left
+	/// alone, and a message that is gone (sent or thrown away) is never written again.
 	private func update(_ messageId: String, _ attachmentId: String, _ change: (inout UploadState) -> Void) throws {
-		guard var message = try store.outgoing(id: messageId),
-		      message.attachments.contains(where: { $0.id == attachmentId && $0.large }) else { return }
-		var state = message.uploads[attachmentId] ?? UploadState()
-		change(&state)
-		guard state != message.uploads[attachmentId] else { return }
-		message.uploads[attachmentId] = state
-		try store.saveOutgoing(message)
+		try store.updateOutgoing(id: messageId) { message in
+			guard message.attachments.contains(where: { $0.id == attachmentId && $0.large }) else { return }
+			var state = message.uploads[attachmentId] ?? UploadState()
+			change(&state)
+			message.uploads[attachmentId] = state
+		}
 	}
 
 	private func directory(_ messageId: String, _ attachmentId: String) -> URL {
