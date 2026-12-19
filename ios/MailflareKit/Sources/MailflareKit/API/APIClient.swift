@@ -367,6 +367,7 @@ public struct APIClient: Sendable {
 		// It is told apart by its challenge and by the pointer to its metadata.
 		let challenge = response.value(forHTTPHeaderField: "WWW-Authenticate") ?? ""
 		if status == 401, challenge.localizedCaseInsensitiveContains("OAuth") || answer?.isAccessRefusal == true { return .accessDenied }
+		if let code = answer?.code, ["delivery_unknown", "delivery_status_pending"].contains(code) { return .deliveryUnclear }
 		switch status {
 		case 401 where signingIn && isJSON: return .server(status: 401, message: message)
 		case 401: return isJSON || !expectJSON ? .signedOut : .accessDenied

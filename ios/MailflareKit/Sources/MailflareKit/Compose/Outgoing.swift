@@ -100,8 +100,8 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 	/// Server ids (upload id, which is also the attachment id) of removed large files the draft may
 	/// still hold, because removing them failed. The message is not sent while any remain.
 	public var pendingRemovals: [String] = []
-	/// Set just before `/api/send` is called for the current server draft. Only then does that draft
-	/// being gone mean the message went out; otherwise it was deleted or sent elsewhere.
+	/// Set just before `/api/send` is called for the current server draft. That draft being gone
+	/// afterwards means the message may have gone out; otherwise it was deleted or sent elsewhere.
 	public var sendAttempted = false
 
 	enum CodingKeys: String, CodingKey {
@@ -143,6 +143,14 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
 		self.threadId = threadId; self.forwardOfMessageId = forwardOfMessageId; self.serverDraftId = serverDraftId
 		self.attachments = attachments; self.state = state; self.createdAt = createdAt
 		self.linkExpiryDays = linkExpiryDays; self.uploads = uploads
+	}
+
+	/// True for a message whose server draft went missing (ruling R13): it was deleted or sent
+	/// elsewhere, or this device's own send went out with its answer lost. Trying it again as it is
+	/// could send it twice, so the outbox offers no retry; the composer sends it as a new message.
+	public var mustBeSentAsNew: Bool {
+		guard case .failed(let reason) = state else { return false }
+		return reason == SyncEngine.draftGoneReason || reason == SyncEngine.maybeSentReason
 	}
 
 	/// Whether a large attachment still has to finish uploading. Sending must wait for that.

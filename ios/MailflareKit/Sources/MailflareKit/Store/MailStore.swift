@@ -235,6 +235,18 @@ public final class MailStore: Sendable {
 		}
 	}
 
+	/// Stores `message` in place of the message `id`, in one transaction, only while that one is
+	/// still stored. False when it is gone: sent or thrown away meanwhile.
+	public func replaceOutgoing(id: String, with message: OutgoingMessage) throws -> Bool {
+		try writer.write { db in
+			guard try Bool.fetchOne(db, sql: "SELECT 1 FROM outgoing WHERE id = ?", arguments: [id]) != nil else { return false }
+			try db.execute(sql: "DELETE FROM outgoing WHERE id = ?", arguments: [id])
+			try db.execute(sql: "INSERT INTO outgoing (id, json, state, createdAt) VALUES (?, ?, ?, ?)",
+			               arguments: [message.id, String(decoding: try JSONEncoder().encode(message), as: UTF8.self), message.state.kind.rawValue, message.createdAt])
+			return true
+		}
+	}
+
 	public func outgoing(id: String) throws -> OutgoingMessage? {
 		try writer.read { db in
 			try String.fetchOne(db, sql: "SELECT json FROM outgoing WHERE id = ?", arguments: [id]).map { try JSONDecoder().decode(OutgoingMessage.self, from: Data($0.utf8)) }

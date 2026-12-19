@@ -26,7 +26,8 @@ struct Sender: Hashable, Identifiable {
 /// What the composer asks of the outbox about the large files of a message it opens and keeps.
 /// `SyncEngine` is the real one; tests pass a stand-in.
 nonisolated protocol ComposeOutbox: Sendable {
-	func holdOutgoing(id: String) async
+	/// False when the message is no longer stored once a send under way has ended.
+	func holdOutgoing(id: String) async -> Bool
 	func releaseOutgoing(id: String) async
 	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage
 	func discardServerDraft(of message: OutgoingMessage) async -> OutgoingMessage
@@ -228,14 +229,19 @@ final class ComposeModel {
 				// Noted before the call, so a composer closed meanwhile gives it back.
 				guard !isClosed else { return }
 				heldId = outgoingId
-				await outbox.holdOutgoing(id: outgoingId)
+				let isStored = await outbox.holdOutgoing(id: outgoingId)
 				guard heldId == outgoingId else {
 					// Closed while the hold was on its way: its release may have reached the outbox
 					// first, so the hold is given back again. Otherwise the message would never go.
 					await outbox.releaseOutgoing(id: outgoingId)
 					return
 				}
-				guard let stored = try session.store.outgoing(id: outgoingId) else { throw APIError.notFound }
+				// It went while it was being taken, or was thrown away: there is nothing to edit.
+				guard isStored, let stored = try session.store.outgoing(id: outgoingId) else {
+					await release()
+					loadError = String(localized: "This message is no longer waiting in the outbox.")
+					return
+				}
 				restore(stored)
 				isInOutbox = true
 			}
@@ -433,7 +439,13 @@ final class ComposeModel {
 			await release()
 			return true
 		}
-		if let previous {
+		if let previous, previous.mustBeSentAsNew {
+			// Its draft went, maybe with the message (ruling R13). It is kept again only as a new
+			// message with a draft of its own: sending it once more is the user's choice here.
+			current.id = UUID().uuidString.lowercased()
+			current.serverDraftId = nil
+			current.uploads = [:]
+		} else if let previous {
 			current.serverDraftId = previous.serverDraftId
 			current.serverDraftOwned = previous.serverDraftOwned
 			current.uploads = previous.uploads
@@ -444,10 +456,29 @@ final class ComposeModel {
 				current = await outbox.discardServerDraft(of: current)
 			}
 		}
-		serverDraftId = current.serverDraftId
-		uploads = current.uploads
 		do {
-			try session.store.saveOutgoing(current)
+			// A stored message is written only while its row is still there: one that went
+			// meanwhile, sent or thrown away, must not come back.
+			let kept: Bool
+			if let previous, current.id != previous.id {
+				kept = try session.store.replaceOutgoing(id: previous.id, with: current)
+			} else if previous != nil {
+				kept = try session.store.updateOutgoing(id: id) { $0 = current } != nil
+			} else {
+				try session.store.saveOutgoing(current)
+				kept = true
+			}
+			guard kept else {
+				try? session.store.setSetting(sidecarKey, nil)
+				await release()
+				return true
+			}
+			if current.id != id {
+				try? session.store.setSetting(sidecarKey, nil)
+				id = current.id
+			}
+			serverDraftId = current.serverDraftId
+			uploads = current.uploads
 			// The editor's own state, so the message can be opened again as it was written.
 			let rtf = (try? body.data(from: NSRange(location: 0, length: body.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])) ?? Data()
 			if let json = try? JSONEncoder().encode(Sidecar(body: rtf, quotedHTML: quotedHTML, includesQuote: includesQuote)) {

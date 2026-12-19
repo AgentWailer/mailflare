@@ -233,6 +233,9 @@ actor FakeServer: MailAPI {
 	private var beforeComplete: (@Sendable () async -> Void)?
 	/// Runs when a complete arrives, before the server acts on it.
 	func onComplete(_ hook: (@Sendable () async -> Void)?) { beforeComplete = hook }
+	private var beforeSend: (@Sendable () async -> Void)?
+	/// Runs when a send arrives, before the server acts on it.
+	func onSend(_ hook: (@Sendable () async -> Void)?) { beforeSend = hook }
 	func refuseSend(subject: String, with error: APIError) { refusals[subject] = error }
 	func allowSend(subject: String) { refusals[subject] = nil }
 	func addDraft(id: String) { drafts.insert(id) }
@@ -261,6 +264,10 @@ actor FakeServer: MailAPI {
 	func send(_ draft: DraftPayload, draftId: String, attachments: [OutgoingAttachment], linkExpiryDays: Int?) async throws {
 		composeCalls.append("send \(draftId)")
 		if let failure { throw failure }
+		if let beforeSend {
+			self.beforeSend = nil
+			await beforeSend()
+		}
 		guard drafts.contains(draftId) else { throw APIError.notFound }
 		if let refusal = refusals[draft.subject] { throw refusal }
 		let sizes = try attachments.filter { !$0.large }.map { "\($0.filename):\(try Data(contentsOf: $0.file).count)" }

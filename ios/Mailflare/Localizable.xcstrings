@@ -1185,6 +1185,22 @@
         }
       }
     },
+    "Delivery is unclear – check Sent before sending again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zustellung unklar – schau in Gesendet nach, bevor du erneut sendest."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delivery is unclear – check Sent before sending again."
+          }
+        }
+      }
+    },
     "Describe first what the message should say.": {
       "localizations": {
         "de": {
@@ -1885,6 +1901,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Invoices"
+          }
+        }
+      }
+    },
+    "It may already have gone out – check Sent.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vielleicht schon gesendet – schau in Gesendet nach."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It may already have gone out – check Sent."
           }
         }
       }
@@ -4589,6 +4621,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "This file is too large."
+          }
+        }
+      }
+    },
+    "This message is no longer waiting in the outbox.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Nachricht wartet nicht mehr im Ausgang."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This message is no longer waiting in the outbox."
           }
         }
       }

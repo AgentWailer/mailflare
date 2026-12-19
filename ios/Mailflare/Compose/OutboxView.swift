@@ -88,7 +88,8 @@ struct OutboxView: View {
 					.accessibilityElement(children: .combine)
 					.accessibilityAddTraits(.isButton)
 					.accessibilityAction { open(message) }
-				if failed {
+				// A message whose draft went may have gone out: only opening it sends it again, as a new message.
+				if failed && !message.mustBeSentAsNew {
 					Button("Try again") { retry(message) }
 						.buttonStyle(.pill(compact: true))
 						.padding(.top, Metrics.space1)
@@ -148,12 +149,18 @@ enum OutboxRowText {
 	static func text(for message: OutgoingMessage, progress: Double, waiting: Bool, words: Presentation = .current) -> String? {
 		switch message.state {
 		case .failed(let reason):
-			// The engine's own wordings, for a vanished draft and for files that kept failing; other reasons are the server's.
+			// The engine's own wordings: a vanished draft, files that kept failing, a send that may have gone. Other reasons are the server's.
 			if reason == SyncEngine.draftGoneReason {
 				return String(localized: "The draft was deleted or sent on another device.", bundle: words.bundle, locale: words.locale)
 			}
 			if reason == SyncEngine.uploadFailedReason {
 				return String(localized: "The files could not be uploaded. Try again.", bundle: words.bundle, locale: words.locale)
+			}
+			if reason == SyncEngine.maybeSentReason {
+				return String(localized: "It may already have gone out – check Sent.", bundle: words.bundle, locale: words.locale)
+			}
+			if reason == SyncEngine.deliveryUnclearReason {
+				return String(localized: "Delivery is unclear – check Sent before sending again.", bundle: words.bundle, locale: words.locale)
 			}
 			return reason
 		case .queued where message.hasUnfinishedUploads:

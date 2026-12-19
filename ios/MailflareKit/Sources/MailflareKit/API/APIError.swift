@@ -14,6 +14,9 @@ public enum APIError: Error, Equatable, Sendable {
 	case linksUnavailable
 	/// The server refused a file or a message as too large; `String` is its wording.
 	case tooLarge(String)
+	/// `/api/send` could not tell whether the mail went (`delivery_unknown`, `delivery_status_pending`).
+	/// The server let the draft go for another send, so sending again may deliver it twice.
+	case deliveryUnclear
 	/// Mailflare answered with an error of its own; `message` is its wording, if it gave one.
 	case server(status: Int, message: String?)
 	/// The answer was not what this version of the app understands.

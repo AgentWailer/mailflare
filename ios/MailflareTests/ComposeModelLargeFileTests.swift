@@ -18,12 +18,20 @@ actor OutboxStub: ComposeOutbox {
 	private(set) var holding: Set<String> = []
 	private var holdsWait = false
 	private var waitingHold: CheckedContinuation<Void, Never>?
+	/// What a hold answers: false as if the message went while it was being sent.
+	private var holdFinds = true
+	/// Runs while the composer reconciles, as if the outbox did something meanwhile.
+	private var duringReconcile: (@Sendable () -> Void)?
 
-	func holdOutgoing(id: String) async {
+	func holdOutgoing(id: String) async -> Bool {
 		held.append(id)
 		if holdsWait { await withCheckedContinuation { waitingHold = $0 } }
 		holding.insert(id)
+		return holdFinds
 	}
+
+	func setHoldFinds(_ finds: Bool) { holdFinds = finds }
+	func onReconcile(_ work: @escaping @Sendable () -> Void) { duringReconcile = work }
 
 	func releaseOutgoing(id: String) {
 		released.append(id)
@@ -39,6 +47,7 @@ actor OutboxStub: ComposeOutbox {
 
 	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) -> OutgoingMessage {
 		reconciled.append((previous, current))
+		duringReconcile?()
 		var result = current
 		let kept = Set(current.attachments.map(\.id))
 		for attachment in previous.attachments where !kept.contains(attachment.id) { result.uploads[attachment.id] = nil }
@@ -200,6 +209,58 @@ nonisolated func physicalFootprint() -> Int64 {
 		#expect(try session.store.outgoing(id: stored.id) == nil, "kept again it would go a second time")
 		#expect(await outbox.reconciled.isEmpty)
 		#expect(await outbox.discardedDrafts.isEmpty)
+		#expect(await outbox.released == [stored.id])
+	}
+
+	@Test func `a message that went while it was being taken is not opened`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		await outbox.setHoldFinds(false)
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		#expect(model.loadError == String(localized: "This message is no longer waiting in the outbox."))
+		#expect(model.attachments.isEmpty && model.to.isEmpty, "nothing of it is open for editing")
+		#expect(await outbox.holding.isEmpty, "given back")
+	}
+
+	@Test func `a save that began before the send took the row does not bring it back`() async throws {
+		let transport = RouteTransport.signedIn()
+		let session = try session(transport)
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		// The send finishes while the composer reconciles: the row goes.
+		let store = session.store
+		await outbox.onReconcile { try? store.deleteOutgoing(id: stored.id) }
+		transport.goOffline()
+		#expect(await model.send())
+		#expect(try session.store.outgoing(id: stored.id) == nil, "written again it would go a second time")
+		#expect(try session.store.outgoingMessages().isEmpty)
+	}
+
+	@Test func `a message whose draft went is sent from the composer as a new message`() async throws {
+		let transport = RouteTransport.signedIn()
+		let session = try session(transport)
+		var stored = try storedMessage(in: session, serverDraftId: nil)
+		// As the outbox leaves it: its draft and uploads forgotten, the files kept.
+		stored.state = .failed(reason: SyncEngine.maybeSentReason)
+		stored.uploads = [:]
+		try session.store.saveOutgoing(stored)
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		transport.goOffline()
+		#expect(await model.send())
+
+		#expect(try session.store.outgoing(id: stored.id) == nil, "the old message is gone")
+		let sent = try #require(try session.store.outgoingMessages().first)
+		#expect(try session.store.outgoingMessages().count == 1)
+		#expect(sent.id != stored.id, "a new id, so its draft is a new one too")
+		#expect(sent.state == .queued && sent.serverDraftId == nil && sent.uploads.isEmpty && !sent.sendAttempted)
+		#expect(sent.attachments == stored.attachments, "with its files")
+		#expect(await outbox.reconciled.isEmpty, "nothing of the old draft is touched")
 		#expect(await outbox.released == [stored.id])
 	}
 

@@ -40,6 +40,17 @@ import MailflareKit
 		#expect(OutboxRowText.text(for: failed, progress: 0, waiting: false, words: Presentation(language: "en")) == "The files could not be uploaded. Try again.")
 	}
 
+	@Test func `a message that may have gone out says to look under Sent`() {
+		let maybe = message(.failed(reason: SyncEngine.maybeSentReason))
+		#expect(OutboxRowText.text(for: maybe, progress: 0, waiting: false, words: german) == "Vielleicht schon gesendet – schau in Gesendet nach.")
+		#expect(maybe.mustBeSentAsNew, "no plain retry")
+		let unclear = message(.failed(reason: SyncEngine.deliveryUnclearReason))
+		#expect(OutboxRowText.text(for: unclear, progress: 0, waiting: false, words: german) == "Zustellung unklar – schau in Gesendet nach, bevor du erneut sendest.")
+		#expect(OutboxRowText.text(for: unclear, progress: 0, waiting: false, words: Presentation(language: "en")) == "Delivery is unclear – check Sent before sending again.")
+		#expect(message(.failed(reason: SyncEngine.draftGoneReason)).mustBeSentAsNew)
+		#expect(!message(.failed(reason: SyncEngine.uploadFailedReason)).mustBeSentAsNew)
+	}
+
 	@Test func `a message without uploads under way has no upload text`() {
 		#expect(OutboxRowText.text(for: message(.queued, uploaded: true), progress: 1, waiting: false, words: german) == nil)
 		#expect(OutboxRowText.text(for: message(.draft), progress: 0, waiting: false, words: german) == nil)

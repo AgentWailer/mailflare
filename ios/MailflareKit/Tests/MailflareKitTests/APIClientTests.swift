@@ -339,6 +339,17 @@ import Testing
 		await #expect(throws: APIError.server(status: 409, message: "Draft changed")) { try await client(other).startUpload(draftId: "d1", name: "a", size: 1, contentType: "x/y", fingerprint: "") }
 	}
 
+	@Test func `a send whose delivery the server cannot confirm says so`() async {
+		let payload = DraftPayload(mailboxId: "box", from: "me@example.test", to: ["a@example.org"], cc: [], bcc: [], subject: "s", html: "<p>x</p>", text: "x")
+		for code in ["delivery_unknown", "delivery_status_pending"] {
+			let unclear = StubTransport.json(#"{"error":"Check Sent before sending again.","code":"\#(code)"}"#, status: 500)
+			await #expect(throws: APIError.deliveryUnclear) { try await client(unclear).send(payload, draftId: "d1", attachments: [], linkExpiryDays: nil) }
+		}
+		// Any other 500 stays a server error, which the outbox tries again.
+		let down = StubTransport.json(#"{"error":"Send failed"}"#, status: 500)
+		await #expect(throws: APIError.server(status: 500, message: "Send failed")) { try await client(down).send(payload, draftId: "d1", attachments: [], linkExpiryDays: nil) }
+	}
+
 	@Test func `a part request carries the auth headers and no body`() throws {
 		let request = try client(StubTransport.json("{}")).partRequest(draftId: "d1", uploadId: "att_1", part: 2)
 		#expect(request.httpMethod == "PUT")

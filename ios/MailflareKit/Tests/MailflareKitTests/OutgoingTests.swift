@@ -73,7 +73,19 @@ func outgoing(_ id: String = "11111111-1111-4111-8111-111111111111", to: [String
 		#expect(try store.outgoingMessages().first?.serverDraftId != nil, "the draft it was sent from is remembered")
 		await engine.syncNow()
 		#expect(await server.sent.count == 1, "the draft is gone on the server, so nothing is sent again")
-		#expect(try store.outgoingMessages().isEmpty)
+		#expect(try store.outgoingMessages().first?.state == .failed(reason: SyncEngine.maybeSentReason), "kept, with the hint to look under Sent")
+	}
+
+	@Test func `a send the server cannot confirm fails at once and is never tried again by itself`() async throws {
+		let (server, store, engine) = try await setup()
+		try store.saveOutgoing(outgoing())
+		await server.refuseSend(subject: "Hallo", with: .deliveryUnclear)
+		await engine.syncNow()
+		let unclear = try #require(try store.outgoingMessages().first)
+		#expect(unclear.state == .failed(reason: SyncEngine.deliveryUnclearReason))
+		#expect(unclear.sendAttempted, "the mail may have gone")
+		await engine.syncNow()
+		#expect(await server.composeCalls.filter { $0.hasPrefix("send") }.count == 1, "no second send")
 	}
 
 	@Test func `a draft whose creation answer was lost is found again instead of made twice`() async throws {

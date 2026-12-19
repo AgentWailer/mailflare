@@ -15,6 +15,9 @@ public actor SyncEngine {
 	private var running: Task<Void, Never>?
 	/// Messages open in the composer. The outbox leaves them alone, uploads included, until released.
 	private var held: Set<String> = []
+	/// The message whose `/api/send` is under way, and the holds that wait for its outcome.
+	private var sendingId: String?
+	private var sendWaiters: [CheckedContinuation<Void, Never>] = []
 	/// Set by `stop()`: the engine is being thrown away and starts no more work.
 	private var isStopped = false
 	/// Set when something was done on the device after the current run had passed the outbox.
@@ -190,13 +193,19 @@ public actor SyncEngine {
 	/// Why a message stays whose server draft vanished while its large files were going up. The app
 	/// recognises it to show its own wording.
 	public static let draftGoneReason = "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."
+	/// Why a message stays whose server draft went after `/api/send` was called without an answer:
+	/// it may have gone out. The app recognises it to show its own wording.
+	public static let maybeSentReason = "draft gone after send"
+	/// Why a message stays whose send the server could not confirm (`delivery_unknown`,
+	/// `delivery_status_pending`). It is never tried again by itself. The app shows its own wording.
+	public static let deliveryUnclearReason = "delivery unclear"
 	/// Why a message stays whose large files kept running into server errors. The app recognises
 	/// it to show its own wording.
 	public static let uploadFailedReason = "upload failed"
 
 	/// Sends the messages that wait to go out, oldest first. Each one becomes a draft on the
 	/// server and is sent from it: the draft goes with the send, so trying again after a lost
-	/// answer finds no draft and sends nothing a second time. A message with large files is sent
+	/// answer finds no draft, and the message fails instead of going a second time. A message with large files is sent
 	/// once they are all on its draft; until then it is skipped and the next one goes.
 	///
 	/// The composer and the upload coordinator write the stored message meanwhile, so every
@@ -207,6 +216,8 @@ public actor SyncEngine {
 			let id = listed.id
 			// Set once `/api/send` is called: a refusal from then on is the server saying it did not go.
 			var sending = false
+			// A hold that came during the send learns its outcome once this message is dealt with.
+			defer { endSend() }
 			guard !held.contains(id), let message = try store.outgoing(id: id), message.state == .queued else { continue }
 			if let missing = message.attachments.first(where: { !FileManager.default.fileExists(atPath: $0.file.path) }) {
 				try fail(id, reason: "attachment missing: \(missing.filename)")
@@ -247,16 +258,17 @@ public actor SyncEngine {
 						try fail(id, reason: reason)
 						continue
 					case .draftGone:
-						// Not "it already went": nothing was sent from this device. The files stay.
+						// Never "it already went" (ruling R13). The files stay.
 						try await failDraftGone(id)
 						continue
 					}
 				}
 				// Never while a large file is not on the draft, or a removed one may still be.
 				guard !held.contains(id), !current.hasUnfinishedUploads, current.pendingRemovals.isEmpty, let draftId = current.serverDraftId else { continue }
-				// Kept before the call: a lost answer must later read as "it went", and only then.
+				// Kept before the call: a draft missing afterwards may mean the message went.
 				guard try store.updateOutgoing(id: id, { $0.sendAttempted = true }) != nil else { continue }
 				sending = true
+				sendingId = id
 				try await api.send(current.payload, draftId: draftId, attachments: current.attachments, linkExpiryDays: current.linkExpiryDays)
 				countsOutdated = true
 				try finishOutgoing(current)
@@ -265,14 +277,12 @@ public actor SyncEngine {
 				case APIError.offline, APIError.accessDenied, APIError.signedOut, is CancellationError:
 					throw error
 				case APIError.notFound:
-					guard let stored = try store.outgoing(id: id), stored.state == .queued else { continue }
-					if stored.sendAttempted {
-						// The draft is gone: this message went out on an earlier try whose answer never arrived.
-						try finishOutgoing(stored)
-					} else {
-						// The draft vanished before this device sent it: deleted or sent elsewhere.
-						try await failDraftGone(id)
-					}
+					// The draft is gone: deleted or sent elsewhere, or sent from here with the answer lost.
+					// Never finished and never tried again by itself (ruling R13): the files stay.
+					try await failDraftGone(id)
+				case APIError.deliveryUnclear:
+					// The server does not know whether it went and lets the draft go again: only the user decides.
+					try fail(id, reason: Self.deliveryUnclearReason)
 				case APIError.tooLarge, APIError.linksUnavailable:
 					// Trying again changes nothing: the message says why it stays.
 					try fail(id, reason: Self.reason(for: error), refusedSend: sending)
@@ -291,9 +301,15 @@ public actor SyncEngine {
 		}
 	}
 
+	private func endSend() {
+		sendingId = nil
+		for waiter in sendWaiters { waiter.resume() }
+		sendWaiters.removeAll()
+	}
+
 	/// Marks a waiting message as refused, unless it was taken back into the composer meanwhile.
 	/// `refusedSend` says the refusal answered `/api/send`: the server did not send it, so a draft
-	/// missing later no longer means it went (ruling R12). A 5xx or a lost answer keeps the attempt.
+	/// missing later does not read as "maybe sent" (ruling R12). A 5xx or a lost answer keeps the attempt.
 	private func fail(_ id: String, reason: String, refusedSend: Bool = false) throws {
 		try store.updateOutgoing(id: id) { message in
 			guard message.state == .queued else { return }
@@ -302,9 +318,10 @@ public actor SyncEngine {
 		}
 	}
 
-	/// Fails a message whose server draft vanished before it was sent, keeping its files. The
-	/// draft and its uploads are forgotten, so trying again makes a new draft: the server refuses
-	/// that for a draft that was sent elsewhere, and nothing goes twice. The old draft is queued
+	/// Fails a message whose server draft vanished, keeping its files: `maybeSentReason` once
+	/// `/api/send` was called for it, `draftGoneReason` before. The draft and its uploads are
+	/// forgotten; the composer sends the message again only as a new one (`mustBeSentAsNew`), since
+	/// a draft made again from the same id would be sent a second time. The old draft is queued
 	/// for deletion in case it still exists (only drafts are deleted, never sent mail), and the
 	/// coordinator drops its verdict about it.
 	private func failDraftGone(_ id: String) async throws {
@@ -313,7 +330,7 @@ public actor SyncEngine {
 		try store.updateOutgoing(id: id) { message in
 			guard message.state == .queued else { return }
 			oldDraftId = message.serverDraftId
-			message.state = .failed(reason: Self.draftGoneReason)
+			message.state = .failed(reason: message.sendAttempted ? Self.maybeSentReason : Self.draftGoneReason)
 			Self.leaveServerDraft(&message)
 		}
 		if let oldDraftId { try store.queueDraftDeletion(oldDraftId, at: now()) }
@@ -375,9 +392,16 @@ public actor SyncEngine {
 
 	/// Takes a message into the composer: until `releaseOutgoing`, no run uploads or sends it, so it
 	/// cannot go out while it is being changed. Its running uploads stop; finished parts stay.
-	public func holdOutgoing(id: String) async {
+	/// A send already under way is waited for. False when the message is no longer stored then
+	/// (it went, or was thrown away): the composer must not open it. The hold stays until released.
+	@discardableResult
+	public func holdOutgoing(id: String) async -> Bool {
 		held.insert(id)
 		await uploads?.pause(messageId: id)
+		while sendingId == id {
+			await withCheckedContinuation { sendWaiters.append($0) }
+		}
+		return (try? store.outgoing(id: id)) != nil
 	}
 
 	/// Gives a message back to the outbox once the composer has saved, sent or discarded it.

@@ -440,21 +440,16 @@ import Testing
 		try await rig.server.deleteDraft(id: draftId)
 		await rig.engine.syncNow()
 
-		#expect(try rig.store.outgoing(id: uploadId)?.state == .failed(reason: "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."))
+		let failed = try #require(try rig.store.outgoing(id: uploadId))
+		#expect(failed.state == .failed(reason: "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."))
 		#expect(FileManager.default.fileExists(atPath: message.attachments[0].file.path))
 		#expect(await rig.calls("send").isEmpty)
-
-		// Tried again: a new draft, and the file goes up again from the start.
-		var retried = try #require(try rig.store.outgoing(id: uploadId))
-		#expect(retried.serverDraftId == nil)
-		#expect(retried.uploads.isEmpty)
-		retried.state = .queued
-		try rig.store.saveOutgoing(retried)
+		// Its draft and uploads are forgotten; only the composer sends it again, as a new message.
+		#expect(failed.serverDraftId == nil)
+		#expect(failed.uploads.isEmpty)
+		#expect(failed.mustBeSentAsNew)
 		await rig.engine.syncNow()
-		#expect(await rig.calls("draft ").count == 2)
-		#expect(await rig.calls("start-upload").count == 2)
-		#expect(try rig.store.outgoing(id: uploadId)?.state == .queued)
-		#expect(await rig.calls("send").isEmpty)
+		#expect(await rig.calls("draft ").count == 1, "never tried again by itself")
 	}
 
 	@Test func draftDeletedAfterUploadsCompletedFailsInsteadOfFinishing() async throws {
@@ -552,7 +547,7 @@ import Testing
 		#expect(await rig.server.sent.isEmpty)
 	}
 
-	@Test func sendThatMayHaveGoneKeepsTheAttempt() async throws {
+	@Test func sendThatMayHaveGoneIsKeptAndNeverFinishedWhenItsDraftIsGone() async throws {
 		let rig = try await UploadRig()
 		// A server error: whether the mail went is unknown.
 		try rig.store.saveOutgoing(outgoing(plainId, subject: "Unsure"))
@@ -562,16 +557,68 @@ import Testing
 		#expect(unsure.state == .queued && unsure.sendAttempted)
 		try await rig.server.deleteDraft(id: try #require(unsure.serverDraftId))
 		await rig.engine.sendOutgoingNow()
-		#expect(try rig.store.outgoing(id: plainId) == nil, "a missing draft after an unanswered send means it went")
+		let kept = try #require(try rig.store.outgoing(id: plainId), "a missing draft never finishes the message (R13)")
+		#expect(kept.state == .failed(reason: SyncEngine.maybeSentReason))
+		#expect(kept.mustBeSentAsNew, "no plain retry")
 
-		// A transport error: the same.
+		// A transport error: the same, and it was sent once.
 		try rig.store.saveOutgoing(outgoing(uploadId, subject: "Lost"))
 		await rig.server.loseNextSendAnswer()
 		await rig.engine.sendOutgoingNow()
 		#expect(try rig.store.outgoing(id: uploadId)?.sendAttempted == true)
 		await rig.engine.sendOutgoingNow()
-		#expect(try rig.store.outgoing(id: uploadId) == nil)
+		#expect(try rig.store.outgoing(id: uploadId)?.state == .failed(reason: SyncEngine.maybeSentReason))
+		await rig.engine.sendOutgoingNow()
 		#expect(await rig.server.sent.map(\.subject) == ["Lost"], "sent once")
+	}
+
+	@Test func missingDraftAfterASendAttemptKeepsTheLargeFiles() async throws {
+		let rig = try await UploadRig()
+		let message = try rig.queue(uploadId, sizes: [10])
+		await rig.engine.syncNow()
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		try await eventually("upload completed") { try rig.store.outgoing(id: uploadId)?.hasUnfinishedUploads == false }
+		await rig.server.refuseSend(subject: "Large", with: .server(status: 503, message: nil))
+		await rig.engine.syncNow()
+		let draftId = try #require(try rig.store.outgoing(id: uploadId)?.serverDraftId)
+		try await rig.server.deleteDraft(id: draftId)
+		await rig.engine.syncNow()
+
+		let kept = try #require(try rig.store.outgoing(id: uploadId))
+		#expect(kept.state == .failed(reason: SyncEngine.maybeSentReason))
+		#expect(kept.mustBeSentAsNew)
+		#expect(FileManager.default.fileExists(atPath: message.attachments[0].file.path), "its files stay")
+		#expect(kept.attachments == message.attachments)
+	}
+
+	@Test func holdDuringASendWaitsForItsOutcome() async throws {
+		let rig = try await UploadRig()
+		try rig.store.saveOutgoing(outgoing(plainId, subject: "Plain"))
+		let engine = rig.engine
+		let hold = Mutex<Task<Bool, Never>?>(nil)
+		await rig.server.onSend {
+			// The composer opens the message while its send is on the way.
+			hold.withLock { $0 = Task { await engine.holdOutgoing(id: plainId) } }
+			try? await Task.sleep(for: .milliseconds(50))
+		}
+		await rig.engine.sendOutgoingNow()
+		let went = try #require(hold.withLock { $0 })
+		#expect(await went.value == false, "it went: there is nothing to open")
+		#expect(await rig.server.sent.map(\.subject) == ["Plain"])
+
+		// A send that fails leaves the message to the composer, and no run sends it while it is held.
+		try rig.store.saveOutgoing(outgoing(uploadId, subject: "Unsure"))
+		await rig.server.refuseSend(subject: "Unsure", with: .server(status: 503, message: nil))
+		await rig.server.onSend {
+			hold.withLock { $0 = Task { await engine.holdOutgoing(id: uploadId) } }
+			try? await Task.sleep(for: .milliseconds(50))
+		}
+		await rig.engine.sendOutgoingNow()
+		let stays = try #require(hold.withLock { $0 })
+		#expect(await stays.value == true)
+		await rig.server.allowSend(subject: "Unsure")
+		await rig.engine.sendOutgoingNow()
+		#expect(await rig.calls("send").count == 2, "held: not sent again")
 	}
 
 	@Test func lastPartEndingDuringTheWakeSendPassIsSentInTheSameWake() async throws {
