@@ -11,7 +11,7 @@ const root = process.cwd(), dir = mkdtempSync(join(root, 'node_modules', 'undo-s
 after(() => rmSync(dir, { recursive: true, force: true }));
 const mocks = {
 	'@/lib/email/outbound-provider': 'export const getOutboundProviderConfig=async()=>({provider:"resend"});export const sendThroughProvider=(...args)=>globalThis.undoProbe.send(...args);',
-	'@/lib/email/attachments': 'export const loadMessageAttachmentContents=async()=>[];export const storeMessageAttachments=async()=>{await globalThis.undoProbe.store?.();return [];};export const cleanupUnpublishedAttachments=async()=>{};export const validateAttachments=()=>{};export const normalizeAttachmentContent=x=>x;',
+	'@/lib/email/attachments': 'export const loadMessageAttachmentContents=async()=>[];export const storeMessageAttachments=async()=>{await globalThis.undoProbe.store?.();return [];};export const cleanupUnpublishedAttachments=async()=>{};export const validateAttachments=()=>{};export const normalizeAttachmentContent=x=>x;export const decodeBase64Content=x=>x;',
 	'@/lib/email/webhooks': 'export const dispatchWebhooks=async()=>{};',
 	'@/lib/mailboxes/audit': 'export const createAuditLog=async()=>{};',
 	'@/lib/contacts/gravatar': 'export const importGravatarAvatar=async()=>null;',
