@@ -326,6 +326,8 @@ GERMAN = {
     "Delivery is unclear – check Sent before sending again.": "Zustellung unklar – schau in Gesendet nach, bevor du erneut sendest.",
     "Delivery unclear": "Zustellung unklar",
     "A file is missing from the draft. Try again to upload it again.": "Eine Datei fehlt im Entwurf. Versuch es noch einmal, dann wird sie neu hochgeladen.",
+    "A file is empty. Remove it and try again.": "Eine Datei ist leer. Entfern sie und versuch es noch einmal.",
+    "Empty files cannot be attached.": "Leere Dateien kannst du nicht anhängen.",
     "This message is no longer waiting in the outbox.": "Diese Nachricht wartet nicht mehr im Ausgang.",
     "Not saved": "Nicht gespeichert",
     "The message could not be saved. Try again.": "Die Nachricht konnte nicht gespeichert werden. Versuch es noch einmal.",

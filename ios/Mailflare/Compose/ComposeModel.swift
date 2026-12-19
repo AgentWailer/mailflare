@@ -40,7 +40,7 @@ extension SyncEngine: ComposeOutbox {}
 @Observable
 final class ComposeModel {
 	enum AttachmentError: Error, Equatable {
-		case fileTooLarge, tooManyLarge, messageTooLarge, notEnoughSpace, unreadable
+		case fileTooLarge, tooManyLarge, messageTooLarge, notEnoughSpace, unreadable, empty
 
 		init(_ limit: AttachLimit) {
 			switch limit {
@@ -58,6 +58,7 @@ final class ComposeModel {
 			case .messageTooLarge: String(localized: "Large files can be at most 10 GB together.")
 			case .notEnoughSpace: String(localized: "There is not enough free space on this iPhone to send this file.")
 			case .unreadable: String(localized: "This file could not be read.")
+			case .empty: String(localized: "Empty files cannot be attached.")
 			}
 		}
 	}
@@ -191,6 +192,10 @@ final class ComposeModel {
 
 	/// True once the user has put something of their own into the message.
 	var hasContent: Bool { !attachments.isEmpty || written != baseline }
+
+	/// Whether throwing the message away is asked about first: when it holds something, or is a
+	/// message the outbox keeps, however empty it looks now.
+	var asksBeforeDiscarding: Bool { hasContent || isInOutbox }
 
 	/// The kind of message, for the composer's title.
 	var kind: ComposeIntent { intent }
@@ -393,6 +398,8 @@ final class ComposeModel {
 	/// goes as a download link. The copy is made by the file system, never read into memory.
 	func attach(fileAt source: URL, type: String) throws(AttachmentError) {
 		guard let size = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw .unreadable }
+		// The server takes no empty file.
+		guard size > 0 else { throw .empty }
 		let large: Bool
 		do { large = try LargeFilePolicy.classify(size: size, existing: attachments) } catch { throw AttachmentError(error) }
 		// The copy, and for a large file the parts cut from it while it uploads.
@@ -412,6 +419,8 @@ final class ComposeModel {
 	}
 
 	func removeAttachment(_ attachment: OutgoingAttachment) {
+		// While the message is being kept, what is kept is already decided.
+		guard !isSaving else { return }
 		attachments.removeAll { $0 == attachment }
 		// A file the stored message still lists goes only once the message is kept without it: closed
 		// without keeping, or kept in vain, the stored message still has it.

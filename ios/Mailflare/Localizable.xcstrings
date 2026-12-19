@@ -145,6 +145,22 @@
         }
       }
     },
+    "A file is empty. Remove it and try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Datei ist leer. Entfern sie und versuch es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A file is empty. Remove it and try again."
+          }
+        }
+      }
+    },
     "A file is missing from the draft. Try again to upload it again.": {
       "localizations": {
         "de": {
@@ -1453,6 +1469,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Edit draft"
+          }
+        }
+      }
+    },
+    "Empty files cannot be attached.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leere Dateien kannst du nicht anhängen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty files cannot be attached."
           }
         }
       }

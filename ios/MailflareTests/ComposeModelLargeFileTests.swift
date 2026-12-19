@@ -23,6 +23,9 @@ actor OutboxStub: ComposeOutbox {
 	private var holdFinds = true
 	/// Runs while the composer reconciles, as if the outbox did something meanwhile.
 	private var duringReconcile: (@Sendable () -> Void)?
+	/// Awaited before a reconcile answers, as if the outbox took its time.
+	private var waitBeforeReturn: (@Sendable () async -> Void)?
+	func waitDuringReconcile(_ work: @escaping @Sendable () async -> Void) { waitBeforeReturn = work }
 
 	func holdOutgoing(id: String) async -> Bool {
 		held.append(id)
@@ -46,9 +49,10 @@ actor OutboxStub: ComposeOutbox {
 		waitingHold = nil
 	}
 
-	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) -> OutgoingMessage {
+	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage {
 		reconciled.append((previous, current))
 		duringReconcile?()
+		await waitBeforeReturn?()
 		var result = current
 		let kept = Set(current.attachments.map(\.id))
 		for attachment in previous.attachments where !kept.contains(attachment.id) { result.uploads[attachment.id] = nil }
@@ -447,4 +451,57 @@ nonisolated func physicalFootprint() -> Int64 {
 		#expect(model.attachments.first?.large == true)
 		#expect(growth < 100_000_000, "peak memory grew by \(growth) bytes")
 	}
+
+	// Council round 2, item 2 (Sol F2): a file cannot be removed while Send is keeping the message,
+	// so the queued message never holds a file the composer no longer shows.
+	@Test func `a file cannot be removed while the message is being kept`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		let attachment = try #require(model.attachments.first)
+		await outbox.waitDuringReconcile {
+			await MainActor.run {
+				#expect(model.isSaving)
+				model.removeAttachment(attachment)
+			}
+		}
+
+		#expect(await model.send())
+		let row = try #require(try session.store.outgoing(id: stored.id))
+		#expect(model.attachments.map(\.id) == [attachment.id], "the removal is refused while Send keeps the message")
+		#expect(row.attachments.map(\.id) == model.attachments.map(\.id))
+		#expect(FileManager.default.fileExists(atPath: attachment.file.path))
+	}
+
+	// Council round 2, item 8: the server takes no empty file, so one is refused when it is attached.
+	@Test func `an empty file is refused when it is attached`() async throws {
+		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files)
+		await model.load()
+		let source = try generatedFile(size: 0, named: "leer.txt")
+		defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+		#expect(throws: ComposeModel.AttachmentError.empty) { try model.attach(fileAt: source, type: "text/plain") }
+		#expect(model.attachments.isEmpty)
+		#expect(ComposeModel.AttachmentError.empty.message == String(localized: "Empty files cannot be attached."))
+	}
+
+	// Council round 2, item 10 (Gemini F6): a stored outbox message emptied in the composer is not
+	// thrown away without asking: the bin and Cancel ask to keep or discard it.
+	@Test func `an emptied outbox message asks before it is thrown away`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: OutboxStub())
+		await model.load()
+		model.removeAttachment(try #require(model.attachments.first))
+		model.to = []
+		model.subject = ""
+		model.body = NSAttributedString(string: "")
+		#expect(!model.hasContent, "it looks empty")
+		#expect(model.asksBeforeDiscarding, "but it is a stored message the user kept")
+		let fresh = ComposeModel(intent: .new(), session: session, filesDirectory: files, outbox: OutboxStub())
+		await fresh.load()
+		#expect(!fresh.asksBeforeDiscarding, "an empty new message still goes without asking")
+	}
 }
+

@@ -174,6 +174,9 @@ enum OutboxRowText {
 			if reason == SyncEngine.fileMissingOnDraftReason {
 				return String(localized: "A file is missing from the draft. Try again to upload it again.", bundle: words.bundle, locale: words.locale)
 			}
+			if reason == SyncEngine.emptyFileReason {
+				return String(localized: "A file is empty. Remove it and try again.", bundle: words.bundle, locale: words.locale)
+			}
 			if reason == SyncEngine.notEnoughSpaceReason {
 				return String(localized: "There is not enough free space on this iPhone to send this file.", bundle: words.bundle, locale: words.locale)
 			}

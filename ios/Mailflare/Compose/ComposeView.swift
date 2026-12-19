@@ -49,9 +49,9 @@ struct ComposeView: View {
 		}
 	}
 
-	/// The bin, and Cancel for anything else: asks when there is something to keep.
+	/// The bin, and Cancel for anything else: asks when there is something to keep, or a stored message.
 	private func askToDiscard() {
-		if model.hasContent || !photoImports.isEmpty { isAskingToKeep = true } else { Task { await model.discard(); dismiss() } }
+		if model.asksBeforeDiscarding || !photoImports.isEmpty { isAskingToKeep = true } else { Task { await model.discard(); dismiss() } }
 	}
 
 	/// Stops every import of picked media; a batch stopped this way attaches nothing more and
@@ -355,6 +355,7 @@ struct ComposeView: View {
 						Text(Int64(attachment.size), format: .byteCount(style: .file)).font(Typo.caption).foregroundStyle(Theme.secondaryText)
 					}
 					IconButton(symbol: "xmark.circle.fill", label: "Remove \(attachment.filename)", edge: .trailing) { model.removeAttachment(attachment) }
+						.disabled(model.isSaving)
 						.foregroundStyle(Theme.secondaryText)
 				}
 				.padding(.leading, Metrics.space3)

@@ -67,6 +67,12 @@ import MailflareKit
 		#expect(OutboxRowText.text(for: full, progress: 0, waiting: false, words: german) == "Auf dem iPhone ist nicht genug Speicher frei, um diese Datei zu senden.")
 	}
 
+	// Council round 2, item 8: an empty file kept from before stops the message with words of its own.
+	@Test func `a message with an empty file says so`() {
+		let empty = message(.failed(reason: SyncEngine.emptyFileReason))
+		#expect(OutboxRowText.text(for: empty, progress: 0, waiting: false, words: german) == "Eine Datei ist leer. Entfern sie und versuch es noch einmal.")
+	}
+
 	@Test func `a message without uploads under way has no upload text`() {
 		#expect(OutboxRowText.text(for: message(.queued, uploaded: true), progress: 1, waiting: false, words: german) == nil)
 		#expect(OutboxRowText.text(for: message(.draft), progress: 0, waiting: false, words: german) == nil)
