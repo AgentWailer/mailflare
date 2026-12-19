@@ -110,7 +110,7 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 		return () => {
 			mounted.current = false;
 			// A closed composer cannot finish or remove its uploads, so the server's are discarded too;
-			// otherwise the kept draft could not be sent (UPLOAD_PENDING) until the nightly cleanup.
+			// otherwise the kept draft could not be sent (UPLOAD_PENDING) until /api/send counts them as abandoned.
 			for (const run of active.values()) { run.controller.abort(); void discardRun(run, true); }
 			active.clear();
 		};

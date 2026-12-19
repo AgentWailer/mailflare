@@ -57,7 +57,7 @@ async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = 
 	DB.db.exec(`INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES('owner','owner@example.test','x','Owner','user',1);
 	INSERT INTO domains(id,user_id,hostname,zone_id,status,created_at) VALUES('domain','owner','example.test','zone','active',1);
 	INSERT INTO mailboxes(id,user_id,domain_id,local_part,type,created_at) VALUES('box','owner','domain','owner','personal',1);`);
-	const objects = new Map(), sent = [], queued = [], unreadable = new Set();
+	const objects = new Map(), sent = [], queued = [], unreadable = new Set(), aborted = [];
 	const env = {
 		DB, FILES_ORIGIN: filesOrigin,
 		OUTBOUND_QUEUE: { send: async (body, options) => { queued.push({ body, options }); } },
@@ -70,6 +70,7 @@ async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = 
 			put: async (key, value) => { objects.set(key, value instanceof Blob || value instanceof ReadableStream ? await new Response(value).arrayBuffer() : value); },
 			delete: async keys => { for (const key of [keys].flat()) objects.delete(key); },
 			list: async () => ({ objects: [], truncated: false }),
+			resumeMultipartUpload: (key, uploadId) => ({ abort: async () => { aborted.push({ key, uploadId }); } }),
 		},
 	};
 	globalThis.__mailflareNodeEnv = env;
@@ -94,7 +95,7 @@ async function fixture(t, { provider = 'resend', filesOrigin = FILES_ORIGIN } = 
 			.run(id, draftId, filename, 'application/octet-stream', declared ?? bytes, r2Key);
 		return r2Key;
 	};
-	return { DB, env, objects, sent, queued, row, draft, addFile, unreadable };
+	return { DB, env, objects, sent, queued, row, draft, addFile, unreadable, aborted };
 }
 
 const fields = { mailboxId: 'box', from: 'owner@example.test', to: 'maya@partner.test', cc: '', bcc: '', subject: 'Unterlagen', html: '<p>Anbei.</p>', text: 'Anbei.' };
@@ -220,14 +221,34 @@ test('no FILES_ORIGIN with a 60 MB draft file is 409 LINKS_UNAVAILABLE and nothi
 	assert.equal(f.DB.db.prepare("SELECT count(*) n FROM messages WHERE status<>'draft'").get().n, 0);
 });
 
-test('a pending upload on the draft is 409 UPLOAD_PENDING and nothing is sent', async t => {
+// A pending upload last touched `minutes` ago: a part PUT or a resumed start bumps updated_at.
+const pendingUpload = (f, draftId, minutes) => {
+	const touched = Math.floor(Date.now() / 1000) - minutes * 60;
+	f.DB.db.prepare(`INSERT INTO attachment_uploads(id,message_id,filename,content_type,size,r2_key,upload_id,part_size,fingerprint,created_at,updated_at) VALUES('up',?,'Video.mp4','video/mp4',60000000,?,'mp',67108864,'fp',?,?)`)
+		.run(draftId, `attachments/${draftId}/up/Video.mp4`, touched, touched);
+};
+
+test('an upload touched within ten minutes is 409 UPLOAD_PENDING and nothing is sent', async t => {
 	const f = await fixture(t);
 	const draftId = await f.draft();
-	f.DB.db.prepare(`INSERT INTO attachment_uploads(id,message_id,filename,content_type,size,r2_key,upload_id,part_size,fingerprint,created_at,updated_at) VALUES('up','${draftId}','Video.mp4','video/mp4',60000000,'attachments/${draftId}/up/Video.mp4','mp',67108864,'fp',1,1)`).run();
+	pendingUpload(f, draftId, 5);
 	const response = await send(draftId);
 	assert.equal(response.status, 409);
 	assert.deepEqual(await response.json(), { code: 'UPLOAD_PENDING', error: 'A file is still uploading' });
 	assert.equal(f.sent.length, 0);
+	assert.equal(f.row('SELECT count(*) n FROM attachment_uploads').n, 1, 'the upload stays');
+	assert.deepEqual(f.aborted, []);
+});
+
+test('an upload nobody touched for over ten minutes (a reload or closed tab) is discarded and the send goes', async t => {
+	const f = await fixture(t);
+	const draftId = await f.draft();
+	pendingUpload(f, draftId, 11);
+	await ok(await send(draftId));
+	assert.equal(f.sent.length, 1);
+	assert.doesNotMatch(f.sent[0].text, /Video\.mp4/, 'the unfinished file is not sent');
+	assert.equal(f.row('SELECT count(*) n FROM attachment_uploads').n, 0, 'the upload row is gone');
+	assert.deepEqual(f.aborted, [{ key: `attachments/${draftId}/up/Video.mp4`, uploadId: 'mp' }], 'its parts are discarded in storage');
 });
 
 test('the body block is German when the request locale is de', async t => {

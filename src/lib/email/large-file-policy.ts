@@ -10,6 +10,8 @@ export const LINK_EXPIRY_DAYS = [7, 30, 90] as const;
 export const DEFAULT_LINK_EXPIRY_DAYS = 30;
 /** A multipart upload untouched this long belongs to an abandoned draft and is aborted. */
 export const LINK_UPLOAD_ABANDON_MS = 24 * 60 * 60_000;
+/** An upload untouched this long (no part, no resumed start) was left by a reload, closed tab or crash: it no longer holds a send. */
+export const LINK_UPLOAD_STALE_MS = 10 * 60_000;
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
