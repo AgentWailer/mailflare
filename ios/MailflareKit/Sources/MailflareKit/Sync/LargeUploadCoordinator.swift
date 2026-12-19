@@ -1,0 +1,443 @@
+import Foundation
+
+/// Where the large files of a queued message stand, for the outbox.
+public enum UploadOutcome: Equatable, Sendable {
+	/// Every large file is on the draft: the message can be sent.
+	case ready
+	/// Files are still going up; `fraction` of their bytes are on the server.
+	case uploading(fraction: Double)
+	/// The server refused a file; `reason` is its wording.
+	case failed(reason: String)
+	/// The server draft is gone, deleted or sent from another device.
+	case draftGone
+}
+
+/// Drives each large file of the account's queued messages through the server's upload routes:
+/// start, parts through the background transfer, complete. Every change of a file's state is
+/// stored before more work starts, so an app ended at any point resumes where it was.
+public actor LargeUploadCoordinator {
+	private let accountId: String
+	private let api: any MailAPI
+	private let store: MailStore
+	private let transfer: any PartTransfer
+	private let partsDirectory: URL
+	private let requestForPart: @Sendable (String, String, Int) throws -> URLRequest
+
+	/// Parts handed to the transfer, or about to be, whose end has not been handled.
+	private var inFlight: Set<PartRef> = []
+	/// Parts planned whose task is not created yet.
+	private var starting: Set<PartRef> = []
+	/// Bytes sent of each part on its way.
+	private var sent: [PartRef: Int64] = [:]
+	/// Messages with a part that waits for a connection.
+	private var waiting: Set<String> = []
+	/// Files with a start, complete or settle call under way, as `messageId|attachmentId`.
+	private var busy: Set<String> = []
+	/// Messages open in the composer: nothing of theirs starts until they are advanced again.
+	private var paused: Set<String> = []
+	/// Set while another account is active: parts are recorded, none are started.
+	private var suspended = false
+	/// A part was redirected to the Access sign-in: nothing starts until the next `advance` says so.
+	private var needsSignIn = false
+	/// What a part's end decided for its message, handed out by the next `advance`.
+	private var verdicts: [String: UploadOutcome] = [:]
+
+	public init(accountId: String, api: any MailAPI, store: MailStore, transfer: any PartTransfer, partsDirectory: URL,
+	            requestForPart: @escaping @Sendable (String, String, Int) throws -> URLRequest) {
+		self.accountId = accountId
+		self.api = api
+		self.store = store
+		self.transfer = transfer
+		self.partsDirectory = partsDirectory
+		self.requestForPart = requestForPart
+	}
+
+	// MARK: For the outbox
+
+	/// Moves the message's large files on as far as possible now. Needs its `serverDraftId`.
+	public func advance(messageId: String) async throws -> UploadOutcome {
+		paused.remove(messageId)
+		suspended = false
+		if needsSignIn {
+			needsSignIn = false
+			throw APIError.accessDenied
+		}
+		if let verdict = verdicts.removeValue(forKey: messageId) { return verdict }
+		do {
+			let outcome = try await drive(messageId)
+			if outcome == .draftGone { await cancelParts { $0.messageId == messageId } }
+			return outcome
+		} catch {
+			guard let reason = Self.refusal(error) else { throw error }
+			await cancelParts { $0.messageId == messageId }
+			return .failed(reason: reason)
+		}
+	}
+
+	/// Starts what is missing for every queued message with unfinished uploads: at start and on a background wake.
+	public func resume() async {
+		suspended = false
+		guard !needsSignIn, let messages = try? store.outgoingMessages(in: [.queued]) else { return }
+		for message in messages where message.hasUnfinishedUploads && message.serverDraftId != nil && !paused.contains(message.id) && verdicts[message.id] == nil {
+			do {
+				let outcome = try await drive(message.id)
+				if outcome == .draftGone { await decide(message.id, .draftGone) }
+			} catch {
+				await absorb(error, of: message.id)
+				if needsSignIn { return }
+			}
+		}
+	}
+
+	/// Cancels the message's parts, while it is open in the composer. Finished parts stay on the server.
+	public func pause(messageId: String) async {
+		paused.insert(messageId)
+		waiting.remove(messageId)
+		await cancelParts { $0.messageId == messageId }
+	}
+
+	/// Cancels every part of this account, when another account becomes active.
+	public func cancelAll() async {
+		suspended = true
+		waiting.removeAll()
+		await cancelParts { _ in true }
+	}
+
+	/// Brings the server draft in line with files removed in the composer: a finished one is
+	/// removed from the draft, an unfinished upload is abandoned, and its state is dropped.
+	public func reconcile(previous: OutgoingMessage, current: OutgoingMessage) async throws {
+		let kept = Set(current.attachments.filter(\.large).map(\.id))
+		let removed = previous.attachments.filter { $0.large && !kept.contains($0.id) }
+		guard !removed.isEmpty else { return }
+		let messageId = previous.id
+		let stored = try store.outgoing(id: messageId)
+		let draftId = stored?.serverDraftId ?? previous.serverDraftId
+		for attachment in removed {
+			let attachmentId = attachment.id
+			await cancelParts { $0.messageId == messageId && $0.attachmentId == attachmentId }
+			if let draftId, let state = stored?.uploads[attachmentId] ?? previous.uploads[attachmentId] {
+				if let done = state.completedAttachmentId {
+					try await api.removeDraftAttachment(draftId: draftId, attachmentId: done)
+				} else if let uploadId = state.serverUploadId {
+					try await api.abandonUpload(draftId: draftId, uploadId: uploadId)
+				}
+			}
+			try? FileManager.default.removeItem(at: directory(messageId, attachmentId))
+			if var message = try store.outgoing(id: messageId), message.uploads[attachmentId] != nil {
+				message.uploads[attachmentId] = nil
+				try store.saveOutgoing(message)
+			}
+		}
+	}
+
+	/// The share of the message's large bytes on the server, counting parts on their way.
+	public func progress(messageId: String) -> Double {
+		guard let message = try? store.outgoing(id: messageId) else { return 0 }
+		var total = 0.0
+		var done = 0.0
+		for attachment in message.attachments where attachment.large {
+			total += Double(attachment.size)
+			guard let state = message.uploads[attachment.id] else { continue }
+			if state.isComplete {
+				done += Double(attachment.size)
+				continue
+			}
+			guard let partSize = state.partSize else { continue }
+			for part in state.uploaded { done += Double(Self.bytes(of: part, partSize: partSize, size: attachment.size)) }
+			for (ref, bytes) in sent where ref.messageId == messageId && ref.attachmentId == attachment.id && !state.uploaded.contains(ref.part) {
+				done += Double(min(Int(bytes), Self.bytes(of: ref.part, partSize: partSize, size: attachment.size)))
+			}
+		}
+		return total > 0 ? min(1, done / total) : 0
+	}
+
+	/// Whether a part of the message waits for a connection.
+	public func isWaiting(messageId: String) -> Bool { waiting.contains(messageId) }
+
+	// MARK: Events of the transfer
+
+	/// Reads the transfer's events for as long as the coordinator lives. The only reader of them.
+	public func run() async {
+		for await event in transfer.events { await handle(event) }
+	}
+
+	public func handle(_ event: PartEvent) async {
+		switch event {
+		case let .progress(ref, bytes):
+			guard ref.accountId == accountId else { return }
+			waiting.remove(ref.messageId)
+			sent[ref] = bytes
+		case let .waiting(ref):
+			guard ref.accountId == accountId else { return }
+			waiting.insert(ref.messageId)
+		case let .finished(ref, status, error):
+			guard ref.accountId == accountId else { return }
+			waiting.remove(ref.messageId)
+			await finished(ref, status: status, error: error)
+		}
+	}
+
+	private func finished(_ ref: PartRef, status: Int?, error: URLError?) async {
+		// An end that arrives after its part was started again belongs to the earlier task:
+		// the new task, its slot and its file stay.
+		let running = await transfer.running()
+		let again = running.contains(ref) || starting.contains(ref)
+		if !again {
+			inFlight.remove(ref)
+			sent[ref] = nil
+			deletePartFile(ref)
+		}
+		if let status, (200..<300).contains(status) {
+			// The server has the part, however late the answer.
+			try? update(ref.messageId, ref.attachmentId) { state in
+				guard state.serverUploadId != nil, let parts = state.parts, (1...parts).contains(ref.part) else { return }
+				state.uploaded.insert(ref.part)
+			}
+			await proceed(ref.messageId)
+			return
+		}
+		guard !again else { return }
+		switch (status, error?.code) {
+		case (_, .cancelled?):
+			// Paused or cancelled on purpose: started again when the message is advanced.
+			return
+		case (nil, .userAuthenticationRequired?):
+			needsSignIn = true
+		case (404?, _):
+			do {
+				if try await settle(ref.messageId, ref.attachmentId) == .draftGone {
+					await decide(ref.messageId, .draftGone)
+					return
+				}
+			} catch {
+				await absorb(error, of: ref.messageId)
+				return
+			}
+			await proceed(ref.messageId)
+		case let (status?, _) where (400..<500).contains(status) && status != 408 && status != 409:
+			await decide(ref.messageId, .failed(reason: SyncEngine.reason(for: APIError.server(status: status, message: nil))))
+		default:
+			// A server or transport error: the part goes again, and the message counts the attempt.
+			if var message = try? store.outgoing(id: ref.messageId) {
+				message.attempts += 1
+				try? store.saveOutgoing(message)
+			}
+			await proceed(ref.messageId)
+		}
+	}
+
+	/// After a part ended: completes what is due and fills the free slots, unless nothing may start now.
+	private func proceed(_ messageId: String) async {
+		guard !suspended, !needsSignIn, !paused.contains(messageId), verdicts[messageId] == nil,
+		      let message = try? store.outgoing(id: messageId), message.state == .queued, message.serverDraftId != nil else {
+			return
+		}
+		do {
+			if try await drive(messageId) == .draftGone { await decide(messageId, .draftGone) }
+		} catch {
+			await absorb(error, of: messageId)
+		}
+	}
+
+	/// Keeps an error of work no caller waits for: a refusal fails the message at its next `advance`,
+	/// a sign-in stops all work, anything else is tried again later.
+	private func absorb(_ error: any Error, of messageId: String) async {
+		if case APIError.accessDenied = error {
+			needsSignIn = true
+		} else if let reason = Self.refusal(error) {
+			await decide(messageId, .failed(reason: reason))
+		}
+	}
+
+	private func decide(_ messageId: String, _ outcome: UploadOutcome) async {
+		verdicts[messageId] = outcome
+		await cancelParts { $0.messageId == messageId }
+	}
+
+	/// The reason for an answer that trying again does not change.
+	private static func refusal(_ error: any Error) -> String? {
+		switch error {
+		case APIError.linksUnavailable, APIError.tooLarge:
+			return SyncEngine.reason(for: error)
+		case APIError.server(let status, _) where (400..<500).contains(status) && status != 408:
+			return SyncEngine.reason(for: error)
+		default:
+			return nil
+		}
+	}
+
+	// MARK: Moving files on
+
+	/// Starts and completes the message's files where due, then fills the free slots.
+	private func drive(_ messageId: String) async throws -> UploadOutcome {
+		guard let message = try store.outgoing(id: messageId) else { return .ready }
+		guard let draftId = message.serverDraftId else { return .uploading(fraction: progress(messageId: messageId)) }
+		for attachment in message.attachments where attachment.large {
+			if try await step(messageId, draftId: draftId, attachment) == .draftGone { return .draftGone }
+		}
+		guard try store.outgoing(id: messageId)?.hasUnfinishedUploads == true else { return .ready }
+		try await fill(including: messageId)
+		return .uploading(fraction: progress(messageId: messageId))
+	}
+
+	/// Starts the file's upload if it has none, and completes it once every part is recorded.
+	private func step(_ messageId: String, draftId: String, _ attachment: OutgoingAttachment) async throws -> UploadOutcome? {
+		let key = "\(messageId)|\(attachment.id)"
+		guard !busy.contains(key) else { return nil }
+		busy.insert(key)
+		defer { busy.remove(key) }
+		// A start can find every part on the server, and a refused complete starts over: a few rounds settle either.
+		for _ in 0..<3 {
+			// A message or file removed meanwhile has nothing left to do.
+			guard let message = try store.outgoing(id: messageId), message.attachments.contains(where: { $0.id == attachment.id && $0.large }) else { return nil }
+			let state = message.uploads[attachment.id] ?? UploadState()
+			if state.isComplete { return nil }
+			guard let uploadId = state.serverUploadId, let parts = state.parts, state.partSize != nil else {
+				let answer: UploadStart
+				do {
+					answer = try await api.startUpload(draftId: draftId, name: attachment.filename, size: attachment.size, contentType: attachment.type,
+					                                   fingerprint: "ios:\(messageId):\(attachment.id)")
+				} catch APIError.notFound {
+					return try await settle(messageId, attachment.id, locked: true)
+				}
+				// The server's list of parts is the truth: the device may have missed answers.
+				try update(messageId, attachment.id) { state in
+					switch answer {
+					case let .upload(id, partSize, parts, uploaded):
+						state = UploadState(serverUploadId: id, partSize: partSize, parts: parts, uploaded: Set(uploaded))
+					case let .stored(attachmentId):
+						state = UploadState(completedAttachmentId: attachmentId)
+					}
+				}
+				continue
+			}
+			guard (1...max(parts, 1)).allSatisfy(state.uploaded.contains) else { return nil }
+			do {
+				let id = try await api.completeUpload(draftId: draftId, uploadId: uploadId)
+				try update(messageId, attachment.id) { $0.completedAttachmentId = id }
+				return nil
+			} catch APIError.notFound {
+				return try await settle(messageId, attachment.id, locked: true)
+			} catch APIError.server(409, _) {
+				// The server misses a part this device recorded: a new start asks it which it holds.
+				try update(messageId, attachment.id) { $0 = UploadState() }
+			}
+		}
+		return nil
+	}
+
+	/// After a 404 for a file: the draft listing it means the file is complete; the draft without
+	/// it means the upload is gone and the file starts over; no draft means `.draftGone`.
+	private func settle(_ messageId: String, _ attachmentId: String, locked: Bool = false) async throws -> UploadOutcome? {
+		let key = "\(messageId)|\(attachmentId)"
+		if !locked {
+			// Another call is starting, completing or settling the file: that one decides.
+			guard !busy.contains(key) else { return nil }
+			busy.insert(key)
+		}
+		defer { if !locked { busy.remove(key) } }
+		guard let draftId = try store.outgoing(id: messageId)?.serverDraftId else { return nil }
+		let draft: ServerDraft
+		do {
+			draft = try await api.draft(id: draftId)
+		} catch APIError.notFound {
+			return .draftGone
+		}
+		let uploadId = try store.outgoing(id: messageId)?.uploads[attachmentId]?.serverUploadId
+		if let uploadId, draft.attachments?.contains(where: { $0.id == uploadId }) == true {
+			try update(messageId, attachmentId) { $0.completedAttachmentId = uploadId }
+		} else {
+			await cancelParts { $0.messageId == messageId && $0.attachmentId == attachmentId }
+			try update(messageId, attachmentId) { $0 = UploadState() }
+		}
+		return nil
+	}
+
+	/// Starts the next parts of the queued messages (and of `messageId`, whatever its state),
+	/// at most `PartPlanner.maxPerFile` per file and `PartPlanner.maxOverall` overall.
+	private func fill(including messageId: String) async throws {
+		let running = await transfer.running().filter { $0.accountId == accountId }
+		guard !suspended, !needsSignIn else { return }
+		var messages = try store.outgoingMessages(in: [.queued]).filter { !paused.contains($0.id) && verdicts[$0.id] == nil }
+		if !messages.contains(where: { $0.id == messageId }), let message = try store.outgoing(id: messageId) { messages.insert(message, at: 0) }
+		let states = messages.filter { $0.serverDraftId != nil }.flatMap { message in
+			message.attachments.filter(\.large).compactMap { attachment in
+				message.uploads[attachment.id].map { (messageId: message.id, attachmentId: attachment.id, state: $0) }
+			}
+		}
+		let refs = PartPlanner.next(states: states, inFlight: inFlight.union(running), accountId: accountId)
+		inFlight.formUnion(refs)
+		starting.formUnion(refs)
+		var failure: (any Error)?
+		for ref in refs {
+			do {
+				try await start(ref, in: messages)
+			} catch {
+				inFlight.remove(ref)
+				deletePartFile(ref)
+				failure = failure ?? error
+			}
+			starting.remove(ref)
+		}
+		if let failure { throw failure }
+	}
+
+	private func start(_ ref: PartRef, in messages: [OutgoingMessage]) async throws {
+		// Paused or cancelled while earlier parts were being started.
+		guard inFlight.contains(ref), !suspended else { return }
+		guard let message = messages.first(where: { $0.id == ref.messageId }), let draftId = message.serverDraftId,
+		      let attachment = message.attachments.first(where: { $0.id == ref.attachmentId }),
+		      let state = message.uploads[ref.attachmentId], let uploadId = state.serverUploadId, let partSize = state.partSize else {
+			inFlight.remove(ref)
+			return
+		}
+		let folder = directory(ref.messageId, ref.attachmentId)
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+		let file = try PartFile.write(source: attachment.file, part: ref.part, partSize: partSize, into: folder)
+		let request = try requestForPart(draftId, uploadId, ref.part)
+		await transfer.start(request, file: file, ref: ref)
+		if !inFlight.contains(ref) || suspended {
+			await transfer.cancel { $0 == ref }
+		}
+	}
+
+	/// Cancels this account's matching parts; their ends arrive as `.cancelled` and are not retried.
+	private func cancelParts(where matches: @escaping @Sendable (PartRef) -> Bool) async {
+		let cancelled = inFlight.filter(matches)
+		inFlight.subtract(cancelled)
+		for ref in cancelled { sent[ref] = nil }
+		let accountId = accountId
+		await transfer.cancel { $0.accountId == accountId && matches($0) }
+	}
+
+	// MARK: Storage
+
+	/// Changes one file's upload state, on the message as stored now, so other fields edited
+	/// meanwhile are kept. A file no longer on the message is left alone.
+	private func update(_ messageId: String, _ attachmentId: String, _ change: (inout UploadState) -> Void) throws {
+		guard var message = try store.outgoing(id: messageId),
+		      message.attachments.contains(where: { $0.id == attachmentId && $0.large }) else { return }
+		var state = message.uploads[attachmentId] ?? UploadState()
+		change(&state)
+		guard state != message.uploads[attachmentId] else { return }
+		message.uploads[attachmentId] = state
+		try store.saveOutgoing(message)
+	}
+
+	private func directory(_ messageId: String, _ attachmentId: String) -> URL {
+		partsDirectory.appending(path: messageId, directoryHint: .isDirectory).appending(path: attachmentId, directoryHint: .isDirectory)
+	}
+
+	/// The transfer deletes the files of tasks it started itself; after a relaunch it cannot.
+	private func deletePartFile(_ ref: PartRef) {
+		let folder = directory(ref.messageId, ref.attachmentId)
+		let suffix = ".part-\(ref.part)"
+		for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasSuffix(suffix) {
+			try? FileManager.default.removeItem(at: folder.appending(path: name))
+		}
+	}
+
+	private static func bytes(of part: Int, partSize: Int, size: Int) -> Int {
+		max(0, min(partSize, size - (part - 1) * partSize))
+	}
+}

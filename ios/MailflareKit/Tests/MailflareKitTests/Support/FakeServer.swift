@@ -227,6 +227,9 @@ actor FakeServer: MailAPI {
 	var draftCount: Int { drafts.count }
 	func loseNextSendAnswer() { loseSendAnswer = true }
 	func loseNextDraftAnswer() { loseDraftAnswer = true }
+	private var loseCompleteAnswer = false
+	/// The next complete goes through on the server, but its answer never arrives.
+	func loseNextCompleteAnswer() { loseCompleteAnswer = true }
 	func refuseSend(subject: String, with error: APIError) { refusals[subject] = error }
 	func addDraft(id: String) { drafts.insert(id) }
 
@@ -314,6 +317,7 @@ actor FakeServer: MailAPI {
 		guard upload.parts.count == upload.partCount else { throw APIError.server(status: 409, message: "Some parts are missing") }
 		uploads[uploadId] = nil
 		draftFiles[draftId, default: []].append(AttachmentInfo(id: upload.id, messageId: draftId, filename: upload.name, type: upload.contentType, size: upload.size))
+		if loseCompleteAnswer { loseCompleteAnswer = false; throw APIError.offline }
 		return upload.id
 	}
 
