@@ -270,6 +270,8 @@
 	"compose.upload.cancel": "Hochladen abbrechen",
 	"compose.upload.waiting": "Warte, bis {name} hochgeladen ist",
 	"compose.upload.failed": "Hochladen fehlgeschlagen",
+	"compose.upload.removing": "Wird entfernt …",
+	"compose.upload.failedHold": "{name} konnte nicht hochgeladen werden. Versuchen Sie es erneut oder entfernen Sie die Datei, um die Nachricht zu senden.",
 	"compose.upload.tooMany": "Eine Nachricht kann höchstens 20 große Dateien enthalten",
 	"compose.upload.tooLarge": "Große Dateien einer Nachricht dürfen zusammen höchstens 10 GB groß sein",
 	"compose.upload.fileTooLarge": "Diese Datei ist zu groß für einen Download-Link",

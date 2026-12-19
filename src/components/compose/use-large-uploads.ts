@@ -15,6 +15,8 @@ type Run = {
 	started: Promise<string | null>;
 	/** The file is on the draft: nothing pending is left on the server. */
 	done?: boolean;
+	/** What the attempt before a retry left on the server, discarded if this attempt never names its own. */
+	previous?: { draftId?: string; uploadId?: string };
 };
 type StartAnswer = { id?: string; partSize?: number; parts?: number; uploaded?: number[]; attachment?: ComposeStoredAttachment; error?: string; code?: string };
 
@@ -24,23 +26,37 @@ function cancelled(): DOMException {
 	return new DOMException("Upload cancelled", "AbortError");
 }
 
+/** Takes a file off the draft. True once it is gone, also when it was gone already. */
+async function removeDraftAttachment(draftId: string, attachmentId: string, keepalive = false): Promise<boolean> {
+	const response = await authFetch(`/api/drafts/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(attachmentId)}`, { method: "DELETE", keepalive, redirectOnUnauthorized: false });
+	return response.ok || response.status === 404;
+}
+
 /**
  * Discards an upload on the server. An upload that already became an attachment (its complete went through
  * meanwhile) answers 404; the attachment, which has the upload's id, is then taken off the draft instead.
- * `keepalive` lets the request outlive a composer that is closing.
+ * `keepalive` lets the request outlive a composer that is closing. True once nothing of it is left.
  */
-async function discardServerUpload(draftId: string, uploadId: string, keepalive = false): Promise<void> {
-	const draft = encodeURIComponent(draftId), id = encodeURIComponent(uploadId);
-	const response = await authFetch(`/api/drafts/${draft}/uploads/${id}`, { method: "DELETE", keepalive, redirectOnUnauthorized: false });
-	if (response.status === 404) await authFetch(`/api/drafts/${draft}/attachments/${id}`, { method: "DELETE", keepalive, redirectOnUnauthorized: false });
+async function discardServerUpload(draftId: string, uploadId: string, keepalive = false): Promise<boolean> {
+	const response = await authFetch(`/api/drafts/${encodeURIComponent(draftId)}/uploads/${encodeURIComponent(uploadId)}`, { method: "DELETE", keepalive, redirectOnUnauthorized: false });
+	if (response.ok) return true;
+	return response.status === 404 && await removeDraftAttachment(draftId, uploadId, keepalive);
 }
 
-/** Discards what a run left on the server, waiting for its start request if that has not answered yet. */
-function discardRun(run: Run, keepalive = false): void {
-	if (run.done) return;
-	void run.started.then((uploadId) => {
-		if (uploadId && run.draftId) return discardServerUpload(run.draftId, uploadId, keepalive);
-	}).catch(() => {});
+/**
+ * Discards what a run left on the server, waiting for its start request if that has not answered yet; a retry
+ * that never named an upload of its own discards the one its earlier attempt left. Resolves true once nothing
+ * of it is left on the server, false when the server could not be told.
+ */
+async function discardRun(run: Run, keepalive = false): Promise<boolean> {
+	if (run.done) return true;
+	try {
+		const uploadId = (await run.started) ?? run.previous?.uploadId;
+		const draftId = run.draftId ?? run.previous?.draftId;
+		return !uploadId || !draftId || await discardServerUpload(draftId, uploadId, keepalive);
+	} catch {
+		return false;
+	}
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
@@ -95,7 +111,7 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 			mounted.current = false;
 			// A closed composer cannot finish or remove its uploads, so the server's are discarded too;
 			// otherwise the kept draft could not be sent (UPLOAD_PENDING) until the nightly cleanup.
-			for (const run of active.values()) { run.controller.abort(); discardRun(run, true); }
+			for (const run of active.values()) { run.controller.abort(); void discardRun(run, true); }
 			active.clear();
 		};
 	}, []);
@@ -114,11 +130,15 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 		return new UploadError(t("compose.upload.failed"));
 	}, [t]);
 
-	const run = useCallback(async (id: string, file: File) => {
+	const run = useCallback(async (id: string, file: File, previous?: Run) => {
 		const controller = new AbortController();
 		let settleStart: (uploadId: string | null) => void = () => {};
-		// Kept after the run ends, so removing a failed upload can still discard it on the server.
-		const entry: Run = { controller, started: new Promise((resolve) => { settleStart = resolve; }) };
+		// Kept after the run ends, so removing a failed upload can still discard it on the server. A retry
+		// carries what the attempt before it left there, in case this one never gets as far.
+		const entry: Run = {
+			controller, started: new Promise((resolve) => { settleStart = resolve; }),
+			previous: previous && { draftId: previous.draftId ?? previous.previous?.draftId, uploadId: previous.uploadId ?? previous.previous?.uploadId },
+		};
 		runs.current.set(id, entry);
 		const { signal } = controller;
 		try {
@@ -194,7 +214,7 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 		const item = uploads.find((upload) => upload.id === id);
 		if (!item || item.state !== "failed") return;
 		update(id, { state: "uploading", error: undefined, progress: 0 });
-		void run(id, item.file);
+		void run(id, item.file, runs.current.get(id));
 	}, [run, update, uploads]);
 
 	const start = useCallback((file: File) => {
@@ -213,26 +233,30 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 	 */
 	const cancel = useCallback(async (id: string): Promise<boolean> => {
 		const item = uploads.find((upload) => upload.id === id);
-		if (!item) return true;
+		if (!item || item.state === "removing") return true;
 		const active = runs.current.get(id);
-		active?.controller.abort();
-		runs.current.delete(id);
 		if (item.state !== "done" && active) {
-			// Gone here at once; the server's upload is discarded once its start has answered. If its complete
-			// went through meanwhile, the attachment it became is removed instead: at once when this run already
-			// knows (the chip had not caught up), otherwise when the upload DELETE answers 404.
-			if (active.done && active.draftId && active.uploadId) {
-				void authFetch(`/api/drafts/${encodeURIComponent(active.draftId)}/attachments/${encodeURIComponent(active.uploadId)}`, { method: "DELETE", redirectOnUnauthorized: false }).catch(() => null);
-			} else discardRun(active);
+			active.controller.abort();
+			// The chip stays, and holds Send, until the server has let go of the upload: a message sent meanwhile
+			// would carry the file. The upload is discarded once its start has answered; if its complete went
+			// through meanwhile, the attachment it became is removed instead: at once when this run already knows
+			// (the chip had not caught up), otherwise when the upload DELETE answers 404.
+			update(id, { state: "removing" });
+			const discarded = active.done && active.draftId && active.uploadId
+				? await removeDraftAttachment(active.draftId, active.uploadId).catch(() => false)
+				: await discardRun(active);
+			if (!discarded) { update(id, { state: "failed", error: t("compose.error.removeAttachment") }); return false; }
+			runs.current.delete(id);
 		} else if (item.attachment) {
 			const draftId = item.attachment.messageId ?? (await provider.current().catch(() => null));
 			if (!draftId) return false;
 			const response = await authFetch(`/api/drafts/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(item.attachment.id)}`, { method: "DELETE" }).catch(() => null);
 			if (!response || (!response.ok && response.status !== 404)) return false;
+			runs.current.delete(id);
 		}
 		if (mounted.current) setUploads((current) => current.filter((upload) => upload.id !== id));
 		return true;
-	}, [uploads]);
+	}, [t, update, uploads]);
 
 	/** Forgets every upload, stopping those still running (after a send, or with the draft deleted). */
 	const clear = useCallback(() => {
@@ -241,5 +265,11 @@ export function useLargeUploads(draftIdProvider: () => Promise<string>) {
 		if (mounted.current) setUploads([]);
 	}, []);
 
-	return { uploads, start, cancel, retry, clear, busy: uploads.some((upload) => upload.state === "uploading") };
+	return {
+		uploads, start, cancel, retry, clear,
+		/** A file is still on its way up, or on its way off the draft: Send waits. */
+		busy: uploads.some((upload) => upload.state === "uploading" || upload.state === "removing"),
+		/** A file did not make it up: Send waits until it is tried again or removed. */
+		failed: uploads.some((upload) => upload.state === "failed"),
+	};
 }

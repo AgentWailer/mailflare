@@ -47,7 +47,8 @@ export type ComposeAttachment = {
 	file: File;
 };
 
-export type LargeUploadState = "uploading" | "done" | "failed";
+/** "removing": cancelled, and waiting for the server to discard it. */
+export type LargeUploadState = "uploading" | "done" | "failed" | "removing";
 
 /** A file over the upload threshold, sent into the draft in parts as soon as it is added. */
 export type LargeUpload = {

@@ -31,6 +31,7 @@ const MiB = 1024 * 1024, PART = 16 * MiB, VIDEO = 60_000_000, SECOND = 20_000_00
 const sparse = (name, size) => { const path = join(dir, name); const fd = openSync(path, 'w'); ftruncateSync(fd, size); closeSync(fd); return path; };
 const videoPath = sparse('Urlaub.mov', VIDEO), secondPath = sparse('Rohschnitt.mov', SECOND);
 const previewPath = sparse('Vorschau.mov', 9_000_000), cutPath = sparse('Schnitt.mov', 10_000_000), farewellPath = sparse('Abschied.mov', 12_000_000);
+const draftCutPath = sparse('Entwurf.mov', 9_500_000);
 const field = (body, name) => body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([\\s\\S]*?)\\r\\n--`))?.[1];
 const directory = [{ email: 'maya.chen@lumen.test', name: 'Maya Chen', sends: 9, lastSentAt: 5, lastSeenAt: 5, source: 'outbound' }];
 
@@ -62,7 +63,7 @@ try {
 		// Server upload ids by file name, and the uploads whose complete already turned them into attachments.
 		const idOf = new Map(), completed = new Set();
 		const held = new Map();
-		const holds = new Set(), failOnce = new Set();
+		const holds = new Set(), failOnce = new Set(), failStart = new Set();
 		const uploads = new Map();
 		let nextUpload = 1;
 		await page.route('**/api/**', async route => {
@@ -78,6 +79,7 @@ try {
 				const body = request.postDataJSON();
 				calls.starts.push(body);
 				if (holds.has('start:' + body.name)) await new Promise(resolve => held.set('start:' + body.name, resolve));
+				if (failStart.delete(body.name)) return json({ error: 'Synthetic start failure' }, 500);
 				// The same file picked again continues where it stopped, as the server does by fingerprint.
 				const known = [...uploads.values()].find(item => item.fingerprint === body.fingerprint);
 				if (known) return json({ id: known.id, partSize: PART, parts: Math.ceil(body.size / PART), uploaded: [...known.parts].sort(), resumed: true });
@@ -93,8 +95,8 @@ try {
 					const number = Number(url.searchParams.get('part'));
 					const key = `${part[1]}:${number}`;
 					calls.puts.push({ id: part[1], part: number, bytes: request.postDataBuffer()?.length ?? 0 });
-					if (failOnce.delete(key)) return json({ error: 'Upload not found' }, 404);
 					const named = `part:${upload.name}:${number}`;
+					if (failOnce.delete(key) || failOnce.delete(named)) return json({ error: 'Upload not found' }, 404);
 					if (holds.has(key)) await new Promise(resolve => held.set(key, resolve));
 					else if (holds.has(named)) await new Promise(resolve => held.set(named, resolve));
 					upload.parts.add(number);
@@ -106,7 +108,13 @@ try {
 					return json({ attachment: { id: upload.id, messageId: 'draft', filename: upload.name, size: upload.size, type: 'video/quicktime', disposition: 'attachment', contentId: null } }).catch(() => {});
 				}
 				// An upload that became an attachment is no longer an upload, as on the server.
-				if (method === 'DELETE') { calls.deletes.push(part[1]); if (completed.has(part[1])) return json({ error: 'Upload not found' }, 404); uploads.delete(part[1]); return json({ ok: true }); }
+				if (method === 'DELETE') {
+					calls.deletes.push(part[1]);
+					if (holds.has('delete:' + upload?.name)) await new Promise(resolve => held.set('delete:' + upload.name, resolve));
+					if (completed.has(part[1])) return json({ error: 'Upload not found' }, 404);
+					uploads.delete(part[1]);
+					return json({ ok: true });
+				}
 			}
 			const attachment = path.match(/^\/api\/drafts\/draft\/attachments\/(att_up\d+)$/);
 			if (attachment && method === 'DELETE') { calls.attachmentDeletes.push(attachment[1]); return json({ ok: true });
@@ -155,7 +163,8 @@ try {
 		// 2. A part the server lost fails the upload (no blind retries on 404); picking the file again resumes.
 		release('att_up1:2');
 		await chip('Urlaub.mov').and(form.locator('[data-large-upload="failed"]')).waitFor();
-		assert.equal(await send.isDisabled(), false, `${tag}: a failed upload does not hold Send`);
+		assert.equal(await send.isDisabled(), true, `${tag}: a failed upload holds Send`);
+		await form.getByText(de['compose.upload.failedHold'].replace('{name}', 'Urlaub.mov'), { exact: true }).waitFor();
 		const sentBefore = calls.puts.length;
 		await fileInput.setInputFiles(videoPath);
 		await chip('Urlaub.mov').and(form.locator('[data-large-upload="done"]')).waitFor();
@@ -166,13 +175,18 @@ try {
 		assert.deepEqual(calls.completes, ['att_up1']);
 		assert.equal(calls.draftCreates, 1, `${tag}: no second draft`);
 
-		// 3. Cancelling a running upload discards it on the server.
+		// 3. Cancelling a running upload discards it on the server; the chip, and Send, wait until the server answered.
 		holds.add('att_up2:1');
+		holds.add('delete:Rohschnitt.mov');
 		await fileInput.setInputFiles(secondPath);
 		await until(() => held.has('att_up2:1'), 'second file did not start');
 		assert.equal(await send.isDisabled(), true);
 		await chip('Rohschnitt.mov').getByRole('button', { name: de['compose.upload.cancel'], exact: true }).click();
-		await until(() => calls.deletes.includes('att_up2'), 'cancel did not delete the upload');
+		await until(() => held.has('delete:Rohschnitt.mov'), 'cancel did not delete the upload');
+		await chip('Rohschnitt.mov').and(form.locator('[data-large-upload="removing"]')).waitFor();
+		assert.match(await chip('Rohschnitt.mov').innerText(), new RegExp(de['compose.upload.removing']));
+		assert.equal(await send.isDisabled(), true, `${tag}: Send waits until the cancelled upload is discarded`);
+		release('delete:Rohschnitt.mov');
 		await chip('Rohschnitt.mov').waitFor({ state: 'detached' });
 		release('att_up2:1');
 		assert.equal(await send.isDisabled(), false);
@@ -183,9 +197,11 @@ try {
 		await fileInput.setInputFiles(previewPath);
 		await until(() => held.has('start:Vorschau.mov'), 'third file did not start');
 		await chip('Vorschau.mov').getByRole('button', { name: de['compose.upload.cancel'], exact: true }).click();
-		await chip('Vorschau.mov').waitFor({ state: 'detached' });
+		await chip('Vorschau.mov').and(form.locator('[data-large-upload="removing"]')).waitFor();
+		assert.equal(await send.isDisabled(), true, `${tag}: Send waits for the start to answer and the upload to go`);
 		release('start:Vorschau.mov');
 		await until(() => idOf.has('Vorschau.mov') && calls.deletes.includes(idOf.get('Vorschau.mov')), 'the late upload was not discarded');
+		await chip('Vorschau.mov').waitFor({ state: 'detached' });
 
 		// 3c. Cancelled while complete was under way: the upload is gone (404), so the attachment it became goes.
 		holds.add('complete:Schnitt.mov');
@@ -196,6 +212,22 @@ try {
 		assert(calls.deletes.includes(idOf.get('Schnitt.mov')), `${tag}: the upload DELETE came first`);
 		release('complete:Schnitt.mov');
 		await chip('Schnitt.mov').waitFor({ state: 'detached' });
+		assert.equal(await send.isDisabled(), false);
+
+		// 3d. A retry whose start fails still discards, on removal, the upload the first attempt left on the server.
+		failOnce.add('part:Entwurf.mov:1');
+		await fileInput.setInputFiles(draftCutPath);
+		await chip('Entwurf.mov').and(form.locator('[data-large-upload="failed"]')).waitFor();
+		const leftOver = idOf.get('Entwurf.mov');
+		failStart.add('Entwurf.mov');
+		const startsBefore = calls.starts.length;
+		await chip('Entwurf.mov').getByRole('button', { name: de['message.retry'], exact: true }).click();
+		await until(() => calls.starts.length > startsBefore && !failStart.has('Entwurf.mov'), 'the retry did not start');
+		await chip('Entwurf.mov').and(form.locator('[data-large-upload="failed"]')).waitFor();
+		assert.equal(await send.isDisabled(), true, `${tag}: still failed, still held`);
+		await chip('Entwurf.mov').getByRole('button', { name: de['compose.removeAttachment'], exact: true }).click();
+		await until(() => calls.deletes.includes(leftOver), 'the first attempt\'s upload was not discarded');
+		await chip('Entwurf.mov').waitFor({ state: 'detached' });
 		assert.equal(await send.isDisabled(), false);
 
 		// 4. Seven days, then send: the request carries the choice and the draft holding the file.
@@ -243,7 +275,7 @@ try {
 		release('part:Abschied.mov:1');
 
 		assert.deepEqual(errors, [], `${tag}: page errors`);
-		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, resumed: true, cancelDeletes: true, cancelBeforeStart: true, cancelDuringComplete: true, closeDiscards: true, expiry: 7, linkCard: true }));
+		console.log(JSON.stringify({ ...config, draftOnce: true, progress, sendHeld: true, failedHolds: true, resumed: true, cancelDeletes: true, cancelHoldsSend: true, cancelBeforeStart: true, cancelDuringComplete: true, retryDiscardsEarlier: true, closeDiscards: true, expiry: 7, linkCard: true }));
 		await context.close();
 	}
 } finally {

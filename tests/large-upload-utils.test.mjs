@@ -96,6 +96,7 @@ test('sendsAsLink: uploads, stored files over the cap and linked references show
 	assert.equal(utils.sendsAsLink({ uploads: [], stored: [{ size: 10, linked: true }] }, policy), true);
 	assert.equal(utils.sendsAsLink({ uploads: [{ state: 'uploading' }], stored: [] }, policy), true);
 	assert.equal(utils.sendsAsLink({ uploads: [{ state: 'failed' }], stored: [] }, policy), false, 'a failed upload sends nothing');
+	assert.equal(utils.sendsAsLink({ uploads: [{ state: 'removing' }], stored: [] }, policy), false, 'nor does one being removed');
 	assert.equal(utils.sendsAsLink({ uploads: [{ state: 'done' }], stored: [] }, { ...policy, linksEnabled: false }), false);
 });
 

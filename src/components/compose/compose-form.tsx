@@ -145,6 +145,7 @@ export function ComposeForm({
 	// The expiry choice is offered when a file is sure to go as a link (see sendsAsLink for what is not known here).
 	const showLinkExpiry = sendsAsLink({ uploads: largeUploads.uploads, stored: storedAttachments }, attachmentPolicy);
 	const uploadingFile = largeUploads.uploads.find((upload) => upload.state === "uploading")?.file.name ?? null;
+	const failedUpload = largeUploads.uploads.find((upload) => upload.state === "failed")?.file.name ?? null;
 	// Told to the provider, so a mail link or an undone send does not replace a message being written.
 	// A draft still loading counts: what it holds is not known yet. So does a picture pasted into an empty body.
 	const holdsMessage = useMemo(() => loadingDraft || to.length + cc.length + bcc.length + attachments.length + storedAttachments.length + uploadCount > 0 || !!subject.trim() || !!quotedHtml || hasAuthoredPicture(html) || !!authoredPlainText(html).trim(), [attachments.length, bcc.length, cc.length, html, loadingDraft, quotedHtml, storedAttachments.length, subject, to.length, uploadCount]);
@@ -432,7 +433,8 @@ export function ComposeForm({
 			seen: seenRecipients.current,
 			// A reply's subject is the other side's wording ("Re: Rechnung im Anhang"); only a new message's is the writer's.
 			bodyText: threading || quotedHtml ? authoredPlainText(html) : `${subject}\n${authoredPlainText(html)}`,
-			hasAttachments: attachments.length + storedAttachments.length + uploadCount > 0,
+			// A file that did not make it up, or is being removed, goes with nothing.
+			hasAttachments: attachments.length + storedAttachments.length + largeUploads.uploads.filter((upload) => upload.state === "uploading" || upload.state === "done").length > 0,
 		});
 	}
 
@@ -444,7 +446,7 @@ export function ComposeForm({
 	}
 
 	async function send(options: { confirmed?: boolean; recipients?: RecipientLines } = {}) {
-		if (refineActive || loading || largeUploads.busy) return;
+		if (refineActive || loading || largeUploads.busy || largeUploads.failed) return;
 		setToast(null);
 		const { to, cc, bcc } = options.recipients ?? recipientLines;
 		const reject = (field: "to" | "cc" | "bcc" | "body", message: string) => {
@@ -791,20 +793,23 @@ export function ComposeForm({
 						</>
 					)}
 					{upload.state === "done" && <span className="text-xs text-neutral-400">{formatAttachmentSize(upload.file.size)}</span>}
+					{upload.state === "removing" && <span className="text-xs text-neutral-500">{t("compose.upload.removing")}</span>}
 					{upload.state === "failed" && (
 						<>
 							<span className="max-w-40 truncate">{upload.error ?? t("compose.upload.failed")}</span>
 							<button type="button" className="underline" onClick={() => largeUploads.retry(upload.id)}>{t("message.retry")}</button>
 						</>
 					)}
-					<button
-						type="button"
-						onClick={() => void removeUpload(upload.id)}
-						className="rounded-full p-1 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700"
-					>
-						<X className="h-3.5 w-3.5" />
-						<span className="sr-only">{t(upload.state === "uploading" ? "compose.upload.cancel" : "compose.removeAttachment")}</span>
-					</button>
+					{upload.state !== "removing" && (
+						<button
+							type="button"
+							onClick={() => void removeUpload(upload.id)}
+							className="rounded-full p-1 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700"
+						>
+							<X className="h-3.5 w-3.5" />
+							<span className="sr-only">{t(upload.state === "uploading" ? "compose.upload.cancel" : "compose.removeAttachment")}</span>
+						</button>
+					)}
 				</div>
 			))}
 			{attachments.map((attachment) => (
@@ -833,6 +838,7 @@ export function ComposeForm({
 			))}
 		</div>
 		{uploadingFile && <p role="status" className="px-3 pb-1 text-xs text-neutral-600">{t("compose.upload.waiting", { name: uploadingFile })}</p>}
+		{failedUpload && <p role="status" className="px-3 pb-1 text-xs text-red-700">{t("compose.upload.failedHold", { name: failedUpload })}</p>}
 		{storedAttachments.some((attachment) => attachment.linked) && <p className="px-3 pb-1 text-xs text-neutral-500">{t("compose.linkedFromOriginal")}</p>}
 		{showLinkExpiry && (
 			<div className="flex items-center gap-2 px-3 pb-1 text-xs text-neutral-600">
@@ -1002,7 +1008,7 @@ export function ComposeForm({
 								<Button
 									type="submit"
 									size="sm"
-									disabled={loading || loadingDraft || refineActive || !fromAddr || largeUploads.busy}
+									disabled={loading || loadingDraft || refineActive || !fromAddr || largeUploads.busy || largeUploads.failed}
 									className="h-11 rounded-l-full rounded-r-none px-3 text-sm md:h-9 md:px-4"
 								>
 									{loading ? t(transfer ? "compose.sending" : "compose.preparing") : scheduledAt ? t("compose.schedule") : agentRevision !== null ? t("compose.reviewSend") : t("compose.send")}

@@ -272,6 +272,8 @@
 	"compose.upload.cancel": "Cancel upload",
 	"compose.upload.waiting": "Waiting for {name} to finish uploading",
 	"compose.upload.failed": "Upload failed",
+	"compose.upload.removing": "Removing…",
+	"compose.upload.failedHold": "{name} could not be uploaded. Try again or remove it to send the message.",
 	"compose.upload.tooMany": "A message can carry at most 20 large files",
 	"compose.upload.tooLarge": "Large files of one message may total at most 10 GB",
 	"compose.upload.fileTooLarge": "This file is too large to send as a download link",

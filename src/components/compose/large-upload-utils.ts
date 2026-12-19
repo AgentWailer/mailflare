@@ -93,5 +93,5 @@ export function sendsAsLink(
 ): boolean {
 	if (!policy.linksEnabled) return false;
 	const capBytes = policy.maxMb * 1_000_000;
-	return current.uploads.some((upload) => upload.state !== "failed") || current.stored.some((item) => item.linked || item.size > capBytes);
+	return current.uploads.some((upload) => upload.state === "uploading" || upload.state === "done") || current.stored.some((item) => item.linked || item.size > capBytes);
 }
