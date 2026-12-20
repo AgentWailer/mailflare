@@ -238,7 +238,7 @@ import MailflareKit
 		try Data("hello".utf8).write(to: source)
 		try model.attach(fileAt: source, type: "text/plain")
 		#expect(model.hasContent)
-		model.saveDraft()
+		await model.saveDraft()
 		let draft = try #require(try session.store.outgoingMessages().first)
 		#expect(draft.state == .draft)
 		#expect(draft.attachments.map(\.filename) == [source.lastPathComponent])
@@ -249,25 +249,31 @@ import MailflareKit
 		await reopened.load()
 		#expect(reopened.subject == "Später")
 		#expect(reopened.attachments.count == 1)
-		reopened.discard()
+		await reopened.discard()
 		#expect(try session.store.outgoingMessages().isEmpty)
 		#expect(!FileManager.default.fileExists(atPath: draft.attachments[0].file.path))
 	}
 
-	@Test func `more than ten files or more than the size the server takes are refused`() async throws {
+	@Test func `a file over 5 GB is refused, and an eleventh small file goes as a link`() async throws {
 		let model = ComposeModel(intent: .new(), session: try session(), filesDirectory: files)
 		await model.load()
-		let big = FileManager.default.temporaryDirectory.appending(path: "mailflare-big-\(UUID().uuidString).bin")
-		try Data(count: ComposeModel.maxAttachmentBytes + 1).write(to: big)
-		defer { try? FileManager.default.removeItem(at: big) }
-		#expect(throws: ComposeModel.AttachmentError.tooLarge) { try model.attach(fileAt: big, type: "application/octet-stream") }
+		// Sparse: as large as it says, without taking the room.
+		let huge = FileManager.default.temporaryDirectory.appending(path: "mailflare-huge-\(UUID().uuidString).bin")
+		FileManager.default.createFile(atPath: huge.path, contents: nil)
+		let handle = try FileHandle(forWritingTo: huge)
+		try handle.truncate(atOffset: UInt64(LargeFilePolicy.maxFileSize + 1))
+		try handle.close()
+		defer { try? FileManager.default.removeItem(at: huge) }
+		#expect(throws: ComposeModel.AttachmentError.fileTooLarge) { try model.attach(fileAt: huge, type: "application/octet-stream") }
 		for index in 0..<10 {
 			let small = FileManager.default.temporaryDirectory.appending(path: "mailflare-small-\(UUID().uuidString)-\(index).txt")
 			try Data("x".utf8).write(to: small)
 			try model.attach(fileAt: small, type: "text/plain")
 		}
+		#expect(!model.hasLargeAttachment)
 		let eleventh = FileManager.default.temporaryDirectory.appending(path: "mailflare-eleventh-\(UUID().uuidString).txt")
 		try Data("x".utf8).write(to: eleventh)
-		#expect(throws: ComposeModel.AttachmentError.tooMany) { try model.attach(fileAt: eleventh, type: "text/plain") }
+		try model.attach(fileAt: eleventh, type: "text/plain")
+		#expect(model.attachments.last?.large == true, "the inline files are full, so it goes the upload way")
 	}
 }

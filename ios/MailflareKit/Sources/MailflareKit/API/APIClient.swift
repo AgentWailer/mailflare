@@ -118,8 +118,13 @@ public struct APIClient: Sendable {
 		_ = try await data(.patch, "/api/drafts/\(Self.segment(id))", body: try JSONSerialization.data(withJSONObject: fields(draft), options: [.sortedKeys]))
 	}
 
+	/// A draft that is already gone is as good as deleted.
 	public func deleteDraft(id: String) async throws {
-		_ = try await data(.delete, "/api/drafts/\(Self.segment(id))")
+		do {
+			_ = try await data(.delete, "/api/drafts/\(Self.segment(id))")
+		} catch APIError.notFound {
+			return
+		}
 	}
 
 	public func draft(id: String) async throws -> ServerDraft {
@@ -129,16 +134,71 @@ public struct APIClient: Sendable {
 
 	/// Sends a message from its draft. The draft goes with the send, so a second request for the
 	/// same draft finds none and sends nothing: that is what makes a retry safe.
-	public func send(_ draft: DraftPayload, draftId: String, attachments: [OutgoingAttachment]) async throws {
+	/// Only the small files travel in the request; a large one is already on the draft and goes as a link.
+	public func send(_ draft: DraftPayload, draftId: String, attachments: [OutgoingAttachment], linkExpiryDays: Int?) async throws {
 		var fields = fields(draft)
 		fields["to"] = draft.to
 		fields["cc"] = draft.cc.isEmpty ? nil : draft.cc
 		fields["bcc"] = draft.bcc.isEmpty ? nil : draft.bcc
 		fields["draftId"] = draftId
-		if !attachments.isEmpty {
-			fields["attachments"] = try attachments.map { ["filename": $0.filename, "type": $0.type, "contentBase64": try Data(contentsOf: $0.file).base64EncodedString()] }
+		fields["linkExpiryDays"] = linkExpiryDays
+		let inline = attachments.filter { !$0.large }
+		if !inline.isEmpty {
+			fields["attachments"] = try inline.map { ["filename": $0.filename, "type": $0.type, "contentBase64": try Data(contentsOf: $0.file).base64EncodedString()] }
 		}
 		_ = try await data(.post, "/api/send", body: try JSONSerialization.data(withJSONObject: fields.compactMapValues { $0 }, options: [.sortedKeys]))
+	}
+
+	// MARK: Uploads of large files
+
+	/// Starts, or after an interruption continues, the upload of a file into a draft.
+	public func startUpload(draftId: String, name: String, size: Int, contentType: String, fingerprint: String) async throws -> UploadStart {
+		struct Answer: Decodable {
+			struct Stored: Decodable { let id: String }
+			let id: String?
+			let partSize: Int?
+			let parts: Int?
+			let uploaded: [Int]?
+			let attachment: Stored?
+		}
+		let fields: [String: Any] = ["name": name, "size": size, "contentType": contentType, "fingerprint": fingerprint]
+		let answer = try await decode(Answer.self, .post, "/api/drafts/\(Self.segment(draftId))/uploads", body: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]))
+		if let id = answer.id, let partSize = answer.partSize, let parts = answer.parts {
+			return .upload(id: id, partSize: partSize, parts: parts, uploaded: answer.uploaded ?? [])
+		}
+		if let stored = answer.attachment { return .stored(attachmentId: stored.id) }
+		throw APIError.decoding
+	}
+
+	/// The request that uploads one part. The body is left out: a background task takes the bytes from a file.
+	public func partRequest(draftId: String, uploadId: String, part: Int) throws -> URLRequest {
+		var request = try request(.put, "/api/drafts/\(Self.segment(draftId))/uploads/\(Self.segment(uploadId))", query: [URLQueryItem(name: "part", value: String(part))], body: nil)
+		request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+		return request
+	}
+
+	/// Finishes the upload and returns the id of the attachment it became.
+	public func completeUpload(draftId: String, uploadId: String) async throws -> String {
+		struct Answer: Decodable { struct Stored: Decodable { let id: String }; let attachment: Stored }
+		return try await decode(Answer.self, .post, "/api/drafts/\(Self.segment(draftId))/uploads/\(Self.segment(uploadId))").attachment.id
+	}
+
+	/// Discards an upload. One the server no longer knows is as good as discarded.
+	public func abandonUpload(draftId: String, uploadId: String) async throws {
+		try await deleting("/api/drafts/\(Self.segment(draftId))/uploads/\(Self.segment(uploadId))")
+	}
+
+	/// Removes a finished file from the draft. One that is gone is as good as removed.
+	public func removeDraftAttachment(draftId: String, attachmentId: String) async throws {
+		try await deleting("/api/drafts/\(Self.segment(draftId))/attachments/\(Self.segment(attachmentId))")
+	}
+
+	private func deleting(_ path: String) async throws {
+		do {
+			_ = try await data(.delete, path)
+		} catch APIError.notFound {
+			return
+		}
 	}
 
 	/// The address book the composer suggests from: contacts and everyone mail was sent to, most written-to first.
@@ -225,7 +285,7 @@ public struct APIClient: Sendable {
 	/// The header the session travels in. The server reads it in `src/lib/auth/session-header.ts`.
 	public static let sessionHeader = "X-Mailflare-Session"
 
-	enum Method: String { case get = "GET", post = "POST", delete = "DELETE", patch = "PATCH" }
+	enum Method: String { case get = "GET", post = "POST", put = "PUT", delete = "DELETE", patch = "PATCH" }
 
 	static func segment(_ value: String) -> String {
 		var allowed = CharacterSet.urlPathAllowed
@@ -307,11 +367,14 @@ public struct APIClient: Sendable {
 		// It is told apart by its challenge and by the pointer to its metadata.
 		let challenge = response.value(forHTTPHeaderField: "WWW-Authenticate") ?? ""
 		if status == 401, challenge.localizedCaseInsensitiveContains("OAuth") || answer?.isAccessRefusal == true { return .accessDenied }
+		if let code = answer?.code, ["delivery_unknown", "delivery_status_pending"].contains(code) { return .deliveryUnclear }
 		switch status {
 		case 401 where signingIn && isJSON: return .server(status: 401, message: message)
 		case 401: return isJSON || !expectJSON ? .signedOut : .accessDenied
 		case 403 where !isJSON && expectJSON: return .accessDenied
 		case 404: return .notFound
+		case 409 where answer?.code == "LINKS_UNAVAILABLE": return .linksUnavailable
+		case 413: return .tooLarge(message ?? "")
 		case 429: return .rateLimited(retryAfter: Int(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 60)
 		default: return .server(status: status, message: message)
 		}
@@ -335,6 +398,7 @@ public struct APIClient: Sendable {
 
 private struct ErrorAnswer: Decodable {
 	let message: String?
+	let code: String?
 	/// True for the answer Cloudflare Access gives in Mailflare's place.
 	let isAccessRefusal: Bool
 
@@ -345,6 +409,7 @@ private struct ErrorAnswer: Decodable {
 		// `error` is a sentence, or for a rejected form an object of field errors.
 		// The writing help names its refusals with a `code` instead.
 		message = (try? container?.decode(String.self, forKey: .error)) ?? (try? container?.decode(String.self, forKey: .code))
+		code = try? container?.decode(String.self, forKey: .code)
 		isAccessRefusal = container?.contains(.resourceMetadata) ?? false
 	}
 }

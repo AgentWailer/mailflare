@@ -18,7 +18,8 @@ struct MailflareApp: App {
 			deviceName: UIDevice.current.name,
 			removeWebData: { userId in await WebSession.removeData(userId: userId) },
 			requestNotifications: { await Notifications.requestPermissionAndRegister() },
-			setBadge: { count in Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) } }
+			setBadge: { count in Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) } },
+			makeTransfer: { BackgroundPartTransfer(accountId: $0) }
 		)
 		#if !DEBUG
 		// TestFlight and App Store builds are known to Apple's production service.

@@ -47,7 +47,17 @@ public protocol MailAPI: Sendable {
 	func createDraft(_ draft: DraftPayload, requestId: String?) async throws -> String
 	func updateDraft(id: String, _ draft: DraftPayload) async throws
 	/// Sends the message from its draft. A draft that is gone means the message went out before.
-	func send(_ draft: DraftPayload, draftId: String, attachments: [OutgoingAttachment]) async throws
+	func send(_ draft: DraftPayload, draftId: String, attachments: [OutgoingAttachment], linkExpiryDays: Int?) async throws
+	func draft(id: String) async throws -> ServerDraft
+	/// Deletes the draft with its files and uploads. A draft that is gone counts as deleted.
+	func deleteDraft(id: String) async throws
+	func startUpload(draftId: String, name: String, size: Int, contentType: String, fingerprint: String) async throws -> UploadStart
+	/// Finishes an upload and returns the id of the attachment it became.
+	func completeUpload(draftId: String, uploadId: String) async throws -> String
+	/// Discards an upload. A 404 counts as done.
+	func abandonUpload(draftId: String, uploadId: String) async throws
+	/// Removes a finished file from the draft. A 404 counts as done.
+	func removeDraftAttachment(draftId: String, attachmentId: String) async throws
 	func bulk(action: String, messageIds: [String], folderId: String?) async throws
 	func star(messageId: String, starred: Bool) async throws
 	func snooze(messageId: String, until: Date?) async throws

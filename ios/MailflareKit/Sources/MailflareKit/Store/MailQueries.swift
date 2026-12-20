@@ -49,6 +49,8 @@ enum MailQueries {
 			add("m.direction = 'outbound' AND m.status IN ('queued', 'failed')")
 		case .drafts:
 			add("m.direction = 'outbound' AND m.status = 'draft'")
+			// The server draft an outbox message is sent from shows in the outbox, not here as well.
+			add("NOT EXISTS (SELECT 1 FROM outgoing o WHERE json_extract(o.json, '$.serverDraftId') = m.id)")
 		case .archived, .spam, .trash:
 			add("m.status = ?", [scope.folder.rawValue])
 		}

@@ -135,6 +135,31 @@ enum Schema {
 				try db.execute(sql: "UPDATE message_search SET body = ? WHERE rowid = ?", arguments: [text, position])
 			}
 		}
+		migrator.registerMigration("v5") { db in
+			// Server drafts of discarded outbox messages, deleted on the server by the next sync.
+			// Not synced mail, so a reset of the synced mail leaves it alone.
+			try db.create(table: "draft_deletions") { t in
+				t.primaryKey("draftId", .text)
+				t.column("createdAt", .datetime).notNull()
+			}
+		}
+		migrator.registerMigration("v6") { db in
+			// A draft whose id the device never learned (the answer to its creation was lost): the
+			// request is kept, so the sync can ask for the draft again by its request id and delete it.
+			try db.alter(table: "draft_deletions") { t in
+				t.add(column: "request", .text)
+			}
+		}
+		migrator.registerMigration("v7") { db in
+			// Large files of discarded messages on a server draft that stays (one opened from the
+			// Drafts list): the sync abandons the upload and removes the file. Kept beside the deletions.
+			try db.create(table: "draft_file_removals") { t in
+				t.column("draftId", .text).notNull()
+				t.column("serverId", .text).notNull()
+				t.column("createdAt", .datetime).notNull()
+				t.primaryKey(["draftId", "serverId"])
+			}
+		}
 		return migrator
 	}
 }

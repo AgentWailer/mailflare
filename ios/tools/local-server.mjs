@@ -5,7 +5,8 @@
 //   node ios/tools/local-server.mjs            (runs until stopped)
 //
 // In the app: server http://127.0.0.1:8799, any access key (nothing checks it locally),
-// sign in as anna@example.test or admin@example.test with the password printed below.
+// sign in as anna@example.test or admin@example.test with the password printed below. Only
+// ben@links.example.test can send: his messages, large files as links included, go out.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -24,7 +25,15 @@ assert(existsSync('dist/server/wrangler.json'), 'Run "npm run build" first.');
 const built = JSON.parse(readFileSync('dist/server/wrangler.json', 'utf8'));
 const database = built.d1_databases.find((item) => item.binding === 'DB');
 const bucket = built.r2_buckets.find((item) => item.binding === 'BUCKET');
-for (const file of ['.dev.vars', 'dist/server/.dev.vars']) assert(!existsSync(file), `${file} would bring local secrets into this fixture`);
+// Large files go as download links only when FILES_ORIGIN is set; the preview reads it from the
+// built Worker's .dev.vars, which holds nothing else here. Its host must differ from the app's:
+// a request to the download host never reaches the app, so the app is 127.0.0.1 and links are localhost.
+const filesVars = 'dist/server/.dev.vars';
+const filesOrigin = `http://localhost:${port}`;
+const fixtureVars = `FILES_ORIGIN='${filesOrigin}'\n`;
+for (const file of ['.dev.vars', filesVars]) {
+	assert(!existsSync(file) || (file === filesVars && readFileSync(file, 'utf8') === fixtureVars), `${file} would bring local secrets into this fixture`);
+}
 
 const temporary = mkdtempSync(join(tmpdir(), 'mailflare-ios-server-'));
 const state = join(temporary, 'state');
@@ -82,6 +91,10 @@ const sql = `
 INSERT INTO users (id,email,password_hash,name,role,is_primary_admin,allow_external_content,created_at) VALUES ('anna','anna@example.test',${quote(hash)},'Anna Beispiel','user',0,0,${now}),('admin','admin@example.test',${quote(hash)},'Admin Beispiel','admin',1,1,${now});
 INSERT INTO domains (id,user_id,hostname,zone_id,status,created_at) VALUES ('domain','admin','example.test','synthetic-local-zone','active',${now});
 INSERT INTO mailboxes (id,user_id,domain_id,local_part,display_name,type,created_at) VALUES ('box-anna','anna','domain','anna','Anna Beispiel','personal',${now}),('box-admin','admin','domain','admin','Admin Beispiel','personal',${now}),('box-team','admin','domain','team','Team','shared',${now});
+-- Ben's domain sends (the local Worker only writes the mail to a file), so a message with a large file can go out and leave its link behind.
+INSERT INTO users (id,email,password_hash,name,role,is_primary_admin,allow_external_content,created_at) VALUES ('ben','ben@links.example.test',${quote(hash)},'Ben Beispiel','user',0,0,${now});
+INSERT INTO domains (id,user_id,hostname,zone_id,status,sending_provider,sending_enabled,created_at) VALUES ('domain-links','admin','links.example.test','synthetic-local-zone-links','active','cloudflare',1,${now});
+INSERT INTO mailboxes (id,user_id,domain_id,local_part,display_name,type,created_at) VALUES ('box-ben','ben','domain-links','ben','Ben Beispiel','personal',${now});
 INSERT INTO mailbox_access (id,user_id,mailbox_id,permission,created_at) VALUES ('access-anna-team','anna','box-team','read_only',${now});
 INSERT INTO folders (id,user_id,mailbox_id,name,color,created_at) VALUES ('folder-haus','anna','box-anna','Haus','#16a34a',${now});
 INSERT INTO contacts (id,user_id,email,display_name,source,created_at) VALUES ('contact-anna','anna','anna.krueger@example.org','Anna Krüger','manual',${now});
@@ -148,7 +161,7 @@ const assistant = http.createServer(async (request, response) => {
 		response.end();
 	}
 });
-const stop = () => { assistant.close(); preview?.kill('SIGTERM'); rmSync(temporary, {recursive: true, force: true}); };
+const stop = () => { assistant.close(); preview?.kill('SIGTERM'); rmSync(temporary, {recursive: true, force: true}); rmSync(filesVars, {force: true}); };
 process.on('SIGINT', () => { stop(); process.exit(0); });
 process.on('SIGTERM', () => { stop(); process.exit(0); });
 try {
@@ -159,6 +172,7 @@ try {
 	const pdfPath = join(temporary, 'Unterlagen.pdf');
 	writeFileSync(pdfPath, pdf);
 	await wrangler(['r2', 'object', 'put', `${bucket.bucket_name}/fixture/att-unterlagen`, '--local', '--file', pdfPath, '--content-type', 'application/pdf']);
+	writeFileSync(filesVars, fixtureVars);
 	preview = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {cwd: root, env, stdio: ['ignore', 'inherit', 'inherit']});
 	for (let attempt = 0; ; attempt++) {
 		assert(attempt < 240, 'The server did not come up');
@@ -171,7 +185,7 @@ try {
 		await new Promise((done) => setTimeout(done, 250));
 	}
 	assistant.listen(assistantPort, '127.0.0.1');
-	console.log(`\nMailflare fixture ready: http://127.0.0.1:${port}\n  with a stand-in for the assistant: http://127.0.0.1:${assistantPort}\n  anna@example.test / admin@example.test, password: ${password}\n  ${messages.length} messages. Stop with Ctrl-C.\n`);
+	console.log(`\nMailflare fixture ready: http://127.0.0.1:${port}\n  with a stand-in for the assistant: http://127.0.0.1:${assistantPort}\n  download links on ${filesOrigin}\n  anna@example.test / admin@example.test / ben@links.example.test (sends), password: ${password}\n  ${messages.length} messages. Stop with Ctrl-C.\n`);
 	await once(preview, 'exit');
 } finally {
 	stop();

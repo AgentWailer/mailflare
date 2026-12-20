@@ -17,6 +17,11 @@ struct ComposeView: View {
 	@State private var isPickingFiles = false
 	@State private var pickedPhotos: [PhotosPickerItem] = []
 	@State private var isPickingPhotos = false
+	/// Every batch of picked photos and videos still being copied in, each removed when it ends.
+	/// Send and Save wait for them; Discard and closing stop them all.
+	@State private var photoImports: [UUID: Task<Void, Never>] = [:]
+	/// How many picked videos are being copied in now; a line says so, since a long one takes a while.
+	@State private var preparingVideos = 0
 	@State private var attachmentProblem: String?
 	@State private var isRefining = false
 	@FocusState private var isWritingSubject: Bool
@@ -34,8 +39,31 @@ struct ComposeView: View {
 		}
 	}
 
+	/// Cancel. An outbox message that is still loading or was not changed only goes back to the
+	/// outbox (ruling R16): nothing to keep or throw away.
 	private func close() {
-		if model.hasContent { isAskingToKeep = true } else { model.discard(); dismiss() }
+		if photoImports.isEmpty, model.closesUnchanged {
+			Task { await model.close(); dismiss() }
+		} else {
+			askToDiscard()
+		}
+	}
+
+	/// The bin, and Cancel for anything else: asks when there is something to keep, or a stored message.
+	private func askToDiscard() {
+		if model.asksBeforeDiscarding || !photoImports.isEmpty { isAskingToKeep = true } else { Task { await model.discard(); dismiss() } }
+	}
+
+	/// Stops every import of picked media; a batch stopped this way attaches nothing more and
+	/// removes the copy it was making.
+	private func stopImports() {
+		for task in photoImports.values { task.cancel() }
+		photoImports = [:]
+	}
+
+	private func discard() {
+		stopImports()
+		Task { await model.discard(); dismiss() }
 	}
 
 	private func send() {
@@ -52,13 +80,29 @@ struct ComposeView: View {
 	private func attach(_ url: URL, type: String) {
 		do {
 			try model.attach(fileAt: url, type: type)
-		} catch ComposeModel.AttachmentError.tooLarge {
-			attachmentProblem = String(localized: "This file is larger than 10 MB and cannot be attached.")
-		} catch ComposeModel.AttachmentError.tooMany {
-			attachmentProblem = String(localized: "A message can carry ten attachments at most.")
 		} catch {
-			attachmentProblem = String(localized: "This file could not be read.")
+			attachmentProblem = error.message
 		}
+	}
+
+	/// Files from the file importer, or the files a walk-through has made in its place.
+	private func attachPicked(_ urls: [URL]) {
+		for url in urls {
+			let scoped = url.startAccessingSecurityScopedResource()
+			attach(url, type: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream")
+			if scoped { url.stopAccessingSecurityScopedResource() }
+		}
+	}
+
+	private func pickFiles() {
+		#if DEBUG
+		if let generated = GeneratedFiles.next() {
+			attachPicked([generated])
+			try? FileManager.default.removeItem(at: generated.deletingLastPathComponent())
+			return
+		}
+		#endif
+		isPickingFiles = true
 	}
 
 	var body: some View {
@@ -97,7 +141,8 @@ struct ComposeView: View {
 					Hairline()
 					RichTextEditor(text: $model.body)
 						.frame(minHeight: RichTextEditor.leastHeight)
-					if !model.attachments.isEmpty || model.forwardsAttachments { attachments }
+					if !model.attachments.isEmpty || model.forwardsAttachments || preparingVideos > 0 { attachments }
+					if model.hasLargeAttachment { linkLifetime }
 					if model.hasQuote {
 						Hairline()
 						Toggle(isOn: $model.includesQuote) {
@@ -144,15 +189,17 @@ struct ComposeView: View {
 				BottomBar(trailing: Metrics.iconEdge) {
 					Button("Send", action: send)
 						.buttonStyle(.pill)
-						.disabled(!model.canSend)
+						.disabled(!model.canSend || model.isSaving || !photoImports.isEmpty)
 					HStack(spacing: 0) {
 						Menu {
 							Button("Photo or video", systemImage: "photo") { isPickingPhotos = true }
-							Button("File", systemImage: "doc") { isPickingFiles = true }
+							Button("File", systemImage: "doc", action: pickFiles)
 						} label: {
 							IconGlyph(symbol: "paperclip")
 						}
 						.accessibilityLabel(Text("Attach"))
+						// While the message is being kept, a file picked now would be left out.
+						.disabled(model.isSaving)
 						IconButton(symbol: "sparkles", label: "Writing help") { isRefining = true }
 							.accessibilityIdentifier("compose.refine")
 						if model.canUndoSuggestion {
@@ -160,7 +207,9 @@ struct ComposeView: View {
 						}
 					}
 					Spacer(minLength: 0)
-					IconButton(symbol: "trash", label: "Discard", edge: .trailing, action: close)
+					IconButton(symbol: "trash", label: "Discard", edge: .trailing, action: askToDiscard)
+						// While a message is taken from the outbox there is nothing here to throw away yet.
+						.disabled(model.isLoading)
 				}
 				.foregroundStyle(Theme.foreground)
 			}
@@ -168,9 +217,22 @@ struct ComposeView: View {
 			.overlay { if model.isLoading { ProgressView() } }
 			.sheet(isPresented: $isRefining) { RefineSheet(model: model) }
 			.task { await model.load() }
+			// However the composer goes, the outbox gets its message back; changed work it was not told
+			// what to do with (another message opened from a notification, say) is kept as a draft first.
+			.onDisappear {
+				stopImports()
+				Task { await model.leave() }
+			}
 			.confirmationDialog("Keep this message?", isPresented: $isAskingToKeep, titleVisibility: .visible) {
-				Button("Save as draft") { model.saveDraft(); dismiss() }
-				Button("Discard", role: .destructive) { model.discard(); dismiss() }
+				Button("Save as draft") { Task { if await model.saveDraft() { dismiss() } } }
+					.disabled(model.isSaving || !photoImports.isEmpty)
+				Button("Discard", role: .destructive, action: discard)
+					.disabled(model.isSaving)
+			}
+			.alert("Not saved", isPresented: Binding(get: { model.saveProblem != nil }, set: { if !$0 { model.saveProblem = nil } })) {
+				Button("OK", role: .cancel) {}
+			} message: {
+				Text(model.saveProblem ?? "")
 			}
 			.alert("Attachment", isPresented: Binding(get: { attachmentProblem != nil }, set: { if !$0 { attachmentProblem = nil } })) {
 				Button("OK", role: .cancel) {}
@@ -179,19 +241,37 @@ struct ComposeView: View {
 			}
 			.fileImporter(isPresented: $isPickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
 				guard case .success(let urls) = result else { return }
-				for url in urls {
-					let scoped = url.startAccessingSecurityScopedResource()
-					attach(url, type: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream")
-					if scoped { url.stopAccessingSecurityScopedResource() }
-				}
+				attachPicked(urls)
 			}
 			.photosPicker(isPresented: $isPickingPhotos, selection: $pickedPhotos, maxSelectionCount: ComposeModel.maxAttachments, matching: .any(of: [.images, .videos]))
 			.onChange(of: pickedPhotos) { _, items in
 				guard !items.isEmpty else { return }
 				pickedPhotos = []
-				Task {
+				// Batches go one after the other, in the order they were picked.
+				let earlier = Array(photoImports.values)
+				let importId = UUID()
+				photoImports[importId] = Task {
+					for batch in earlier { await batch.value }
 					for item in items {
-						guard let data = try? await item.loadTransferable(type: Data.self) else {
+						guard !Task.isCancelled else { break }
+						// A video comes as a file: as data a long one would be held in memory whole.
+						if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+							preparingVideos += 1
+							let movie = try? await item.loadTransferable(type: MovieFile.self)
+							preparingVideos -= 1
+							defer { if let movie { try? FileManager.default.removeItem(at: movie.url.deletingLastPathComponent()) } }
+							// Discarded meanwhile: its copy goes, nothing is attached.
+							guard !Task.isCancelled else { break }
+							guard let movie else {
+								attachmentProblem = String(localized: "This file could not be read.")
+								continue
+							}
+							attach(movie.url, type: UTType(filenameExtension: movie.url.pathExtension)?.preferredMIMEType ?? "video/quicktime")
+							continue
+						}
+						let data = try? await item.loadTransferable(type: Data.self)
+						guard !Task.isCancelled else { break }
+						guard let data else {
 							attachmentProblem = String(localized: "This file could not be read.")
 							continue
 						}
@@ -202,10 +282,12 @@ struct ComposeView: View {
 						attach(file, type: type.preferredMIMEType ?? "image/jpeg")
 						try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
 					}
+					photoImports[importId] = nil
 				}
 			}
 		}
-		.interactiveDismissDisabled(model.hasContent)
+		// Not while picked media is copied in, nor with anything to keep: closing then would lose it without asking.
+		.interactiveDismissDisabled(model.asksBeforeDiscarding || !photoImports.isEmpty)
 	}
 
 	/// The line that says which of the user's addresses the message is written from. With several
@@ -266,13 +348,32 @@ struct ComposeView: View {
 			ForEach(model.attachments, id: \.self) { attachment in
 				// A card from margin to margin; what it holds is inset by the same distance at both ends.
 				// The name of a file is written as the reader writes it, and both marks are one size.
+				// A file that goes as a download link says so with its mark, and how large it is.
 				HStack(spacing: Metrics.space2) {
-					Image(systemName: "paperclip").font(.system(size: Metrics.icon)).foregroundStyle(Theme.secondaryText)
+					Image(systemName: attachment.large ? "link" : "paperclip").font(.system(size: Metrics.icon)).foregroundStyle(Theme.secondaryText)
+						.accessibilityLabel(attachment.large ? Text("Download link") : Text("Attachment"))
 					Text(attachment.filename).font(Typo.body).foregroundStyle(Theme.foreground).lineLimit(1).truncationMode(.middle)
 					Spacer(minLength: 0)
+					if attachment.large {
+						Text(Int64(attachment.size), format: .byteCount(style: .file)).font(Typo.caption).foregroundStyle(Theme.secondaryText)
+					}
 					IconButton(symbol: "xmark.circle.fill", label: "Remove \(attachment.filename)", edge: .trailing) { model.removeAttachment(attachment) }
+						.disabled(model.isSaving)
 						.foregroundStyle(Theme.secondaryText)
 				}
+				.padding(.leading, Metrics.space3)
+				.frame(minHeight: Metrics.touch)
+				.background(Theme.chip, in: RoundedRectangle(cornerRadius: Metrics.radiusField))
+			}
+			if preparingVideos > 0 {
+				// A long video takes a while to be copied in; Send and Save wait for it.
+				HStack(spacing: Metrics.space2) {
+					ProgressView()
+					Text("Preparing video …")
+					Spacer(minLength: 0)
+				}
+				.font(Typo.body)
+				.foregroundStyle(Theme.secondaryText)
 				.padding(.leading, Metrics.space3)
 				.frame(minHeight: Metrics.touch)
 				.background(Theme.chip, in: RoundedRectangle(cornerRadius: Metrics.radiusField))
@@ -290,4 +391,56 @@ struct ComposeView: View {
 		.padding(.top, Metrics.space1)
 		.padding(.bottom, Metrics.space4)
 	}
+
+	/// How long the download links stay valid. Shown only while a file goes as a link.
+	private var linkLifetime: some View {
+		VStack(spacing: 0) {
+			Hairline()
+			HStack(spacing: Metrics.space2) {
+				Image(systemName: "link").font(.system(size: Metrics.icon)).accessibilityHidden(true)
+				Text("Link valid")
+				Spacer(minLength: 0)
+				Picker("Link valid", selection: $model.linkExpiryDays) {
+					ForEach(LargeFilePolicy.linkExpiryChoices, id: \.self) { Text("\($0) days").tag($0) }
+				}
+				.labelsHidden()
+				.tint(Theme.foreground)
+				.accessibilityIdentifier("compose.linkExpiry")
+			}
+			.font(Typo.body)
+			.foregroundStyle(Theme.foreground)
+			.frame(minHeight: Metrics.row)
+		}
+	}
 }
+
+#if DEBUG
+/// Files a walk-through attaches in place of the system's file importer, which it cannot fill:
+/// `MAILFLARE_UI_GENERATED_FILES=20000000,300000000` makes a file of each size, one per tap on File.
+/// They are written a megabyte at a time, as large as they are, and go the importer's way from there.
+private enum GeneratedFiles {
+	static var sizes = (ProcessInfo.processInfo.environment["MAILFLARE_UI_GENERATED_FILES"] ?? "").split(separator: ",").compactMap { Int($0) }
+
+	static func next() -> URL? {
+		guard !sizes.isEmpty else { return nil }
+		let size = sizes.removeFirst()
+		let file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString)/Datei-\(size / 1_000_000)MB.bin", directoryHint: .notDirectory)
+		do {
+			try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+			guard FileManager.default.createFile(atPath: file.path, contents: nil) else { return nil }
+			let handle = try FileHandle(forWritingTo: file)
+			defer { try? handle.close() }
+			let piece = Data(repeating: 0x6D, count: 1_000_000)
+			var written = 0
+			while written < size {
+				let count = min(piece.count, size - written)
+				try handle.write(contentsOf: count == piece.count ? piece : piece.prefix(count))
+				written += count
+			}
+		} catch {
+			return nil
+		}
+		return file
+	}
+}
+#endif

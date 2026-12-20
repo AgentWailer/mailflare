@@ -129,18 +129,50 @@
         }
       }
     },
-    "A message can carry ten attachments at most.": {
+    "A file can be at most 5 GB.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eine Mail kann höchstens zehn Anhänge tragen."
+            "value": "Eine Datei darf höchstens 5 GB groß sein."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "A message can carry ten attachments at most."
+            "value": "A file can be at most 5 GB."
+          }
+        }
+      }
+    },
+    "A file is empty. Remove it and try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Datei ist leer. Entfern sie und versuch es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A file is empty. Remove it and try again."
+          }
+        }
+      }
+    },
+    "A file is missing from the draft. Try again to upload it again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Datei fehlt im Entwurf. Versuch es noch einmal, dann wird sie neu hochgeladen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A file is missing from the draft. Try again to upload it again."
           }
         }
       }
@@ -557,6 +589,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Assistant"
+          }
+        }
+      }
+    },
+    "At most 20 large files per message.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Höchstens 20 große Dateien pro Nachricht."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "At most 20 large files per message."
           }
         }
       }
@@ -1169,6 +1217,38 @@
         }
       }
     },
+    "Delivery is unclear – check Sent before sending again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zustellung unklar – schau in Gesendet nach, bevor du erneut sendest."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delivery is unclear – check Sent before sending again."
+          }
+        }
+      }
+    },
+    "Delivery unclear": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zustellung unklar"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delivery unclear"
+          }
+        }
+      }
+    },
     "Describe first what the message should say.": {
       "localizations": {
         "de": {
@@ -1245,6 +1325,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Done"
+          }
+        }
+      }
+    },
+    "Download link": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download-Link"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download link"
+          }
+        }
+      }
+    },
+    "Download links are not set up on this server.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf diesem Server sind Download-Links nicht eingerichtet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download links are not set up on this server."
           }
         }
       }
@@ -1357,6 +1469,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Edit draft"
+          }
+        }
+      }
+    },
+    "Empty files cannot be attached.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leere Dateien kannst du nicht anhängen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty files cannot be attached."
           }
         }
       }
@@ -1841,6 +1969,22 @@
         }
       }
     },
+    "It may already have gone out – check Sent.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vielleicht schon gesendet – schau in Gesendet nach."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It may already have gone out – check Sent."
+          }
+        }
+      }
+    },
     "Keep": {
       "localizations": {
         "de": {
@@ -1917,6 +2061,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Language"
+          }
+        }
+      }
+    },
+    "Large files can be at most 10 GB together.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Große Dateien dürfen zusammen höchstens 10 GB groß sein."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Large files can be at most 10 GB together."
+          }
+        }
+      }
+    },
+    "Link valid": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link gültig"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link valid"
           }
         }
       }
@@ -2497,6 +2673,22 @@
         }
       }
     },
+    "Not saved": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht gespeichert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not saved"
+          }
+        }
+      }
+    },
     "Not sent": {
       "localizations": {
         "de": {
@@ -2877,6 +3069,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Prepared %lld messages for approval"
+          }
+        }
+      }
+    },
+    "Preparing video …": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Video wird vorbereitet …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing video …"
           }
         }
       }
@@ -4145,6 +4353,38 @@
         }
       }
     },
+    "The draft was deleted or sent on another device.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Entwurf wurde auf einem anderen Gerät gelöscht oder gesendet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The draft was deleted or sent on another device."
+          }
+        }
+      }
+    },
+    "The files could not be uploaded. Try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Dateien konnten nicht hochgeladen werden. Versuch es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The files could not be uploaded. Try again."
+          }
+        }
+      }
+    },
     "The first sync brings the last days onto this device.": {
       "localizations": {
         "de": {
@@ -4189,6 +4429,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "The mail on this device could not be opened."
+          }
+        }
+      }
+    },
+    "The message could not be saved. Try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Nachricht konnte nicht gespeichert werden. Versuch es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The message could not be saved. Try again."
           }
         }
       }
@@ -4353,6 +4609,22 @@
         }
       }
     },
+    "There is not enough free space on this iPhone to send this file.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf dem iPhone ist nicht genug Speicher frei, um diese Datei zu senden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is not enough free space on this iPhone to send this file."
+          }
+        }
+      }
+    },
     "This cannot be undone.": {
       "localizations": {
         "de": {
@@ -4417,18 +4689,34 @@
         }
       }
     },
-    "This file is larger than 10 MB and cannot be attached.": {
+    "This file is too large.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diese Datei ist größer als 10 MB und kann nicht angehängt werden."
+            "value": "Diese Datei ist zu groß."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This file is larger than 10 MB and cannot be attached."
+            "value": "This file is too large."
+          }
+        }
+      }
+    },
+    "This message is no longer waiting in the outbox.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Nachricht wartet nicht mehr im Ausgang."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This message is no longer waiting in the outbox."
           }
         }
       }
@@ -4721,6 +5009,22 @@
         }
       }
     },
+    "Uploading … %lld %%": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird hochgeladen … %lld %%"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploading … %lld %%"
+          }
+        }
+      }
+    },
     "Version": {
       "localizations": {
         "de": {
@@ -4733,6 +5037,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Version"
+          }
+        }
+      }
+    },
+    "Wait until the message is saved, then attach the file.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warte, bis die Nachricht gesichert ist, und häng die Datei dann an."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wait until the message is saved, then attach the file."
+          }
+        }
+      }
+    },
+    "Waiting for a connection": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wartet auf Netz"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for a connection"
           }
         }
       }

@@ -32,6 +32,22 @@ func outgoing(_ id: String = "11111111-1111-4111-8111-111111111111", to: [String
 		#expect(try store.outgoingMessages().count == 1, "a message the user wrote is never thrown away by a sync")
 	}
 
+	@Test func `try again queues a refused message but never one whose draft went`() throws {
+		let store = try MailStore.inMemory()
+		try store.saveOutgoing(outgoing("a", state: .failed(reason: "500 Send failed")))
+		try store.saveOutgoing(outgoing("b", state: .failed(reason: SyncEngine.draftGoneReason)))
+		try store.saveOutgoing(outgoing("c", state: .failed(reason: SyncEngine.maybeSentReason)))
+		try store.saveOutgoing(outgoing("d", state: .draft))
+		#expect(try store.retryOutgoing(id: "a"))
+		#expect(try store.outgoing(id: "a")?.state == .queued)
+		for id in ["b", "c", "d"] {
+			let before = try store.outgoing(id: id)?.state
+			#expect(try store.retryOutgoing(id: id) == false, "\(id) is not queued again")
+			#expect(try store.outgoing(id: id)?.state == before)
+		}
+		#expect(try store.retryOutgoing(id: "gone") == false)
+	}
+
 	@Test func `the list of waiting messages is observed`() async throws {
 		let store = try MailStore.inMemory()
 		var iterator = store.observeOutgoing().makeAsyncIterator()
@@ -73,7 +89,19 @@ func outgoing(_ id: String = "11111111-1111-4111-8111-111111111111", to: [String
 		#expect(try store.outgoingMessages().first?.serverDraftId != nil, "the draft it was sent from is remembered")
 		await engine.syncNow()
 		#expect(await server.sent.count == 1, "the draft is gone on the server, so nothing is sent again")
-		#expect(try store.outgoingMessages().isEmpty)
+		#expect(try store.outgoingMessages().first?.state == .failed(reason: SyncEngine.maybeSentReason), "kept, with the hint to look under Sent")
+	}
+
+	@Test func `a send the server cannot confirm fails at once and is never tried again by itself`() async throws {
+		let (server, store, engine) = try await setup()
+		try store.saveOutgoing(outgoing())
+		await server.refuseSend(subject: "Hallo", with: .deliveryUnclear)
+		await engine.syncNow()
+		let unclear = try #require(try store.outgoingMessages().first)
+		#expect(unclear.state == .failed(reason: SyncEngine.deliveryUnclearReason))
+		#expect(unclear.sendAttempted, "the mail may have gone")
+		await engine.syncNow()
+		#expect(await server.composeCalls.filter { $0.hasPrefix("send") }.count == 1, "no second send")
 	}
 
 	@Test func `a draft whose creation answer was lost is found again instead of made twice`() async throws {
@@ -110,6 +138,19 @@ func outgoing(_ id: String = "11111111-1111-4111-8111-111111111111", to: [String
 		#expect(left.state == .failed(reason: "422 Sending is not enabled for this domain"))
 		await engine.syncNow()
 		#expect(await server.composeCalls.filter { $0.hasPrefix("send") }.count == 2, "a failed message is not retried by itself")
+	}
+
+	@Test(arguments: [
+		(APIError.tooLarge("Message is too large"), "413 Message is too large"),
+		(APIError.linksUnavailable, "409 LINKS_UNAVAILABLE"),
+	])
+	func `a message that is too large or needs links that are not set up fails at once`(error: APIError, reason: String) async throws {
+		let (server, store, engine) = try await setup()
+		try store.saveOutgoing(outgoing())
+		await server.refuseSend(subject: "Hallo", with: error)
+		await engine.syncNow()
+		#expect(try store.outgoingMessages().first?.state == .failed(reason: reason))
+		#expect(await server.composeCalls.filter { $0.hasPrefix("send") }.count == 1, "one attempt, no retries")
 	}
 
 	@Test func `a server that keeps failing is tried five times, then the message says so instead of waiting for ever`() async throws {
@@ -170,5 +211,41 @@ func outgoing(_ id: String = "11111111-1111-4111-8111-111111111111", to: [String
 		await engine.syncNow()
 		#expect(await server.sent.isEmpty)
 		if case .failed = try store.outgoingMessages().first?.state {} else { Issue.record("expected a failed state") }
+	}
+}
+
+@Suite struct OutgoingLargeFileModelTests {
+	@Test func `a message stored by the old app decodes with empty uploads and no expiry`() throws {
+		let json = """
+		{"id":"a","mailboxId":"box","from":"me@example.test","to":["x@example.org"],"cc":[],"bcc":[],"subject":"S","html":"","text":"",
+		"attachments":[{"filename":"n.txt","type":"text/plain","file":"file:///tmp/n.txt"}],"state":{"draft":{}},"createdAt":0}
+		"""
+		let message = try JSONDecoder().decode(OutgoingMessage.self, from: Data(json.utf8))
+		#expect(message.uploads == [:])
+		#expect(message.linkExpiryDays == nil)
+		#expect(!message.attachments[0].id.isEmpty)
+		#expect(message.attachments[0].size == 0)
+		#expect(message.attachments[0].large == false)
+	}
+
+	@Test func `uploads and the link lifetime survive a round trip`() throws {
+		let attachment = OutgoingAttachment(filename: "big.mov", type: "video/quicktime", file: URL(fileURLWithPath: "/tmp/big.mov"), size: 9_000_000, large: true)
+		var message = outgoing(attachments: [attachment])
+		message.linkExpiryDays = 90
+		message.uploads[attachment.id] = UploadState(serverUploadId: "u1", partSize: 64_000_000, parts: 3, uploaded: [1, 2])
+		let back = try JSONDecoder().decode(OutgoingMessage.self, from: JSONEncoder().encode(message))
+		#expect(back == message)
+		#expect(back.uploads[attachment.id]?.uploaded == [1, 2])
+	}
+
+	@Test func `a message has unfinished uploads while a large file is not complete`() {
+		let big = OutgoingAttachment(filename: "b", type: "x/y", file: URL(fileURLWithPath: "/tmp/b"), size: 9_000_000, large: true)
+		let small = OutgoingAttachment(filename: "s", type: "x/y", file: URL(fileURLWithPath: "/tmp/s"), size: 10)
+		var message = outgoing(attachments: [small, big])
+		#expect(message.hasUnfinishedUploads)
+		message.uploads[big.id] = UploadState(serverUploadId: "u")
+		#expect(message.hasUnfinishedUploads)
+		message.uploads[big.id]?.completedAttachmentId = "u"
+		#expect(!message.hasUnfinishedUploads)
 	}
 }

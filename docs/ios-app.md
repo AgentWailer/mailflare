@@ -48,6 +48,15 @@ browser.
   as a draft also stays. Sending is safe to repeat: the server keeps one draft per message
   and a message that already went is not sent again. A message the server refuses, or
   fails on five times, is marked there with the reason and can be opened and sent again.
+  When its server draft is gone (deleted or sent elsewhere, or sent from the phone with the
+  answer lost), the message is never finished or tried again by itself: it stays with its
+  files and "Vielleicht schon gesendet – schau in Gesendet nach" (or the deleted-draft
+  reason), and only **Open** or **Delete** is offered. Sent from the composer, it goes as a
+  new message with a new draft. A send the server cannot confirm (`delivery_unknown`,
+  `delivery_status_pending`) fails at once and is not repeated by itself. Both outcomes that may have gone out are
+  marked "Zustellung unklar" with the hint to check Sent, never "Nicht gesendet".
+  A message being sent cannot be opened in the composer until the send has answered; if it
+  went, the composer says so instead of opening it.
 
 - Search, from the field of every list: the mail on the phone is searched as it is typed,
   in subject, sender, recipients and content, also without a network. A word's beginning is
@@ -207,6 +216,46 @@ xcodebuild -project ios/Mailflare.xcodeproj -scheme Mailflare \
 The app accepts `https` addresses only. A development build also accepts `http` for
 `localhost` and `127.0.0.1`, which is how the simulator reaches the local server.
 
+## Large files
+
+A file over 8 MB goes out as a download link, as on the web (`docs/superpowers/specs/2026-12-19-ios-large-file-links-design.md`). The limits are the server's (`src/lib/email/large-file-policy.ts`): 5 GB a file, 10 GB and 20 files a message as links, and at most 10 inline files with 25 MB inline in total. Attaching checks free space for the copy, one part and the 500 MB the outbox leaves free beside part files. An empty file is refused when attached ("Leere Dateien kannst du nicht anhängen."), because the server takes none; a message kept with one from before fails with "Eine Datei ist leer" and keeps its files. The composer shows the link lifetime (7, 30 or 90 days, default 30) as soon as one large file is attached.
+
+The outbox sends such a message in these steps:
+
+1. It creates the server draft, as for any message.
+2. For each large file, `LargeUploadCoordinator` calls the server's start route. The fingerprint `ios:<message id>:<attachment uuid>` makes a repeated start return the same upload with its finished parts. An upload stored by an earlier run of the app is started once more in each run, so the parts the server got while the app was away are not sent again. Until that check has an answer, and a replaced upload has been settled, none of its parts is planned, also not by another message's pass, and a check that fails (offline, say) is made again.
+3. It writes each missing part to its own temporary file, read from the stored copy with `FileHandle`, and hands it to a background `URLSession` (`BackgroundPartTransfer`). While the app is on screen it prepares as many parts as fit in the smaller of 1 GB and the free space less 500 MB, so most parts are with the system before the phone is locked. A part counts with its real size (the last one is shorter), and free space that cannot be read means the background window. If not even one part fits while none of the account's parts is on its way to make room, the message fails at once with "nicht genug Speicher frei" and can be tried again once there is room; a window merely full of another message's parts only makes it wait for them. The session sends 3 at a time (`httpMaximumConnectionsPerHost`). In the background it refills at most 2 parts per file and 3 in all. The part size comes from the server's answer.
+4. When all parts of a file are up, it completes the upload.
+5. When every large file is complete, it reads the draft (`GET /api/drafts/{id}`). If a finished file is missing from it, the message is not sent: it fails with "Eine Datei fehlt im Entwurf", keeps its files, and "Erneut versuchen" uploads that file again.
+6. Otherwise it calls `/api/send` with `draftId`, the small inline files and `linkExpiryDays`.
+
+The background session has the identifier `de.mailflare.uploads.<account id>`, so each account has its own. It continues while the app is left or the phone is locked. When iOS ends the app, it wakes it through `handleEventsForBackgroundURLSession`, and the coordinator matches the running tasks to message, file and part by `taskDescription`. If you swipe the app away, iOS cancels the tasks, and the next start continues from the parts the server holds. Only the active account's uploads run.
+
+A wake only sends; nothing is pulled, also when it launches the app. Once the session has delivered the wake's events, `SyncEngine.sendAfterUploadEvents()` waits until the coordinator has handled them (a marker behind them in the transfer's events) before it starts any part, sends what is ready, and makes another pass if a part's end made a message ready meanwhile or a file's complete is still owed, up to one pass more than the five attempts, so a complete that keeps failing has failed its message before the wake ends. The app's own start after a wake's launch only syncs; it does not open the account again. iOS's completion handler is called only after that. With the app open, a message is sent as soon as its last file is complete, not at the next sync. A send asked for while a sync runs makes that sync pass the outbox once more before it ends, so a file completed after the sync passed the outbox is not left for the next one.
+
+A part that ends with a server error (5xx, 408, 409, 429) or a transport error other than a lost connection, and a start or complete the server fails or throttles (429), count towards the message's five attempts. A failed start or complete with no part of its message on its way is tried again after 20 seconds, as no part's end would come to do it, whether it failed in an outbox pass or after a part's end; a part that goes up resets them, so scattered errors do not stop a long upload. The fifth fails the message at once with "Die Dateien konnten nicht hochgeladen werden", and its parts stop. A lost connection or a timeout does not count: the background session waits for the network, and while the phone has none (`NWPathMonitor`) the outbox row says "Wartet auf Netz".
+
+The app never calls `/api/send` while an upload of the message is unfinished, including on "Erneut versuchen". The server discards uploads idle for more than 10 minutes and sends without them. A 404 from a complete or part request is ambiguous, so the coordinator reads `GET /api/drafts/{id}` to tell a finished file from a lost upload or a missing draft.
+
+A message with running uploads stays queued with its progress and does not hold back later messages. A refused file (`LINKS_UNAVAILABLE`, 413) fails the message with the server's reason at once, also when no send pass follows; a part that finds the draft gone does the same. Discarding a message cancels its tasks, removes the local files and queues a permanent delete of its server draft, also of one whose creation answer was lost (asked for again by its request id). A draft opened from the web's Drafts list is never deleted by the phone; instead the large files the phone put on it are queued for removal (`draft_file_removals`), so sending that draft from the web does not carry them. Discarding, and "Als Entwurf sichern", start a send-only pass at once, so these removals and draft deletions do not wait for the next sync; offline they go with the first sync after. The phone never sends a draft while a removal for it is still pending. The end of a part of a file that was removed or finished meanwhile is ignored. Part files go with the message when it is sent, discarded or saved as a draft, and a coordinator that starts deletes those of messages no longer stored.
+
+The server draft exists while the upload runs and is hidden from the app's Drafts list. If it is deleted or sent elsewhere meanwhile, the message fails and keeps its local copy; the outbox offers no "Erneut versuchen" for it, and the composer sends it as a new message, with its files uploaded again. On the web the draft stays visible, and sending it from there while the phone uploads sends whatever is complete. This is accepted for a single-user installation.
+
+Opening a queued message in the composer pauses its uploads. Cancel on a message that is still loading or was not changed only gives it back to the outbox, and giving it back lets its uploads go on with an outbox pass. The bin, and Cancel after a change, always ask before a stored message is thrown away, however empty it looks, and such a message cannot be swiped away. A composer that goes without a choice (another message opened from a notification, say) first waits for a Send, Save or Discard under way, then keeps a changed outbox message, or a new one with content, as a draft, so it neither goes out as stored before nor is lost. If that cannot be kept, the outbox never gets the stored original back: it stays held and is turned into a draft where the store still allows it. The outbox also ignores a release while it is bringing the composer's change to the server draft. Before another account's mail is closed, the app waits (at most 10 seconds) for its open composer to leave. Files cannot be attached or removed while Send or Save is keeping the message; a file picked then is refused with a note. On save or send, removed files are deleted from the server draft and added files start new uploads; a removed file's copy on the phone goes only once the message is kept. "Als Entwurf sichern" waits for a start or complete under way, then gives up the server draft, except after a send was attempted: then the draft and that note stay, so sending it again says it may have gone instead of sending twice. A forward keeps its original, so its new draft carries the original's files again. Send and Save wait while picked Photos media is still being copied in, a line says "Video wird vorbereitet …", and the composer cannot be swiped away meanwhile; Discard or closing the composer stops every batch, and nothing is attached afterwards.
+
+Caveat: a part created while the app is in the background is scheduled at the system's discretion, so iOS may hold it until the phone is charging or on Wi-Fi. That is why the parts are prepared ahead while the app is on screen; what is left after the phone is locked may go slower.
+
+To try it locally, run `node ios/tools/local-server.mjs`. While it runs it sets `FILES_ORIGIN=http://localhost:8799` in `dist/server/.dev.vars`, so the preview sends large files as links. The account `ben@links.example.test` can send. In a DEBUG build, `MAILFLARE_UI_GENERATED_FILES=20000000,300000000` makes **File** attach generated files of those sizes. The walk-through step `sendsLargeFileAsLink` uses it.
+
+If CoreSimulator is out of date, as on the maintainer's Mac, the app tests and the walk-through cannot run. Build them anyway with a generic destination:
+
+```sh
+xcodebuild build-for-testing -project ios/Mailflare.xcodeproj -scheme Mailflare \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/DerivedData CODE_SIGNING_ALLOWED=NO
+```
+
+Test on a device before relying on it, because the simulator's background sessions are unreliable. Attach a file of about 500 MB, tap send, and lock the phone. Wait for the upload. Check that the mail arrives with a working link.
+
 ## Getting it onto a phone: TestFlight through Xcode Cloud
 
 The project is ready for it: bundle identifier `de.steffenvonlindern.mailflare`, team
@@ -303,5 +352,6 @@ The simulator and the tests cannot prove these, and none of them has been tried 
 - The camera for the QR code.
 - Notifications. The tests prove what the server sends to Apple and what the app does with
   a notification; the delivery itself needs the Apple key and a phone.
+- Uploads that continue with the phone locked, and a large file's link arriving in a real mail.
 - Sending a message for real. The local test server has no way to deliver mail, so the
   tests prove the requests and their order, not a delivery.

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import UIKit
 import MailflareKit
 
@@ -23,14 +24,77 @@ struct Sender: Hashable, Identifiable {
 	var id: String { address }
 }
 
+/// What the composer asks of the outbox about the large files of a message it opens and keeps.
+/// `SyncEngine` is the real one; tests pass a stand-in.
+nonisolated protocol ComposeOutbox: Sendable {
+	/// False when the message is no longer stored once a send under way has ended.
+	func holdOutgoing(id: String, owner: UUID) async -> Bool
+	func releaseOutgoing(id: String, owner: UUID) async
+	func keepHeldAfterFailedSave(id: String, owner: UUID) async
+	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage, owner: UUID) async -> OutgoingMessage
+	func discardServerDraft(of message: OutgoingMessage, owner: UUID) async -> OutgoingMessage
+	func discardOutgoing(id: String) async
+}
+
+extension SyncEngine: ComposeOutbox {
+	nonisolated func holdOutgoing(id: String, owner: UUID) async -> Bool {
+		await holdOutgoing(id: id, owner: Optional(owner))
+	}
+	nonisolated func releaseOutgoing(id: String, owner: UUID) async {
+		await releaseOutgoing(id: id, owner: Optional(owner))
+	}
+	nonisolated func keepHeldAfterFailedSave(id: String, owner: UUID) async {
+		await keepHeldAfterFailedSave(id: id, owner: Optional(owner))
+	}
+	nonisolated func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage, owner: UUID) async -> OutgoingMessage {
+		await reconcileUploads(previous: previous, current: current, owner: Optional(owner))
+	}
+	nonisolated func discardServerDraft(of message: OutgoingMessage, owner: UUID) async -> OutgoingMessage {
+		await discardServerDraft(of: message, owner: Optional(owner))
+	}
+}
+
 /// One message being written.
 @Observable
 final class ComposeModel {
-	enum AttachmentError: Error, Equatable { case tooLarge, tooMany, unreadable }
+	enum AttachmentError: Error, Equatable {
+		case fileTooLarge, tooManyLarge, messageTooLarge, notEnoughSpace, unreadable, empty, busy
 
-	/// The server takes ten files of about ten megabytes each.
-	static let maxAttachments = 10
-	static let maxAttachmentBytes = 10_000_000
+		init(_ limit: AttachLimit) {
+			switch limit {
+			case .fileTooLarge: self = .fileTooLarge
+			case .tooManyLarge: self = .tooManyLarge
+			case .messageTooLarge: self = .messageTooLarge
+			}
+		}
+
+		/// What the user is told.
+		var message: String {
+			switch self {
+			case .fileTooLarge: String(localized: "A file can be at most 5 GB.")
+			case .tooManyLarge: String(localized: "At most 20 large files per message.")
+			case .messageTooLarge: String(localized: "Large files can be at most 10 GB together.")
+			case .notEnoughSpace: String(localized: "There is not enough free space on this iPhone to send this file.")
+			case .unreadable: String(localized: "This file could not be read.")
+			case .empty: String(localized: "Empty files cannot be attached.")
+			case .busy: String(localized: "Wait until the message is saved, then attach the file.")
+			}
+		}
+	}
+
+	/// Inline files and download links together.
+	static let maxAttachments = LargeFilePolicy.maxInlineCount + LargeFilePolicy.maxLargeCount
+	/// Disk room a large file of `size` bytes needs besides its copy: its first part file and the room
+	/// the outbox leaves free beside part files, so a file taken here is not then refused for space.
+	/// The part size is an estimate (64 MiB); the server sets the real one.
+	static func partReserve(for size: Int) -> Int64 {
+		min(Int64(size), 64 * 1024 * 1024) + LargeUploadCoordinator.diskReserve
+	}
+
+	/// Bytes free for the user's own files on the volume of a folder; nil when it cannot be told.
+	nonisolated static func availableCapacity(at folder: URL) -> Int64? {
+		(try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+	}
 
 	var to: [String] = []
 	var cc: [String] = []
@@ -40,15 +104,23 @@ final class ComposeModel {
 	var from = ""
 	var includesQuote = true
 	private(set) var attachments: [OutgoingAttachment] = []
+	/// How long the download links of the large files stay valid, in days.
+	var linkExpiryDays = LargeFilePolicy.defaultLinkExpiryDays
 	private(set) var senders: [Sender] = []
 	private(set) var isLoading = true
+	/// True while the message is being kept, sent or thrown away; a second tap must wait.
+	private(set) var isSaving = false
 	private(set) var loadError: String?
+	/// Why the message could not be kept just now; it stays open with the user's edits.
+	var saveProblem: String?
 	/// True when the original's attachments travel with a forward; they are copied on the server.
 	private(set) var forwardsAttachments = false
 
 	let session: AccountSession
 	private let intent: ComposeIntent
 	private let filesDirectory: URL
+	private let outbox: any ComposeOutbox
+	private let freeSpace: (URL) -> Int64?
 	private var id = UUID().uuidString.lowercased()
 	private var quotedHTML: String?
 	private var inReplyTo: String?
@@ -58,14 +130,58 @@ final class ComposeModel {
 	private var serverDraftId: String?
 	private var book: [RecipientCandidate] = []
 	private var createdAt = Date()
+	/// Upload progress of the large files, as the message was opened with it.
+	private var uploads: [String: UploadState] = [:]
+	/// Unique token for this composer's holds and reconciliations so overlapping composers on the
+	/// same engine cannot drop each other's holds.
+	private let holdOwner = UUID()
+	/// The outbox message this composer holds open; the outbox leaves it alone until it is released.
+	private var heldId: String?
+	/// Set once the composer has gone: a message it was about to take stays with the outbox.
+	private var isClosed = false
+	/// True once the message has a row in the outbox: opened from it, or kept by this composer.
+	private var isInOutbox = false
+	/// The message as it was opened from the outbox, to tell whether it was changed.
+	private var opened: Snapshot?
+	/// Files of the stored message removed here: they go once the message is kept without them.
+	private var removedFiles: [URL] = []
+	/// Set once the user chose what becomes of the message: sent, kept as a draft or thrown away.
+	private var isSettled = false
+	/// Calls waiting for the save, send or discard under way to end.
+	private var saveWaiters: [CheckedContinuation<Void, Never>] = []
+	/// Keeps this composer counted on the account's mail (`OpenComposers`) until `close()` or deallocation.
+	private var registration: OpenComposers.Registration?
 
-	init(intent: ComposeIntent, session: AccountSession, filesDirectory: URL? = nil) {
+	/// What is saved of a message: the body as the HTML that is sent, so a change of formatting counts too.
+	private struct Snapshot: Equatable {
+		var to: [String], cc: [String], bcc: [String], subject: String, body: String, from: String
+		var attachments: [OutgoingAttachment], linkExpiryDays: Int, includesQuote: Bool
+	}
+
+	private var snapshot: Snapshot {
+		Snapshot(to: to, cc: cc, bcc: bcc, subject: subject, body: RichTextHTML.html(from: body), from: from, attachments: attachments, linkExpiryDays: linkExpiryDays, includesQuote: includesQuote)
+	}
+
+	/// True when closing only gives the message back to the outbox (ruling R16): an outbox message
+	/// still loading, or not changed since it was opened, is neither thrown away nor kept as a draft.
+	var closesUnchanged: Bool {
+		guard case .outgoing = intent else { return false }
+		guard let opened else { return true }
+		return opened == snapshot
+	}
+
+	init(intent: ComposeIntent, session: AccountSession, filesDirectory: URL? = nil, outbox: (any ComposeOutbox)? = nil, freeSpace: @escaping (URL) -> Int64? = ComposeModel.availableCapacity(at:)) {
 		self.intent = intent
 		self.session = session
+		self.outbox = outbox ?? session.engine
+		self.freeSpace = freeSpace
 		self.filesDirectory = filesDirectory ?? (session.store.directory ?? FileManager.default.temporaryDirectory).appending(path: "outgoing", directoryHint: .isDirectory)
 	}
 
 	var hasQuote: Bool { quotedHTML != nil }
+
+	/// True while some file goes as a download link; only then does the link lifetime matter.
+	var hasLargeAttachment: Bool { attachments.contains(where: \.large) }
 
 	private static let addressPattern = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
 
@@ -105,6 +221,10 @@ final class ComposeModel {
 	/// True once the user has put something of their own into the message.
 	var hasContent: Bool { !attachments.isEmpty || written != baseline }
 
+	/// Whether throwing the message away is asked about first: when it holds something, or is a
+	/// message the outbox keeps, however empty it looks now.
+	var asksBeforeDiscarding: Bool { hasContent || isInOutbox }
+
 	/// The kind of message, for the composer's title.
 	var kind: ComposeIntent { intent }
 
@@ -112,6 +232,9 @@ final class ComposeModel {
 
 	func load() async {
 		defer { isLoading = false }
+		if registration == nil {
+			registration = OpenComposers.shared.opened(session.store)
+		}
 		let tree = (try? session.store.mailboxTree()) ?? MailboxTree()
 		senders = tree.mailboxes.filter { $0.permission != "read_only" }.flatMap { mailbox in
 			(mailbox.senderAddresses ?? [mailbox.address]).map { Sender(mailboxId: mailbox.id, address: $0) }
@@ -163,8 +286,26 @@ final class ComposeModel {
 				setBody(draft.htmlBody == nil ? (draft.textBody ?? "") : ReplyBuilder.plainText(fromHTML: split.visible))
 				forwardsAttachments = !(draft.attachments ?? []).isEmpty
 			case .outgoing(let outgoingId):
-				guard let stored = try session.store.outgoing(id: outgoingId) else { throw APIError.notFound }
+				// While it is edited the outbox neither uploads nor sends it; what is up stays on the server.
+				// Noted before the call, so a composer closed meanwhile gives it back.
+				guard !isClosed else { return }
+				heldId = outgoingId
+				let isStored = await outbox.holdOutgoing(id: outgoingId, owner: holdOwner)
+				guard heldId == outgoingId else {
+					// Closed while the hold was on its way: its release may have reached the outbox
+					// first, so the hold is given back again. Otherwise the message would never go.
+					await outbox.releaseOutgoing(id: outgoingId, owner: holdOwner)
+					return
+				}
+				// It went while it was being taken, or was thrown away: there is nothing to edit.
+				guard isStored, let stored = try session.store.outgoing(id: outgoingId) else {
+					await release()
+					loadError = String(localized: "This message is no longer waiting in the outbox.")
+					return
+				}
 				restore(stored)
+				isInOutbox = true
+				opened = snapshot
 			}
 		} catch let error as APIError {
 			loadError = error.userMessage
@@ -284,21 +425,43 @@ final class ComposeModel {
 
 	// MARK: Attachments
 
-	func attach(fileAt source: URL, type: String) throws {
-		guard attachments.count < Self.maxAttachments else { throw AttachmentError.tooMany }
-		guard let size = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw AttachmentError.unreadable }
-		guard size <= Self.maxAttachmentBytes else { throw AttachmentError.tooLarge }
+	/// Attaches a copy of a file. A file over 8 MB, or one the inline files have no more room for,
+	/// goes as a download link. The copy is made by the file system, never read into memory.
+	func attach(fileAt source: URL, type: String) throws(AttachmentError) {
+		// What is kept is decided while the message is being kept: a file taken now would be left out.
+		guard !isSaving else { throw .busy }
+		guard let size = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw .unreadable }
+		// The server takes no empty file.
+		guard size > 0 else { throw .empty }
+		let large: Bool
+		do { large = try LargeFilePolicy.classify(size: size, existing: attachments) } catch { throw AttachmentError(error) }
+		// The copy, and for a large file the parts cut from it while it uploads.
+		try? FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
+		if let free = freeSpace(filesDirectory), free < Int64(size) + (large ? Self.partReserve(for: size) : 0) { throw .notEnoughSpace }
 		// The picked file may disappear; the message keeps a copy of its own.
 		let folder = filesDirectory.appending(path: "\(id)/\(UUID().uuidString)", directoryHint: .isDirectory)
-		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 		let copy = folder.appending(path: source.lastPathComponent, directoryHint: .notDirectory)
-		do { try FileManager.default.copyItem(at: source, to: copy) } catch { throw AttachmentError.unreadable }
-		attachments.append(OutgoingAttachment(filename: source.lastPathComponent, type: type, file: copy))
+		do {
+			try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+			try FileManager.default.copyItem(at: source, to: copy)
+		} catch {
+			try? FileManager.default.removeItem(at: folder)
+			throw .unreadable
+		}
+		attachments.append(OutgoingAttachment(filename: source.lastPathComponent, type: type, file: copy, size: size, large: large))
 	}
 
 	func removeAttachment(_ attachment: OutgoingAttachment) {
+		// While the message is being kept, what is kept is already decided.
+		guard !isSaving else { return }
 		attachments.removeAll { $0 == attachment }
-		try? FileManager.default.removeItem(at: attachment.file.deletingLastPathComponent())
+		// A file the stored message still lists goes only once the message is kept without it: closed
+		// without keeping, or kept in vain, the stored message still has it.
+		if (try? session.store.outgoing(id: id))?.attachments.contains(where: { $0.file == attachment.file }) == true {
+			removedFiles.append(attachment.file)
+		} else {
+			try? FileManager.default.removeItem(at: attachment.file.deletingLastPathComponent())
+		}
 	}
 
 	// MARK: Keeping and sending
@@ -320,20 +483,107 @@ final class ComposeModel {
 			// The server requires a subject.
 			subject: trimmedSubject.isEmpty && state == .queued ? phrases.noSubject : trimmedSubject,
 			html: html, text: ReplyBuilder.plainText(fromHTML: html), inReplyTo: inReplyTo, references: references, threadId: threadId,
-			forwardOfMessageId: serverDraftId == nil ? forwardOfMessageId : nil, serverDraftId: serverDraftId, attachments: attachments, state: state, createdAt: createdAt
+			// Kept with a server draft too: only a new draft is made from it, and a draft given up by
+			// "Save as draft" must carry the original's files again when the message is sent.
+			forwardOfMessageId: forwardOfMessageId, serverDraftId: serverDraftId, attachments: attachments, state: state, createdAt: createdAt,
+			linkExpiryDays: linkExpiryDays, uploads: uploads
 		)
 	}
 
-	private func store(_ state: OutgoingMessage.State) -> Bool {
+	/// Keeps the message. A message the outbox already holds carries over what the outbox knows of
+	/// it (upload progress, its server draft, removals still owed), and the large files removed here
+	/// are taken off the server draft. Saved as a draft, a message gives up a server draft the outbox
+	/// made for it, so no files wait on the server for a message that is not being sent; a draft the
+	/// user opened from the server's Drafts list stays.
+	private func store(_ state: OutgoingMessage.State) async -> Bool {
+		guard !isSaving else { return false }
+		isSaving = true
+		let keepingId = id
+		var isKeeping = true
+		session.store.holds.beginKeeping(keepingId, owner: holdOwner)
+		func finishKeeping() {
+			guard isKeeping else { return }
+			isKeeping = false
+			session.store.holds.endKeeping(keepingId, owner: holdOwner)
+		}
+		defer {
+			finishKeeping()
+			endSaving()
+		}
+		var current = message(state: state)
+		let previous: OutgoingMessage?
 		do {
-			try session.store.saveOutgoing(message(state: state))
+			previous = try session.store.outgoing(id: id)
+		} catch {
+			// Not known whether the outbox still has it: nothing is kept or given back, the edits stay.
+			saveProblem = String(localized: "The message could not be saved. Try again.")
+			return false
+		}
+		if previous == nil, isInOutbox {
+			// The row went while the message was open: it went out, or was thrown away elsewhere.
+			// Keeping it again would send it a second time.
+			try? session.store.setSetting(sidecarKey, nil)
+			finishKeeping()
+			await release(clearingFailedSave: true)
+			return true
+		}
+		if let previous, previous.mustBeSentAsNew {
+			// Its draft went, maybe with the message (ruling R13). It is kept again only as a new
+			// message with a draft of its own: sending it once more is the user's choice here.
+			current.id = UUID().uuidString.lowercased()
+			current.serverDraftId = nil
+			current.uploads = [:]
+		} else if let previous {
+			current.serverDraftId = previous.serverDraftId
+			current.serverDraftOwned = previous.serverDraftOwned
+			current.uploads = previous.uploads
+			current.pendingRemovals = previous.pendingRemovals
+			current.sendAttempted = previous.sendAttempted
+			current.draftRequested = previous.draftRequested
+			current = await outbox.reconcileUploads(previous: previous, current: current, owner: holdOwner)
+			if state == .draft, current.serverDraftId != nil, previous.serverDraftOwned {
+				current = await outbox.discardServerDraft(of: current, owner: holdOwner)
+			}
+		}
+		do {
+			// A stored message is written only while its row is still there: one that went
+			// meanwhile, sent or thrown away, must not come back.
+			let kept: Bool
+			if let previous, current.id != previous.id {
+				kept = try session.store.replaceOutgoing(id: previous.id, with: current)
+			} else if previous != nil {
+				kept = try session.store.updateOutgoing(id: id) { $0 = current } != nil
+			} else {
+				try session.store.saveOutgoing(current)
+				kept = true
+			}
+			guard kept else {
+				try? session.store.setSetting(sidecarKey, nil)
+				finishKeeping()
+				await release(clearingFailedSave: true)
+				return true
+			}
+			if current.id != id {
+				try? session.store.setSetting(sidecarKey, nil)
+				id = current.id
+			}
+			serverDraftId = current.serverDraftId
+			uploads = current.uploads
+			for file in removedFiles where !current.attachments.contains(where: { $0.file == file }) {
+				try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+			}
+			removedFiles = []
 			// The editor's own state, so the message can be opened again as it was written.
 			let rtf = (try? body.data(from: NSRange(location: 0, length: body.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])) ?? Data()
 			if let json = try? JSONEncoder().encode(Sidecar(body: rtf, quotedHTML: quotedHTML, includesQuote: includesQuote)) {
 				try? session.store.setSetting(sidecarKey, String(decoding: json, as: UTF8.self))
 			}
+			isInOutbox = true
+			finishKeeping()
+			await release(clearingFailedSave: true)
 			return true
 		} catch {
+			saveProblem = String(localized: "The message could not be saved. Try again.")
 			return false
 		}
 	}
@@ -348,6 +598,8 @@ final class ComposeModel {
 		forwardOfMessageId = stored.forwardOfMessageId
 		serverDraftId = stored.serverDraftId
 		attachments = stored.attachments.filter { FileManager.default.fileExists(atPath: $0.file.path) }
+		uploads = stored.uploads
+		linkExpiryDays = stored.linkExpiryDays ?? LargeFilePolicy.defaultLinkExpiryDays
 		if let json = try? session.store.setting(sidecarKey), let sidecar = try? JSONDecoder().decode(Sidecar.self, from: Data(json.utf8)),
 		   let text = try? NSAttributedString(data: sidecar.body, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) {
 			body = text
@@ -360,25 +612,181 @@ final class ComposeModel {
 		}
 	}
 
+	/// The composer went, however: once a save under way has ended, the outbox gets its message back,
+	/// also one still being taken. A changed message that was not kept is never given back: the stored
+	/// row is still the original, which would go out as it was. It is held and turned into a draft
+	/// instead, so it waits for the user after a restart too; if even that cannot be written, it stays held.
+	func close() async {
+		await untilSaved()
+		isClosed = true
+		defer { unregister() }
+		if let heldId, !closesUnchanged {
+			_ = try? session.store.updateOutgoing(id: heldId) { if $0.state == .queued { $0.state = .draft } }
+			self.heldId = nil
+			await outbox.keepHeldAfterFailedSave(id: heldId, owner: holdOwner)
+			return
+		}
+		await release()
+	}
+
+	private func endSaving() {
+		isSaving = false
+		for waiter in saveWaiters { waiter.resume() }
+		saveWaiters = []
+	}
+
+	private func untilSaved() async {
+		while isSaving { await withCheckedContinuation { saveWaiters.append($0) } }
+	}
+
+	private func unregister() {
+		registration?.leave()
+		registration = nil
+	}
+
+	/// The composer went without a choice (replaced by another message, say): changed work is kept
+	/// as a draft, so it is neither lost nor sent as it was stored before. Then the outbox gets the message back.
+	func leave() async {
+		// What a save, send or discard under way decides comes first.
+		await untilSaved()
+		if !isSettled, asksBeforeDiscarding, !closesUnchanged { await saveDraft() }
+		await close()
+	}
+
+	/// Gives the message back to the outbox. Kept, sent or thrown away, or the composer closed.
+	func release(clearingFailedSave: Bool = false) async {
+		guard let heldId else { return }
+		self.heldId = nil
+		if clearingFailedSave { session.store.holds.clearFailedSave(heldId) }
+		await outbox.releaseOutgoing(id: heldId, owner: holdOwner)
+	}
+
 	/// Queues the message. It goes out with the sync that follows, or when there is a network again.
 	func send() async -> Bool {
-		guard canSend, store(.queued) else { return false }
+		guard canSend, await store(.queued) else { return false }
+		isSettled = true
 		await session.engine.noteLocalChange()
 		let engine = session.engine
 		Task { await engine.syncNow() }
 		return true
 	}
 
-	/// Puts the message aside on this device.
-	func saveDraft() {
-		_ = store(.draft)
+	/// Puts the message aside on this device. False when it could not be kept; `saveProblem` says so.
+	@discardableResult
+	func saveDraft() async -> Bool {
+		guard await store(.draft) else { return false }
+		isSettled = true
+		return true
 	}
 
-	/// Throws the message away, with its files.
-	func discard() {
+	/// Throws the message away, with its files. A message the outbox holds goes through the outbox,
+	/// which stops its uploads and deletes its server draft.
+	func discard() async {
+		guard !isSaving else { return }
+		isSaving = true
+		let keepingId = id
+		var isKeeping = true
+		session.store.holds.beginKeeping(keepingId, owner: holdOwner)
+		func finishKeeping() {
+			guard isKeeping else { return }
+			isKeeping = false
+			session.store.holds.endKeeping(keepingId, owner: holdOwner)
+		}
+		defer {
+			finishKeeping()
+			endSaving()
+		}
+		isSettled = true
+		if (try? session.store.outgoing(id: id)) != nil { await outbox.discardOutgoing(id: id) }
 		try? session.store.deleteOutgoing(id: id)
-		try? session.store.setSetting(sidecarKey, nil)
-		try? FileManager.default.removeItem(at: filesDirectory.appending(path: id, directoryHint: .isDirectory))
-		attachments = []
+		let rowGone: Bool
+		do {
+			rowGone = try session.store.outgoing(id: id) == nil
+		} catch {
+			rowGone = false
+		}
+		if rowGone {
+			try? session.store.setSetting(sidecarKey, nil)
+			try? FileManager.default.removeItem(at: filesDirectory.appending(path: id, directoryHint: .isDirectory))
+			attachments = []
+			finishKeeping()
+			await release(clearingFailedSave: true)
+		} else if let heldId {
+			_ = try? session.store.updateOutgoing(id: heldId) { if $0.state == .queued { $0.state = .draft } }
+			self.heldId = nil
+			finishKeeping()
+			await outbox.keepHeldAfterFailedSave(id: heldId, owner: holdOwner)
+		}
+	}
+}
+
+/// The composers open on each account's mail. Before an account's mail is closed (another account
+/// becomes active), the app waits for them to keep what they hold — without a time cap that could
+/// close the store out from under a slow save.
+nonisolated final class OpenComposers: Sendable {
+	static let shared = OpenComposers()
+
+	/// Keeps one composer counted until `leave()` is called or the composer is deallocated.
+	nonisolated final class Registration: Sendable {
+		private let owner: OpenComposers
+		private let key: ObjectIdentifier
+		private let active = Mutex(true)
+
+		fileprivate init(owner: OpenComposers, key: ObjectIdentifier) {
+			self.owner = owner
+			self.key = key
+		}
+
+		func leave() {
+			let wasActive = active.withLock { flag -> Bool in
+				guard flag else { return false }
+				flag = false
+				return true
+			}
+			if wasActive { owner.decrement(key) }
+		}
+
+		deinit { leave() }
+	}
+
+	private struct Entry {
+		var count: Int = 0
+		var waiters: [CheckedContinuation<Void, Never>] = []
+	}
+
+	private let entries = Mutex<[ObjectIdentifier: Entry]>([:])
+
+	func opened(_ store: MailStore) -> Registration {
+		let key = ObjectIdentifier(store)
+		entries.withLock { $0[key, default: Entry()].count += 1 }
+		return Registration(owner: self, key: key)
+	}
+
+	private func decrement(_ key: ObjectIdentifier) {
+		let waiters = entries.withLock { map -> [CheckedContinuation<Void, Never>] in
+			guard var entry = map[key] else { return [] }
+			entry.count -= 1
+			if entry.count > 0 {
+				map[key] = entry
+				return []
+			}
+			map[key] = nil
+			return entry.waiters
+		}
+		for waiter in waiters { waiter.resume() }
+	}
+
+	/// Returns once no composer is open on the store's mail.
+	func allLeft(_ store: MailStore) async {
+		let key = ObjectIdentifier(store)
+		await withCheckedContinuation { continuation in
+			let immediate = entries.withLock { map -> Bool in
+				guard var entry = map[key], entry.count > 0 else { return true }
+				entry.waiters.append(continuation)
+				map[key] = entry
+				return false
+			}
+			if immediate { continuation.resume() }
+		}
 	}
 }

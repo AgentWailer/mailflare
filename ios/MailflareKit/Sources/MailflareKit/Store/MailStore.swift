@@ -5,16 +5,19 @@ import GRDB
 /// the same thing with and without a network.
 public final class MailStore: Sendable {
 	private let writer: any DatabaseWriter
+	/// Outgoing messages currently held by a composer for this account, shared across stores on the same folder.
+	public let holds: OutgoingHolds
 
-	private init(writer: any DatabaseWriter, migratingUpTo version: String? = nil) throws {
+	private init(writer: any DatabaseWriter, holds: OutgoingHolds, migratingUpTo version: String? = nil) throws {
 		self.writer = writer
+		self.holds = holds
 		if let version { try Schema.migrator.migrate(writer, upTo: version) } else { try Schema.migrator.migrate(writer) }
 	}
 
 	// MARK: Opening
 
 	public static func inMemory() throws -> MailStore {
-		try MailStore(writer: DatabaseQueue(configuration: configuration))
+		try MailStore(writer: DatabaseQueue(configuration: configuration), holds: OutgoingHolds())
 	}
 
 	/// Opens the account's own database file below `directory`, creating it when missing.
@@ -30,11 +33,12 @@ public final class MailStore: Sendable {
 		// Readable once the phone has been unlocked after a restart, so a background sync can write.
 		try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: folder.path)
 		#endif
-		return try MailStore(writer: DatabasePool(path: folder.appending(path: "mail.sqlite").path, configuration: configuration), migratingUpTo: version)
+		return try MailStore(writer: DatabasePool(path: folder.appending(path: "mail.sqlite").path, configuration: configuration), holds: OutgoingHolds.shared(for: folder), migratingUpTo: version)
 	}
 
 	public static func destroy(userId: String, directory: URL) throws {
 		let folder = folder(userId: userId, directory: directory)
+		OutgoingHolds.removeShared(for: folder)
 		if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
 	}
 
@@ -45,6 +49,9 @@ public final class MailStore: Sendable {
 	private static var configuration: Configuration {
 		var configuration = Configuration()
 		configuration.foreignKeysEnabled = true
+		// Switching straight back to an account opens its file again while the old store still
+		// finishes a write: the new one waits for it instead of failing with SQLITE_BUSY.
+		configuration.busyMode = .timeout(5)
 		return configuration
 	}
 
@@ -218,6 +225,48 @@ public final class MailStore: Sendable {
 		}
 	}
 
+	/// Changes the message as stored now, in one transaction, so what others wrote meanwhile is
+	/// kept. Returns the saved message, or nil when it is no longer stored.
+	@discardableResult
+	public func updateOutgoing(id: String, _ change: (inout OutgoingMessage) -> Void) throws -> OutgoingMessage? {
+		try writer.write { db in
+			guard let json = try String.fetchOne(db, sql: "SELECT json FROM outgoing WHERE id = ?", arguments: [id]) else { return nil }
+			var message = try JSONDecoder().decode(OutgoingMessage.self, from: Data(json.utf8))
+			change(&message)
+			try db.execute(sql: "UPDATE outgoing SET json = ?, state = ? WHERE id = ?",
+			               arguments: [String(decoding: try JSONEncoder().encode(message), as: UTF8.self), message.state.kind.rawValue, id])
+			return message
+		}
+	}
+
+	/// Queues a refused message again, in one transaction, as the outbox's "Try again" does: only a
+	/// stored message that is failed and may be tried again as it is. A message whose draft went
+	/// (`mustBeSentAsNew`) is refused, since its draft made again from the same id could send it twice.
+	/// True when it was queued.
+	@discardableResult
+	public func retryOutgoing(id: String) throws -> Bool {
+		var queued = false
+		try updateOutgoing(id: id) { stored in
+			guard case .failed = stored.state, !stored.mustBeSentAsNew else { return }
+			stored.state = .queued
+			stored.attempts = 0
+			queued = true
+		}
+		return queued
+	}
+
+	/// Stores `message` in place of the message `id`, in one transaction, only while that one is
+	/// still stored. False when it is gone: sent or thrown away meanwhile.
+	public func replaceOutgoing(id: String, with message: OutgoingMessage) throws -> Bool {
+		try writer.write { db in
+			guard try Bool.fetchOne(db, sql: "SELECT 1 FROM outgoing WHERE id = ?", arguments: [id]) != nil else { return false }
+			try db.execute(sql: "DELETE FROM outgoing WHERE id = ?", arguments: [id])
+			try db.execute(sql: "INSERT INTO outgoing (id, json, state, createdAt) VALUES (?, ?, ?, ?)",
+			               arguments: [message.id, String(decoding: try JSONEncoder().encode(message), as: UTF8.self), message.state.kind.rawValue, message.createdAt])
+			return true
+		}
+	}
+
 	public func outgoing(id: String) throws -> OutgoingMessage? {
 		try writer.read { db in
 			try String.fetchOne(db, sql: "SELECT json FROM outgoing WHERE id = ?", arguments: [id]).map { try JSONDecoder().decode(OutgoingMessage.self, from: Data($0.utf8)) }
@@ -237,6 +286,74 @@ public final class MailStore: Sendable {
 
 	public func deleteOutgoing(id: String) throws {
 		try writer.write { try $0.execute(sql: "DELETE FROM outgoing WHERE id = ?", arguments: [id]) }
+	}
+
+	/// Removes the message and, in the same transaction, queues the deletion of its server draft,
+	/// so neither happens without the other. Only a draft the outbox made is deleted (ruling R17): one
+	/// opened from the server's Drafts list stays there, and the large files this device put on it are
+	/// queued for removal instead. A draft asked for whose answer was lost is queued by its request,
+	/// so the sync can find it. Returns the removed message, or nil when there was none.
+	@discardableResult
+	public func discardOutgoing(id: String, at date: Date = Date()) throws -> OutgoingMessage? {
+		try writer.write { db in
+			guard let json = try String.fetchOne(db, sql: "SELECT json FROM outgoing WHERE id = ?", arguments: [id]) else { return nil }
+			let message = try JSONDecoder().decode(OutgoingMessage.self, from: Data(json.utf8))
+			if let draftId = message.serverDraftId, message.serverDraftOwned {
+				try db.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt) VALUES (?, ?)", arguments: [draftId, date])
+			} else if let draftId = message.serverDraftId {
+				// An unfinished upload and the file it may have become share one id.
+				let large = Set(message.attachments.filter(\.large).map(\.id))
+				let serverIds = message.uploads.filter { large.contains($0.key) }.values.compactMap { $0.completedAttachmentId ?? $0.serverUploadId }
+				for serverId in Set(serverIds + message.pendingRemovals) {
+					try db.execute(sql: "INSERT OR IGNORE INTO draft_file_removals (draftId, serverId, createdAt) VALUES (?, ?, ?)", arguments: [draftId, serverId, date])
+				}
+			} else if message.draftRequested, message.forwardOfMessageId == nil {
+				try db.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt, request) VALUES (?, ?, ?)",
+				               arguments: [Self.requestKey + message.id, date, String(decoding: try JSONEncoder().encode(message.payload), as: UTF8.self)])
+			}
+			try db.execute(sql: "DELETE FROM outgoing WHERE id = ?", arguments: [id])
+			return message
+		}
+	}
+
+	/// Notes a server draft to delete; the sync sends the deletion, so it survives being offline.
+	public func queueDraftDeletion(_ id: String, at date: Date = Date()) throws {
+		try writer.write { try $0.execute(sql: "INSERT OR IGNORE INTO draft_deletions (draftId, createdAt) VALUES (?, ?)", arguments: [id, date]) }
+	}
+
+	/// Server drafts that still have to be deleted, oldest first.
+	public func pendingDraftDeletions() throws -> [String] {
+		try writer.read { try String.fetchAll($0, sql: "SELECT draftId FROM draft_deletions WHERE request IS NULL ORDER BY createdAt, rowid") }
+	}
+
+	/// Drafts to delete whose id is not known, oldest first: the key to complete them with, the
+	/// request id they were asked for with, and what they were asked for.
+	public func pendingDraftRequests() throws -> [(key: String, requestId: String, payload: DraftPayload)] {
+		try writer.read { db in
+			try Row.fetchAll(db, sql: "SELECT draftId, request FROM draft_deletions WHERE request IS NOT NULL ORDER BY createdAt, rowid").compactMap { row in
+				let key: String = row["draftId"]
+				let request: String = row["request"]
+				guard key.hasPrefix(Self.requestKey), let payload = try? JSONDecoder().decode(DraftPayload.self, from: Data(request.utf8)) else { return nil }
+				return (key, String(key.dropFirst(Self.requestKey.count)), payload)
+			}
+		}
+	}
+
+	private static let requestKey = "request:"
+
+	public func completeDraftDeletion(_ id: String) throws {
+		try writer.write { try $0.execute(sql: "DELETE FROM draft_deletions WHERE draftId = ?", arguments: [id]) }
+	}
+
+	/// Large files of discarded messages still to be taken off drafts that stay, oldest first.
+	public func pendingDraftFileRemovals() throws -> [(draftId: String, serverId: String)] {
+		try writer.read { db in
+			try Row.fetchAll(db, sql: "SELECT draftId, serverId FROM draft_file_removals ORDER BY createdAt, rowid").map { ($0["draftId"], $0["serverId"]) }
+		}
+	}
+
+	public func completeDraftFileRemoval(draftId: String, serverId: String) throws {
+		try writer.write { try $0.execute(sql: "DELETE FROM draft_file_removals WHERE draftId = ? AND serverId = ?", arguments: [draftId, serverId]) }
 	}
 
 	public func observeOutgoing() -> AsyncStream<[OutgoingMessage]> {

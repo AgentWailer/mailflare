@@ -61,6 +61,7 @@ struct MainView: View {
 			if shell.path.last != .message(id) { shell.open(.message(id)) }
 		}
 		.task { await model.askForNotifications() }
+		.onChange(of: scenePhase, initial: true) { _, phase in ScenePresence.isActive = phase == .active }
 		.onChange(of: scenePhase) { _, phase in
 			if phase == .active { Task { await session.engine.syncNow() } }
 			if phase == .background { BackgroundRefresh.schedule() }

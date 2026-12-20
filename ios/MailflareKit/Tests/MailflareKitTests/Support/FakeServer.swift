@@ -171,20 +171,83 @@ actor FakeServer: MailAPI {
 	}
 
 	// Composing: drafts live on the server until they are sent from there.
-	struct SentMail: Equatable { let subject: String; let to: [String]; let attachments: [String] }
+	struct SentMail: Equatable {
+		let subject: String
+		let to: [String]
+		/// The files that travelled inline, as `name:bytes`.
+		let attachments: [String]
+		/// The finished uploads that went as links, by file name.
+		var linked: [String] = []
+		var linkExpiryDays: Int?
+		/// Whether an upload of the draft was still open when the message went: the server sends without it.
+		var unfinishedUploads = false
+	}
+
+	/// An upload as the server holds it: its parts are kept until it is completed or abandoned.
+	struct FakeUpload: Equatable {
+		let id: String
+		let draftId: String
+		let name: String
+		let size: Int
+		let contentType: String
+		let fingerprint: String
+		let partSize: Int
+		var parts: Set<Int> = []
+		var partCount: Int { max(1, (size + partSize - 1) / partSize) }
+	}
 	private(set) var sent: [SentMail] = []
 	private(set) var composeCalls: [String] = []
 	private var drafts: Set<String> = []
+	/// Files on the drafts, by draft id, in the order they joined.
+	private(set) var draftFiles: [String: [AttachmentInfo]] = [:]
+	/// Uploads that are not finished, by upload id.
+	private(set) var uploads: [String: FakeUpload] = [:]
+	/// What the server answers for a part size. A test can make it small.
+	var partSize = 64 * 1024 * 1024
+	/// False answers every start with 409 `LINKS_UNAVAILABLE`.
+	var linksAvailable = true
+	private var callFailures: [String: [APIError?]] = [:]
+	/// Errors to answer the next calls of one kind with, in order; nil lets a call through.
+	/// The kinds are `startUpload`, `completeUpload`, `abandonUpload`, `removeDraftAttachment`, `draft` and `deleteDraft`.
+	func failCalls(_ kind: String, _ failures: [APIError?]) { callFailures[kind] = failures }
+	private func gate(_ kind: String, _ entry: String) throws {
+		composeCalls.append(entry)
+		if let failure { throw failure }
+		if var queue = callFailures[kind], !queue.isEmpty {
+			let next = queue.removeFirst()
+			callFailures[kind] = queue
+			if let next { throw next }
+		}
+	}
+	func setPartSize(_ size: Int) { partSize = size }
+	func setLinksAvailable(_ available: Bool) { linksAvailable = available }
 	private var loseSendAnswer = false
 	private var loseDraftAnswer = false
 	private var refusals: [String: APIError] = [:]
 	var draftCount: Int { drafts.count }
 	func loseNextSendAnswer() { loseSendAnswer = true }
 	func loseNextDraftAnswer() { loseDraftAnswer = true }
+	private var loseCompleteAnswer = false
+	/// The next complete goes through on the server, but its answer never arrives.
+	func loseNextCompleteAnswer() { loseCompleteAnswer = true }
+	private var beforeComplete: (@Sendable () async -> Void)?
+	/// Runs when a complete arrives, before the server acts on it.
+	func onComplete(_ hook: (@Sendable () async -> Void)?) { beforeComplete = hook }
+	private var beforeSend: (@Sendable () async -> Void)?
+	/// Runs when a send arrives, before the server acts on it.
+	func onSend(_ hook: (@Sendable () async -> Void)?) { beforeSend = hook }
+	private var beforeRemoveAttachment: (@Sendable () async -> Void)?
+	/// Runs when a removal of a draft's file arrives, before the server acts on it.
+	func onRemoveAttachment(_ hook: (@Sendable () async -> Void)?) { beforeRemoveAttachment = hook }
+	private var beforeCreateDraft: (@Sendable () async -> Void)?
+	/// Runs when a draft creation arrives, before the server acts on it.
+	func onCreateDraft(_ hook: (@Sendable () async -> Void)?) { beforeCreateDraft = hook }
 	func refuseSend(subject: String, with error: APIError) { refusals[subject] = error }
+	func allowSend(subject: String) { refusals[subject] = nil }
 	func addDraft(id: String) { drafts.insert(id) }
 
 	func createDraft(_ draft: DraftPayload, requestId: String?) async throws -> String {
+		if let beforeCreateDraft { await beforeCreateDraft() }
 		if let failure { throw failure }
 		let id: String
 		if let source = draft.forwardOfMessageId {
@@ -205,15 +268,88 @@ actor FakeServer: MailAPI {
 		guard drafts.contains(id) else { throw APIError.notFound }
 	}
 
-	func send(_ draft: DraftPayload, draftId: String, attachments: [OutgoingAttachment]) async throws {
+	func send(_ draft: DraftPayload, draftId: String, attachments: [OutgoingAttachment], linkExpiryDays: Int?) async throws {
 		composeCalls.append("send \(draftId)")
 		if let failure { throw failure }
+		if let beforeSend {
+			self.beforeSend = nil
+			await beforeSend()
+		}
 		guard drafts.contains(draftId) else { throw APIError.notFound }
 		if let refusal = refusals[draft.subject] { throw refusal }
-		let sizes = try attachments.map { "\($0.filename):\(try Data(contentsOf: $0.file).count)" }
-		sent.append(SentMail(subject: draft.subject, to: draft.to, attachments: sizes))
+		let sizes = try attachments.filter { !$0.large }.map { "\($0.filename):\(try Data(contentsOf: $0.file).count)" }
+		sent.append(SentMail(subject: draft.subject, to: draft.to, attachments: sizes, linked: (draftFiles[draftId] ?? []).map(\.filename),
+			linkExpiryDays: linkExpiryDays, unfinishedUploads: uploads.values.contains { $0.draftId == draftId }))
 		drafts.remove(draftId)
+		draftFiles[draftId] = nil
+		for upload in uploads.values where upload.draftId == draftId { uploads[upload.id] = nil }
 		if loseSendAnswer { loseSendAnswer = false; throw APIError.offline }
+	}
+
+	// Large files: the calls the upload coordinator makes. Parts do not travel through `MailAPI`
+	// (a background session sends them), so a test hands them to the model with `receivePart`.
+
+	func draft(id: String) async throws -> ServerDraft {
+		try gate("draft", "get-draft \(id)")
+		guard drafts.contains(id) else { throw APIError.notFound }
+		return ServerDraft(id: id, mailboxId: "box", fromAddr: "me@example.test", toAddr: "", attachments: draftFiles[id] ?? [])
+	}
+
+	func deleteDraft(id: String) async throws {
+		try gate("deleteDraft", "delete-draft \(id)")
+		drafts.remove(id)
+		draftFiles[id] = nil
+		for upload in uploads.values where upload.draftId == id { uploads[upload.id] = nil }
+	}
+
+	func startUpload(draftId: String, name: String, size: Int, contentType: String, fingerprint: String) async throws -> UploadStart {
+		try gate("startUpload", "start-upload \(draftId) \(name)")
+		guard drafts.contains(draftId) else { throw APIError.notFound }
+		guard linksAvailable else { throw APIError.linksUnavailable }
+		if size == 0 {
+			let id = "att_\(UUID().uuidString)"
+			draftFiles[draftId, default: []].append(AttachmentInfo(id: id, messageId: draftId, filename: name, type: contentType, size: 0))
+			return .stored(attachmentId: id)
+		}
+		// The same file again continues the upload that was interrupted.
+		if !fingerprint.isEmpty, let pending = uploads.values.first(where: { $0.draftId == draftId && $0.name == name && $0.size == size && $0.fingerprint == fingerprint }) {
+			return .upload(id: pending.id, partSize: pending.partSize, parts: pending.partCount, uploaded: pending.parts.sorted())
+		}
+		let upload = FakeUpload(id: "att_\(UUID().uuidString)", draftId: draftId, name: name, size: size, contentType: contentType, fingerprint: fingerprint, partSize: partSize)
+		uploads[upload.id] = upload
+		return .upload(id: upload.id, partSize: upload.partSize, parts: upload.partCount, uploaded: [])
+	}
+
+	/// What the server does for `PUT .../uploads/{id}?part=n`: keeps the part.
+	func receivePart(draftId: String, uploadId: String, part: Int) throws {
+		composeCalls.append("part \(uploadId) \(part)")
+		guard var upload = uploads[uploadId], upload.draftId == draftId else { throw APIError.notFound }
+		guard (1...upload.partCount).contains(part) else { throw APIError.server(status: 400, message: "Invalid part number") }
+		upload.parts.insert(part)
+		uploads[uploadId] = upload
+	}
+
+	func completeUpload(draftId: String, uploadId: String) async throws -> String {
+		try gate("completeUpload", "complete-upload \(uploadId)")
+		await beforeComplete?()
+		guard let upload = uploads[uploadId], upload.draftId == draftId else { throw APIError.notFound }
+		guard upload.parts.count == upload.partCount else { throw APIError.server(status: 409, message: "Some parts are missing") }
+		uploads[uploadId] = nil
+		draftFiles[draftId, default: []].append(AttachmentInfo(id: upload.id, messageId: draftId, filename: upload.name, type: upload.contentType, size: upload.size))
+		if loseCompleteAnswer { loseCompleteAnswer = false; throw APIError.offline }
+		return upload.id
+	}
+
+	func abandonUpload(draftId: String, uploadId: String) async throws {
+		try gate("abandonUpload", "abandon-upload \(uploadId)")
+		guard uploads[uploadId]?.draftId == draftId else { return }
+		uploads[uploadId] = nil
+	}
+
+	func removeDraftAttachment(draftId: String, attachmentId: String) async throws {
+		try gate("removeDraftAttachment", "remove-attachment \(attachmentId)")
+		await beforeRemoveAttachment?()
+		draftFiles[draftId]?.removeAll { $0.id == attachmentId }
 	}
 
 	func mailboxes() async throws -> [MailboxInfo] {
