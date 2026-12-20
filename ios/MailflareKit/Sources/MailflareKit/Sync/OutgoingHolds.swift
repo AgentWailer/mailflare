@@ -1,24 +1,29 @@
 import Foundation
 import Synchronization
 
-/// Messages of one account currently held by a composer or being saved to the server draft.
+/// Messages of one account currently held by a composer, being saved to the server draft, or being
+/// processed/sent by an outbox pass.
 ///
 /// Every `MailStore` opened on the same account folder shares one `OutgoingHolds`, so a second
 /// `SyncEngine` or `LargeUploadCoordinator` (after switching accounts A → B → A, reloading a
-/// session, or handling a notification action) still respects active composer holds, in-flight
-/// reconciliations, in-flight sends, and holds kept after a failed save.
+/// session, or handling a notification action) respects active composer holds, in-flight
+/// reconciliations, exclusive per-message processing/sending, and holds kept after a failed save.
 public final class OutgoingHolds: Sendable {
 	private static let registry = Mutex<[String: OutgoingHolds]>([:])
 
 	private struct State {
-		/// Message id -> engine ids holding it open in a composer.
-		var active: [String: Set<UUID>] = [:]
-		/// Message id -> number of in-flight `reconcileUploads` / `discardServerDraft` calls.
-		var keeping: [String: Int] = [:]
-		/// Message id -> number of in-flight `/api/send` calls.
-		var sending: [String: Int] = [:]
-		/// Messages whose composer closed after failing to save edits: kept held across sessions
-		/// until a later composer saves, sends, or discards the message.
+		/// Message id -> explicit per-composer hold tokens (idempotent per token).
+		var activeTokens: [String: Set<UUID>] = [:]
+		/// Message id -> engine id -> count of token-less holds taken directly on a `SyncEngine`.
+		var activeDefaults: [String: [UUID: Int]] = [:]
+		/// Message id -> owner token -> number of in-flight `reconcileUploads` / `discardServerDraft` calls.
+		var keeping: [String: [UUID: Int]] = [:]
+		/// Messages currently being processed by an outbox pass (draft creation through send).
+		var processing: Set<String> = []
+		/// Messages currently inside `/api/send`.
+		var sending: Set<String> = []
+		/// Messages whose composer closed after failing to save edits (or failed to discard):
+		/// kept held across sessions until a later composer saves, sends, or durably discards them.
 		var failedSaves: Set<String> = []
 		var keepingWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
 		var sendingWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
@@ -48,62 +53,91 @@ public final class OutgoingHolds: Sendable {
 	}
 
 	private static func isHeld(_ id: String, in state: State) -> Bool {
-		!(state.active[id]?.isEmpty ?? true)
-			|| (state.keeping[id] ?? 0) > 0
+		!(state.activeTokens[id]?.isEmpty ?? true)
+			|| !(state.activeDefaults[id]?.isEmpty ?? true)
+			|| !(state.keeping[id]?.isEmpty ?? true)
 			|| state.failedSaves.contains(id)
 	}
 
 	/// True while any composer holds `id`, is bringing its change to the server draft, or left
-	/// it held after a failed save.
+	/// it held after a failed save or failed discard.
 	public func isHeld(_ id: String) -> Bool {
 		state.withLock { Self.isHeld(id, in: $0) }
 	}
 
-	func hold(_ id: String, owner: UUID) {
-		_ = state.withLock { $0.active[id, default: []].insert(owner) }
+	/// Takes a hold for `owner`. Explicit per-composer tokens (`counted == false`) are idempotent so
+	/// a close racing with `load()` can release twice safely; token-less direct engine calls
+	/// (`counted == true`) are reference-counted so overlapping holds on one engine stay independent.
+	func hold(_ id: String, owner: UUID, counted: Bool) {
+		state.withLock { state in
+			if counted {
+				state.activeDefaults[id, default: [:]][owner, default: 0] += 1
+			} else {
+				state.activeTokens[id, default: []].insert(owner)
+			}
+		}
 	}
 
-	/// Releases `owner`'s hold on `id` unless a save/reconciliation is currently under way.
+	/// Releases `owner`'s hold on `id` unless `owner` itself is currently reconciling/saving `id`.
+	/// Another owner's in-flight reconciliation does not block removing `owner` (because that
+	/// other owner's `keeping` entry still keeps `id` held), preventing stranded holds.
 	/// Returns `true` when `id` is no longer held by anyone.
 	@discardableResult
-	func release(_ id: String, owner: UUID) -> Bool {
+	func release(_ id: String, owner: UUID, counted: Bool) -> Bool {
 		state.withLock { state in
-			guard (state.keeping[id] ?? 0) == 0 else { return false }
-			if var owners = state.active[id] {
+			guard (state.keeping[id]?[owner] ?? 0) == 0 else { return false }
+			if counted {
+				if var counts = state.activeDefaults[id], let current = counts[owner] {
+					counts[owner] = current > 1 ? current - 1 : nil
+					state.activeDefaults[id] = counts.isEmpty ? nil : counts
+				}
+			} else if var owners = state.activeTokens[id] {
 				owners.remove(owner)
-				state.active[id] = owners.isEmpty ? nil : owners
+				state.activeTokens[id] = owners.isEmpty ? nil : owners
 			}
 			return !Self.isHeld(id, in: state)
 		}
 	}
 
-	/// Moves `owner`'s hold into `failedSaves` when a composer closes after failing to save edits:
-	/// the message stays protected across sessions, yet a later composer that writes or discards it
-	/// can clear the hold.
-	func keepAfterFailedSave(_ id: String, owner: UUID) {
+	/// Moves `owner`'s hold into `failedSaves` when a composer closes after failing to save edits
+	/// or failing to delete the row: the message stays protected across sessions, yet a later
+	/// composer that writes or durably discards it can clear the hold.
+	func keepAfterFailedSave(_ id: String, owner: UUID, counted: Bool) {
 		state.withLock { state in
 			state.failedSaves.insert(id)
-			if var owners = state.active[id] {
+			if counted {
+				if var counts = state.activeDefaults[id], let current = counts[owner] {
+					counts[owner] = current > 1 ? current - 1 : nil
+					state.activeDefaults[id] = counts.isEmpty ? nil : counts
+				}
+			} else if var owners = state.activeTokens[id] {
 				owners.remove(owner)
-				state.active[id] = owners.isEmpty ? nil : owners
+				state.activeTokens[id] = owners.isEmpty ? nil : owners
 			}
 		}
 	}
 
-	/// Clears a failed-save hold once a composer has written the user's new state or discarded the row.
+	/// Clears a failed-save hold once a composer has written the user's new state or durably discarded the row.
 	public func clearFailedSave(_ id: String) {
 		_ = state.withLock { $0.failedSaves.remove(id) }
 	}
 
-	func beginKeeping(_ id: String) {
-		state.withLock { $0.keeping[id, default: 0] += 1 }
+	func beginKeeping(_ id: String, owner: UUID) {
+		state.withLock { $0.keeping[id, default: [:]][owner, default: 0] += 1 }
 	}
 
-	func endKeeping(_ id: String) {
+	func endKeeping(_ id: String, owner: UUID) {
 		let waiters = state.withLock { state -> [CheckedContinuation<Bool, Never>] in
-			let next = (state.keeping[id] ?? 0) - 1
+			guard var byOwner = state.keeping[id] else { return [] }
+			let next = (byOwner[owner] ?? 0) - 1
 			if next > 0 {
-				state.keeping[id] = next
+				byOwner[owner] = next
+				state.keeping[id] = byOwner
+				return []
+			}
+			byOwner[owner] = nil
+			if !byOwner.isEmpty {
+				state.keeping[id] = byOwner
 				return []
 			}
 			state.keeping[id] = nil
@@ -116,7 +150,7 @@ public final class OutgoingHolds: Sendable {
 		while true {
 			let waited = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
 				let immediate = state.withLock { state -> Bool in
-					guard (state.keeping[id] ?? 0) > 0 else { return true }
+					guard !(state.keeping[id]?.isEmpty ?? true) else { return true }
 					state.keepingWaiters[id, default: []].append(continuation)
 					return false
 				}
@@ -126,23 +160,32 @@ public final class OutgoingHolds: Sendable {
 		}
 	}
 
-	/// Atomically records an in-flight `/api/send` when `id` is not held; returns `false` if held.
+	/// Atomically claims exclusive outbox processing of `id` across all engines on this account
+	/// (from draft creation through sending) when `id` is neither held nor already being processed.
+	func tryBeginProcessing(_ id: String) -> Bool {
+		state.withLock { state in
+			guard !Self.isHeld(id, in: state), !state.processing.contains(id) else { return false }
+			state.processing.insert(id)
+			return true
+		}
+	}
+
+	func endProcessing(_ id: String) {
+		_ = state.withLock { $0.processing.remove(id) }
+	}
+
+	/// Atomically claims an exclusive in-flight `/api/send` when `id` is not held and not already sending.
 	func tryBeginSending(_ id: String) -> Bool {
 		state.withLock { state in
-			guard !Self.isHeld(id, in: state) else { return false }
-			state.sending[id, default: 0] += 1
+			guard !Self.isHeld(id, in: state), !state.sending.contains(id) else { return false }
+			state.sending.insert(id)
 			return true
 		}
 	}
 
 	func endSending(_ id: String) {
 		let waiters = state.withLock { state -> [CheckedContinuation<Bool, Never>] in
-			let next = (state.sending[id] ?? 0) - 1
-			if next > 0 {
-				state.sending[id] = next
-				return []
-			}
-			state.sending[id] = nil
+			state.sending.remove(id)
 			return state.sendingWaiters.removeValue(forKey: id) ?? []
 		}
 		for waiter in waiters { waiter.resume(returning: true) }
@@ -152,7 +195,7 @@ public final class OutgoingHolds: Sendable {
 		while true {
 			let waited = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
 				let immediate = state.withLock { state -> Bool in
-					guard (state.sending[id] ?? 0) > 0 else { return true }
+					guard state.sending.contains(id) else { return true }
 					state.sendingWaiters[id, default: []].append(continuation)
 					return false
 				}

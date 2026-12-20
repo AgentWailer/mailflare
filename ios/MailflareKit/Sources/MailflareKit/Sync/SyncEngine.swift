@@ -261,10 +261,14 @@ public actor SyncEngine {
 		for listed in try store.outgoingMessages(in: [.queued]) {
 			try Task.checkCancellation()
 			let id = listed.id
+			guard store.holds.tryBeginProcessing(id) else { continue }
 			// Set once `/api/send` is called: a refusal from then on is the server saying it did not go.
 			var sending = false
 			// A hold that came during the send learns its outcome once this message is dealt with.
-			defer { endSend() }
+			defer {
+				endSend()
+				store.holds.endProcessing(id)
+			}
 			guard !store.holds.isHeld(id), let message = try store.outgoing(id: id), message.state == .queued else { continue }
 			if let missing = message.attachments.first(where: { !FileManager.default.fileExists(atPath: $0.file.path) }) {
 				try fail(id, reason: "attachment missing: \(missing.filename)")
@@ -511,8 +515,9 @@ public actor SyncEngine {
 	/// A send already under way is waited for. False when the message is no longer stored then
 	/// (it went, or was thrown away): the composer must not open it. The hold stays until released.
 	@discardableResult
-	public func holdOutgoing(id: String) async -> Bool {
-		store.holds.hold(id, owner: engineId)
+	public func holdOutgoing(id: String, owner: UUID? = nil) async -> Bool {
+		let token = owner ?? engineId
+		store.holds.hold(id, owner: token, counted: owner == nil)
 		await uploads?.pause(messageId: id)
 		await store.holds.waitWhileSending(id)
 		await store.holds.waitWhileKeeping(id)
@@ -521,27 +526,29 @@ public actor SyncEngine {
 
 	/// Gives a message back to the outbox once the composer has saved, sent or discarded it. Its
 	/// uploads may go on again; a message still waiting gets an outbox pass, which starts them.
-	public func releaseOutgoing(id: String) async {
+	public func releaseOutgoing(id: String, owner: UUID? = nil) async {
+		let token = owner ?? engineId
 		// A release while the change is being kept would give the stored original back before the
 		// composer writes the change; the composer that keeps it releases it afterwards.
-		guard store.holds.release(id, owner: engineId) else { return }
+		guard store.holds.release(id, owner: token, counted: owner == nil) else { return }
 		await uploads?.unpause(messageId: id)
 		guard uploads != nil, (try? store.outgoing(id: id))?.state == .queued else { return }
 		Task { await self.sendOutgoingNow() }
 	}
 
 	/// Keeps the message held across sessions after a composer closed without saving its edits,
-	/// releasing only this engine's active hold so a later composer that writes or discards it can clear it.
-	public func keepHeldAfterFailedSave(id: String) {
-		store.holds.keepAfterFailedSave(id, owner: engineId)
+	/// releasing only this holder's active hold so a later composer that writes or discards it can clear it.
+	public func keepHeldAfterFailedSave(id: String, owner: UUID? = nil) {
+		store.holds.keepAfterFailedSave(id, owner: owner ?? engineId, counted: owner == nil)
 	}
 
 	/// Takes the large files removed in the composer off the server draft and returns `current`
 	/// without their upload state. Never fails: a removal that cannot be made now is kept in
 	/// `pendingRemovals`, and the message is not sent until the outbox has made it.
-	public func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage {
-		store.holds.beginKeeping(previous.id)
-		defer { store.holds.endKeeping(previous.id) }
+	public func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage, owner: UUID? = nil) async -> OutgoingMessage {
+		let token = owner ?? engineId
+		store.holds.beginKeeping(previous.id, owner: token)
+		defer { store.holds.endKeeping(previous.id, owner: token) }
 		var result = current
 		// What a part's end decided is about files the message may no longer have.
 		if previous.attachments != current.attachments { await uploads?.forget(messageId: previous.id) }
@@ -566,9 +573,10 @@ public actor SyncEngine {
 	/// upload state and its pending removals: kept on the device as a draft, it holds no files on the server.
 	/// A message whose send was attempted keeps its draft and the attempt (ruling R17): sent again, it
 	/// then finds the draft gone and says it may have gone, instead of going out a second time.
-	public func discardServerDraft(of message: OutgoingMessage) async -> OutgoingMessage {
-		store.holds.beginKeeping(message.id)
-		defer { store.holds.endKeeping(message.id) }
+	public func discardServerDraft(of message: OutgoingMessage, owner: UUID? = nil) async -> OutgoingMessage {
+		let token = owner ?? engineId
+		store.holds.beginKeeping(message.id, owner: token)
+		defer { store.holds.endKeeping(message.id, owner: token) }
 		if message.sendAttempted || (try? store.outgoing(id: message.id))?.sendAttempted == true { return message }
 		await uploads?.pause(messageId: message.id)
 		// A start or complete under way lands first, so nothing of it is written after the draft is given up.
@@ -593,9 +601,10 @@ public actor SyncEngine {
 		// A start or complete under way lands first, so what it put on the draft is known below.
 		await uploads?.waitUntilIdle(messageId: id)
 		await uploads?.forget(messageId: id)
-		store.holds.clearFailedSave(id)
 		// The row goes and the deletion is queued in one transaction: one never happens without the other.
 		guard let message = try? store.discardOutgoing(id: id, at: now()) else { return }
+		// Clear any failed-save hold only once the row is durably gone from the store.
+		store.holds.clearFailedSave(id)
 		if message.serverDraftId != nil || message.draftRequested {
 			hasLocalChanges = true
 			// What was queued for the server goes now, not with the next sync.

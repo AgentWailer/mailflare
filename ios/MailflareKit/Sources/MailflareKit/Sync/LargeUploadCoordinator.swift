@@ -681,8 +681,11 @@ public actor LargeUploadCoordinator {
 	}
 
 	private func start(_ ref: PartRef, in messages: [OutgoingMessage]) async throws {
-		// Paused or cancelled while earlier parts were being started.
-		guard inFlight.contains(ref), !suspended else { return }
+		// Paused, held on another session, or cancelled while earlier parts were being started.
+		guard inFlight.contains(ref), !suspended, !isPaused(ref.messageId) else {
+			inFlight.remove(ref)
+			return
+		}
 		guard let message = messages.first(where: { $0.id == ref.messageId }), let draftId = message.serverDraftId,
 		      let attachment = message.attachments.first(where: { $0.id == ref.attachmentId }),
 		      let state = message.uploads[ref.attachmentId], let uploadId = state.serverUploadId, let partSize = state.partSize else {
@@ -694,7 +697,9 @@ public actor LargeUploadCoordinator {
 		let file = try PartFile.write(source: attachment.file, part: ref.part, partSize: partSize, into: folder)
 		let request = try requestForPart(draftId, uploadId, ref.part)
 		await transfer.start(request, file: file, ref: ref)
-		if !inFlight.contains(ref) || suspended {
+		if !inFlight.contains(ref) || suspended || isPaused(ref.messageId) {
+			inFlight.remove(ref)
+			sent[ref] = nil
 			await transfer.cancel { $0 == ref }
 		}
 	}
