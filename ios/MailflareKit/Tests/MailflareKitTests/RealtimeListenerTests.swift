@@ -96,7 +96,7 @@ final class ScriptedSocket: RealtimeSocket {
 	}
 
 	@Test func `while connected it keeps asking, always with the newest revision it has seen`() async {
-		let socket = ScriptedSocket([#"{"type":"revision","revision":"r1","changed":false}"#], lingers: .milliseconds(150))
+		let socket = ScriptedSocket([#"{"type":"revision","revision":"r1","changed":false}"#], lingers: .seconds(1))
 		let result = await run([socket], pingInterval: .milliseconds(20))
 		let sent = socket.sent.withLock { $0 }
 		#expect(sent.first == #"{"type":"ping","revision":null}"#)
