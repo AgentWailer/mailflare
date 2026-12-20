@@ -103,10 +103,16 @@ public actor LargeUploadCoordinator {
 
 	// MARK: For the outbox
 
+	/// True while `messageId` is paused locally or held by any composer of this account.
+	private func isPaused(_ messageId: String) -> Bool {
+		paused.contains(messageId) || store.holds.isHeld(messageId)
+	}
+
 	/// Moves the message's large files on as far as possible now. Needs its `serverDraftId`.
 	public func advance(messageId: String) async throws -> UploadOutcome {
 		paused.remove(messageId)
 		suspended = false
+		if isPaused(messageId) { return .uploading(fraction: progress(messageId: messageId)) }
 		if needsSignIn {
 			needsSignIn = false
 			throw APIError.accessDenied
@@ -131,7 +137,7 @@ public actor LargeUploadCoordinator {
 	public func resume() async {
 		suspended = false
 		guard !needsSignIn, let messages = try? store.outgoingMessages(in: [.queued]) else { return }
-		for message in messages where message.hasUnfinishedUploads && message.serverDraftId != nil && !paused.contains(message.id) && verdicts[message.id] == nil {
+		for message in messages where message.hasUnfinishedUploads && message.serverDraftId != nil && !isPaused(message.id) && verdicts[message.id] == nil {
 			do {
 				let outcome = try await drive(message.id)
 				if outcome == .draftGone { await decide(message.id, .draftGone) }
@@ -245,7 +251,7 @@ public actor LargeUploadCoordinator {
 	public func hasCompletesDue() -> Bool {
 		guard !suspended, !needsSignIn, let messages = try? store.outgoingMessages(in: [.queued]) else { return false }
 		return messages.contains { message in
-			message.serverDraftId != nil && !paused.contains(message.id) && verdicts[message.id] == nil && message.attachments.contains { attachment in
+			message.serverDraftId != nil && !isPaused(message.id) && verdicts[message.id] == nil && message.attachments.contains { attachment in
 				guard attachment.large, let state = message.uploads[attachment.id], !state.isComplete, state.serverUploadId != nil, let parts = state.parts, parts >= 1 else { return false }
 				return (1...parts).allSatisfy(state.uploaded.contains)
 			}
@@ -385,7 +391,7 @@ public actor LargeUploadCoordinator {
 
 	/// After a part ended: completes what is due and fills the free slots, unless nothing may start now.
 	private func proceed(_ messageId: String) async {
-		guard !suspended, !needsSignIn, !paused.contains(messageId), verdicts[messageId] == nil,
+		guard !suspended, !needsSignIn, !isPaused(messageId), verdicts[messageId] == nil,
 		      let message = try? store.outgoing(id: messageId), message.state == .queued, message.serverDraftId != nil else {
 			return
 		}
@@ -408,7 +414,7 @@ public actor LargeUploadCoordinator {
 	/// freed go to the next queued message that still uploads, as after a part that went up.
 	private func replanOthers() async {
 		guard !suspended, !needsSignIn, let next = try? store.outgoingMessages(in: [.queued]).first(where: {
-			$0.hasUnfinishedUploads && $0.serverDraftId != nil && !paused.contains($0.id) && verdicts[$0.id] == nil
+			$0.hasUnfinishedUploads && $0.serverDraftId != nil && !isPaused($0.id) && verdicts[$0.id] == nil
 		}) else { return }
 		await proceed(next.id)
 	}
@@ -516,7 +522,7 @@ public actor LargeUploadCoordinator {
 	/// Whether the message's files may go on now: it is queued, not taken into the composer, without
 	/// a verdict, and this account is the active one. Read again after every call that waited.
 	private func mayUpload(_ message: OutgoingMessage) -> Bool {
-		!suspended && !paused.contains(message.id) && verdicts[message.id] == nil && message.state == .queued
+		!suspended && !isPaused(message.id) && verdicts[message.id] == nil && message.state == .queued
 	}
 
 	/// Starts the file's upload if it has none, and completes it once every part is recorded.
@@ -634,7 +640,7 @@ public actor LargeUploadCoordinator {
 	private func fill(including messageId: String) async throws {
 		let running = await transfer.running().filter { $0.accountId == accountId }
 		guard !suspended, !needsSignIn else { return }
-		let messages = try store.outgoingMessages(in: [.queued]).filter { !paused.contains($0.id) && verdicts[$0.id] == nil }
+		let messages = try store.outgoingMessages(in: [.queued]).filter { !isPaused($0.id) && verdicts[$0.id] == nil }
 		let states = messages.filter { $0.serverDraftId != nil }.flatMap { message in
 			message.attachments.filter(\.large).compactMap { attachment -> (messageId: String, attachmentId: String, state: UploadState)? in
 				let key = Self.key(message.id, attachment.id)

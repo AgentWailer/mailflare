@@ -5,16 +5,19 @@ import GRDB
 /// the same thing with and without a network.
 public final class MailStore: Sendable {
 	private let writer: any DatabaseWriter
+	/// Outgoing messages currently held by a composer for this account, shared across stores on the same folder.
+	public let holds: OutgoingHolds
 
-	private init(writer: any DatabaseWriter, migratingUpTo version: String? = nil) throws {
+	private init(writer: any DatabaseWriter, holds: OutgoingHolds, migratingUpTo version: String? = nil) throws {
 		self.writer = writer
+		self.holds = holds
 		if let version { try Schema.migrator.migrate(writer, upTo: version) } else { try Schema.migrator.migrate(writer) }
 	}
 
 	// MARK: Opening
 
 	public static func inMemory() throws -> MailStore {
-		try MailStore(writer: DatabaseQueue(configuration: configuration))
+		try MailStore(writer: DatabaseQueue(configuration: configuration), holds: OutgoingHolds())
 	}
 
 	/// Opens the account's own database file below `directory`, creating it when missing.
@@ -30,11 +33,12 @@ public final class MailStore: Sendable {
 		// Readable once the phone has been unlocked after a restart, so a background sync can write.
 		try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: folder.path)
 		#endif
-		return try MailStore(writer: DatabasePool(path: folder.appending(path: "mail.sqlite").path, configuration: configuration), migratingUpTo: version)
+		return try MailStore(writer: DatabasePool(path: folder.appending(path: "mail.sqlite").path, configuration: configuration), holds: OutgoingHolds.shared(for: folder), migratingUpTo: version)
 	}
 
 	public static func destroy(userId: String, directory: URL) throws {
 		let folder = folder(userId: userId, directory: directory)
+		OutgoingHolds.removeShared(for: folder)
 		if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
 	}
 

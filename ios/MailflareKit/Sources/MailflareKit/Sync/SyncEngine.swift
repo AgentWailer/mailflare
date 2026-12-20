@@ -12,16 +12,12 @@ public actor SyncEngine {
 	/// Moves the large files of queued messages up; nil leaves such messages waiting.
 	private let uploads: LargeUploadCoordinator?
 
+	private let engineId = UUID()
 	private var running: Task<Void, Never>?
 	/// True while the work under way is a send-only pass, which pulls nothing.
 	private var runningSendsOnly = false
-	/// Messages open in the composer. The outbox leaves them alone, uploads included, until released.
-	private var held: Set<String> = []
-	/// Messages whose change the composer is bringing to the server draft (`reconcileUploads`).
-	private var keeping: Set<String> = []
-	/// The message whose `/api/send` is under way, and the holds that wait for its outcome.
-	private var sendingId: String?
-	private var sendWaiters: [CheckedContinuation<Void, Never>] = []
+	/// The message whose `/api/send` this engine is currently running (paired with `store.holds`).
+	private var activeSendingId: String?
 	/// Set by `stop()`: the engine is being thrown away and starts no more work.
 	private var isStopped = false
 	/// Set when something was done on the device after the current run had passed the outbox.
@@ -269,7 +265,7 @@ public actor SyncEngine {
 			var sending = false
 			// A hold that came during the send learns its outcome once this message is dealt with.
 			defer { endSend() }
-			guard !held.contains(id), let message = try store.outgoing(id: id), message.state == .queued else { continue }
+			guard !store.holds.isHeld(id), let message = try store.outgoing(id: id), message.state == .queued else { continue }
 			if let missing = message.attachments.first(where: { !FileManager.default.fileExists(atPath: $0.file.path) }) {
 				try fail(id, reason: "attachment missing: \(missing.filename)")
 				continue
@@ -298,7 +294,7 @@ public actor SyncEngine {
 				}
 				try await removePendingFiles(of: id)
 				// Taken into the composer while the draft was being brought up to date.
-				guard !held.contains(id), var current = try store.outgoing(id: id), current.state == .queued else { continue }
+				guard !store.holds.isHeld(id), var current = try store.outgoing(id: id), current.state == .queued else { continue }
 				if current.attachments.contains(where: \.large), let uploads {
 					let outcome = try await uploads.advance(messageId: id)
 					guard let after = try store.outgoing(id: id), after.state == .queued else { continue }
@@ -323,12 +319,12 @@ public actor SyncEngine {
 					}
 				}
 				// Never while a large file is not on the draft, or a removed one may still be.
-				guard !held.contains(id), !current.hasUnfinishedUploads, current.pendingRemovals.isEmpty, let draftId = current.serverDraftId else { continue }
+				guard !store.holds.isHeld(id), !current.hasUnfinishedUploads, current.pendingRemovals.isEmpty, let draftId = current.serverDraftId else { continue }
 				if current.attachments.contains(where: \.large) {
 					// The draft is asked what it holds (ruling R18): a finished file removed from it
 					// elsewhere would otherwise go missing from the mail, and its copy here deleted.
 					let onDraft = Set((try await api.draft(id: draftId).attachments ?? []).map(\.id))
-					guard !held.contains(id), let fresh = try store.outgoing(id: id), fresh.state == .queued, fresh.serverDraftId == draftId,
+					guard !store.holds.isHeld(id), let fresh = try store.outgoing(id: id), fresh.state == .queued, fresh.serverDraftId == draftId,
 					      !fresh.hasUnfinishedUploads, fresh.pendingRemovals.isEmpty else { continue }
 					current = fresh
 					let missing = current.attachments.filter { $0.large && !onDraft.contains(current.uploads[$0.id]?.completedAttachmentId ?? "") }
@@ -344,10 +340,12 @@ public actor SyncEngine {
 				}
 				// A discarded message's file still waits to be taken off this draft: it would go along.
 				if try store.pendingDraftFileRemovals().contains(where: { $0.draftId == draftId }) { continue }
+				// Atomically claim the send only if no composer holds the message on any session.
+				guard store.holds.tryBeginSending(id) else { continue }
+				activeSendingId = id
 				// Kept before the call: a draft missing afterwards may mean the message went.
 				guard try store.updateOutgoing(id: id, { $0.sendAttempted = true }) != nil else { continue }
 				sending = true
-				sendingId = id
 				try await api.send(current.payload, draftId: draftId, attachments: current.attachments, linkExpiryDays: current.linkExpiryDays)
 				countsOutdated = true
 				try await finishOutgoing(current)
@@ -381,9 +379,9 @@ public actor SyncEngine {
 	}
 
 	private func endSend() {
-		sendingId = nil
-		for waiter in sendWaiters { waiter.resume() }
-		sendWaiters.removeAll()
+		guard let id = activeSendingId else { return }
+		activeSendingId = nil
+		store.holds.endSending(id)
 	}
 
 	/// Marks a waiting message as refused, unless it was taken back into the composer meanwhile.
@@ -514,11 +512,10 @@ public actor SyncEngine {
 	/// (it went, or was thrown away): the composer must not open it. The hold stays until released.
 	@discardableResult
 	public func holdOutgoing(id: String) async -> Bool {
-		held.insert(id)
+		store.holds.hold(id, owner: engineId)
 		await uploads?.pause(messageId: id)
-		while sendingId == id {
-			await withCheckedContinuation { sendWaiters.append($0) }
-		}
+		await store.holds.waitWhileSending(id)
+		await store.holds.waitWhileKeeping(id)
 		return (try? store.outgoing(id: id)) != nil
 	}
 
@@ -527,19 +524,24 @@ public actor SyncEngine {
 	public func releaseOutgoing(id: String) async {
 		// A release while the change is being kept would give the stored original back before the
 		// composer writes the change; the composer that keeps it releases it afterwards.
-		guard !keeping.contains(id) else { return }
-		held.remove(id)
+		guard store.holds.release(id, owner: engineId) else { return }
 		await uploads?.unpause(messageId: id)
 		guard uploads != nil, (try? store.outgoing(id: id))?.state == .queued else { return }
 		Task { await self.sendOutgoingNow() }
+	}
+
+	/// Keeps the message held across sessions after a composer closed without saving its edits,
+	/// releasing only this engine's active hold so a later composer that writes or discards it can clear it.
+	public func keepHeldAfterFailedSave(id: String) {
+		store.holds.keepAfterFailedSave(id, owner: engineId)
 	}
 
 	/// Takes the large files removed in the composer off the server draft and returns `current`
 	/// without their upload state. Never fails: a removal that cannot be made now is kept in
 	/// `pendingRemovals`, and the message is not sent until the outbox has made it.
 	public func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage {
-		keeping.insert(previous.id)
-		defer { keeping.remove(previous.id) }
+		store.holds.beginKeeping(previous.id)
+		defer { store.holds.endKeeping(previous.id) }
 		var result = current
 		// What a part's end decided is about files the message may no longer have.
 		if previous.attachments != current.attachments { await uploads?.forget(messageId: previous.id) }
@@ -565,6 +567,8 @@ public actor SyncEngine {
 	/// A message whose send was attempted keeps its draft and the attempt (ruling R17): sent again, it
 	/// then finds the draft gone and says it may have gone, instead of going out a second time.
 	public func discardServerDraft(of message: OutgoingMessage) async -> OutgoingMessage {
+		store.holds.beginKeeping(message.id)
+		defer { store.holds.endKeeping(message.id) }
 		if message.sendAttempted || (try? store.outgoing(id: message.id))?.sendAttempted == true { return message }
 		await uploads?.pause(messageId: message.id)
 		// A start or complete under way lands first, so nothing of it is written after the draft is given up.
@@ -589,6 +593,7 @@ public actor SyncEngine {
 		// A start or complete under way lands first, so what it put on the draft is known below.
 		await uploads?.waitUntilIdle(messageId: id)
 		await uploads?.forget(messageId: id)
+		store.holds.clearFailedSave(id)
 		// The row goes and the deletion is queued in one transaction: one never happens without the other.
 		guard let message = try? store.discardOutgoing(id: id, at: now()) else { return }
 		if message.serverDraftId != nil || message.draftRequested {
