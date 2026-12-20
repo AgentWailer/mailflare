@@ -256,6 +256,117 @@ import Testing
 		#expect(startedParts == [1], "coordinator started further parts after cross-session hold: \(startedParts)")
 		#expect(cancelledParts.contains(1), "coordinator did not cancel part 1 when hold arrived during start: \(cancelledParts)")
 	}
+
+	/// Round 7 (GPT Sol #1): if a hold arrives while `requestForPart` is running, `transfer.start`
+	/// must never be called at all.
+	@Test func f_holdDuringRequestForPartPreventsTransferStart() async throws {
+		let directory = try makeDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let server = FakeServer()
+		await server.setPartSize(10)
+
+		let first = try makeSession(userId: "acc-reqhold", directory: directory, server: server)
+		defer { first.runner.cancel(); try? first.store.close() }
+
+		let file = directory.appending(path: "one-part.bin")
+		try Data(repeating: 0x66, count: 10).write(to: file)
+		let att = OutgoingAttachment(id: "a1", filename: "one-part.bin", type: "application/octet-stream", file: file, size: 10, large: true)
+		var message = outgoing(Self.msgId, subject: "OnePart", attachments: [att])
+		message.serverDraftId = try await server.createDraft(message.payload, requestId: Self.msgId)
+		message.serverDraftOwned = true
+		try first.store.saveOutgoing(message)
+
+		let store2 = try MailStore.open(userId: "acc-reqhold", directory: directory)
+		defer { try? store2.close() }
+		let transfer2 = HookedPartTransfer { _ in }
+		let coord2 = LargeUploadCoordinator(
+			accountId: "acc-reqhold",
+			api: server,
+			store: store2,
+			transfer: transfer2,
+			partsDirectory: directory.appending(path: "parts2"),
+			requestForPart: { draftId, uploadId, part in
+				// Simulate a hold landing synchronously before `transfer.start` is called.
+				store2.holds.hold(Self.msgId, owner: UUID(), counted: false)
+				var request = URLRequest(url: URL(string: "https://mail.example.test/api/drafts/\(draftId)/uploads/\(uploadId)?part=\(part)")!)
+				request.httpMethod = "PUT"
+				return request
+			}
+		)
+
+		await coord2.resume()
+		#expect(transfer2.startedParts.isEmpty, "transfer.start was called even though message became held before start")
+	}
+
+	/// Round 7 (GPT Astra #1 & GPT Sol #2): when engine A (without uploads, or failing offline)
+	/// finishes processing a message, engine B waiting on `acquireProcessing` immediately takes over
+	/// and uploads/sends it without waiting for a later sync.
+	@Test func g_waitingEngineTakesOverAfterOtherEngineFinishesProcessing() async throws {
+		let directory = try makeDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let server = FakeServer()
+		await server.setPartSize(10)
+
+		// Engine A: notification-style engine with NO upload coordinator.
+		let storeA = try MailStore.open(userId: "acc-handoff", directory: directory)
+		defer { try? storeA.close() }
+		let engineA = SyncEngine(api: server, store: storeA, now: { testNow })
+
+		// Engine B: active session engine WITH an upload coordinator.
+		let activeB = try makeSession(userId: "acc-handoff", directory: directory, server: server)
+		defer { activeB.runner.cancel(); try? activeB.store.close() }
+
+		let file = directory.appending(path: "handoff.bin")
+		try Data(repeating: 0x77, count: 20).write(to: file)
+		let att = OutgoingAttachment(id: "a1", filename: "handoff.bin", type: "application/octet-stream", file: file, size: 20, large: true)
+		try storeA.saveOutgoing(outgoing(Self.msgId, subject: "Handoff", attachments: [att]))
+
+		let gate = R6Gate()
+		await server.onCreateDraft {
+			await gate.wait()
+		}
+
+		let taskA = Task { await engineA.sendOutgoingNow() }
+		try await eventually("engine A entered createDraft") { await gate.reached }
+		let taskB = Task { await activeB.engine.sendOutgoingNow() }
+		try await Task.sleep(for: .milliseconds(30))
+
+		await gate.release()
+		await taskA.value
+		await taskB.value
+
+		#expect(await activeB.transfer.started.count == 2, "upload-capable engine B should immediately start parts after engine A finished draft creation")
+	}
+
+	/// Round 7 (GPT Astra #2 & GPT Sol #3): two token-less holds on the same engine where one
+	/// releases during `reconcileUploads` and the other releases afterward must not strand the hold.
+	@Test func h_twoTokenlessHoldsOnSameEngineReleaseCleanlyAcrossReconcile() async throws {
+		let directory = try makeDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let server = FakeServer()
+		await server.setPartSize(10)
+
+		let session = try makeSession(userId: "acc-tokenless", directory: directory, server: server)
+		defer { session.runner.cancel(); try? session.store.close() }
+		let stored = try await seedQueuedWithCompletedLargeFile(in: session.store, server: server, directory: directory)
+
+		#expect(await session.engine.holdOutgoing(id: stored.id))
+		#expect(await session.engine.holdOutgoing(id: stored.id))
+
+		await server.onRemoveAttachment {
+			await session.engine.releaseOutgoing(id: stored.id)
+		}
+
+		var edited = stored
+		edited.attachments = []
+		let kept = await session.engine.reconcileUploads(previous: stored, current: edited)
+		try session.store.updateOutgoing(id: stored.id) { $0 = kept }
+		#expect(session.store.holds.isHeld(stored.id), "second hold must still protect the message until released")
+
+		await session.engine.releaseOutgoing(id: stored.id)
+		#expect(!session.store.holds.isHeld(stored.id), "message remained stranded after both token-less holds released")
+		try await eventually("sent after both releases") { await server.sent.count == 1 }
+	}
 }
 
 private actor R6Gate {

@@ -686,6 +686,7 @@ final class ComposeModel {
 			try? FileManager.default.removeItem(at: filesDirectory.appending(path: id, directoryHint: .isDirectory))
 			attachments = []
 		} else if let heldId {
+			_ = try? session.store.updateOutgoing(id: heldId) { if $0.state == .queued { $0.state = .draft } }
 			self.heldId = nil
 			await outbox.keepHeldAfterFailedSave(id: heldId, owner: holdOwner)
 		}

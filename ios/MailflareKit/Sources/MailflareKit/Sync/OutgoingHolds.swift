@@ -26,6 +26,7 @@ public final class OutgoingHolds: Sendable {
 		/// kept held across sessions until a later composer saves, sends, or durably discards them.
 		var failedSaves: Set<String> = []
 		var keepingWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
+		var processingWaiters: [String: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)]] = [:]
 		var sendingWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
 	}
 
@@ -85,15 +86,21 @@ public final class OutgoingHolds: Sendable {
 	@discardableResult
 	func release(_ id: String, owner: UUID, counted: Bool) -> Bool {
 		state.withLock { state in
-			guard (state.keeping[id]?[owner] ?? 0) == 0 else { return false }
+			let keepingCount = state.keeping[id]?[owner] ?? 0
 			if counted {
 				if var counts = state.activeDefaults[id], let current = counts[owner] {
+					// Each in-flight keep protects one hold; additional overlapping token-less holds
+					// on the same engine can still release without stranding the message.
+					guard current > keepingCount else { return false }
 					counts[owner] = current > 1 ? current - 1 : nil
 					state.activeDefaults[id] = counts.isEmpty ? nil : counts
 				}
-			} else if var owners = state.activeTokens[id] {
-				owners.remove(owner)
-				state.activeTokens[id] = owners.isEmpty ? nil : owners
+			} else {
+				guard keepingCount == 0 else { return false }
+				if var owners = state.activeTokens[id] {
+					owners.remove(owner)
+					state.activeTokens[id] = owners.isEmpty ? nil : owners
+				}
 			}
 			return !Self.isHeld(id, in: state)
 		}
@@ -160,18 +167,53 @@ public final class OutgoingHolds: Sendable {
 		}
 	}
 
-	/// Atomically claims exclusive outbox processing of `id` across all engines on this account
-	/// (from draft creation through sending) when `id` is neither held nor already being processed.
-	func tryBeginProcessing(_ id: String) -> Bool {
-		state.withLock { state in
-			guard !Self.isHeld(id, in: state), !state.processing.contains(id) else { return false }
-			state.processing.insert(id)
-			return true
+	/// Claims exclusive outbox processing of `id` across all engines on this account (from draft
+	/// creation through sending). Waits if another engine is currently processing `id`, returning
+	/// `false` if `id` is held or throwing `CancellationError` if the caller's task is cancelled.
+	func acquireProcessing(_ id: String) async throws -> Bool {
+		while true {
+			try Task.checkCancellation()
+			let waiterId = UUID()
+			enum Outcome { case acquired, held, wait }
+			let outcome = await withTaskCancellationHandler {
+				await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+					let decision = state.withLock { state -> Outcome in
+						if Task.isCancelled || Self.isHeld(id, in: state) { return .held }
+						if !state.processing.contains(id) {
+							state.processing.insert(id)
+							return .acquired
+						}
+						state.processingWaiters[id, default: []].append((waiterId, continuation))
+						return .wait
+					}
+					switch decision {
+					case .acquired: continuation.resume(returning: true)
+					case .held: continuation.resume(returning: false)
+					case .wait: break
+					}
+				}
+			} onCancel: {
+				let cancelled = state.withLock { state -> CheckedContinuation<Bool, Never>? in
+					guard var list = state.processingWaiters[id],
+					      let idx = list.firstIndex(where: { $0.id == waiterId }) else { return nil }
+					let entry = list.remove(at: idx)
+					state.processingWaiters[id] = list.isEmpty ? nil : list
+					return entry.continuation
+				}
+				cancelled?.resume(returning: false)
+			}
+			if outcome { return true }
+			try Task.checkCancellation()
+			if state.withLock({ Self.isHeld(id, in: $0) }) { return false }
 		}
 	}
 
 	func endProcessing(_ id: String) {
-		_ = state.withLock { $0.processing.remove(id) }
+		let waiters = state.withLock { state -> [CheckedContinuation<Bool, Never>] in
+			state.processing.remove(id)
+			return (state.processingWaiters.removeValue(forKey: id) ?? []).map(\.continuation)
+		}
+		for waiter in waiters { waiter.resume(returning: false) }
 	}
 
 	/// Atomically claims an exclusive in-flight `/api/send` when `id` is not held and not already sending.

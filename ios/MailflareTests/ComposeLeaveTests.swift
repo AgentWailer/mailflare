@@ -653,7 +653,7 @@ private actor TaskSlot {
 		await composer.discard()
 		await composer.close()
 
-		#expect(try session.store.outgoing(id: stored.id)?.state == .queued)
+		#expect(try session.store.outgoing(id: stored.id)?.state == .draft)
 		#expect(session.store.holds.isHeld(stored.id), "failed discard dropped the hold")
 		await session.engine.sendOutgoingNow()
 		#expect(await transport.sentCalls.isEmpty, "failed discard let the original be sent")

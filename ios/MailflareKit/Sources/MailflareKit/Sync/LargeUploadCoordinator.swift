@@ -696,6 +696,11 @@ public actor LargeUploadCoordinator {
 		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 		let file = try PartFile.write(source: attachment.file, part: ref.part, partSize: partSize, into: folder)
 		let request = try requestForPart(draftId, uploadId, ref.part)
+		guard inFlight.contains(ref), !suspended, !isPaused(ref.messageId) else {
+			inFlight.remove(ref)
+			deletePartFile(ref)
+			return
+		}
 		await transfer.start(request, file: file, ref: ref)
 		if !inFlight.contains(ref) || suspended || isPaused(ref.messageId) {
 			inFlight.remove(ref)

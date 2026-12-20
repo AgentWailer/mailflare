@@ -261,7 +261,7 @@ public actor SyncEngine {
 		for listed in try store.outgoingMessages(in: [.queued]) {
 			try Task.checkCancellation()
 			let id = listed.id
-			guard store.holds.tryBeginProcessing(id) else { continue }
+			guard try await store.holds.acquireProcessing(id) else { continue }
 			// Set once `/api/send` is called: a refusal from then on is the server saying it did not go.
 			var sending = false
 			// A hold that came during the send learns its outcome once this message is dealt with.

@@ -239,11 +239,15 @@ actor FakeServer: MailAPI {
 	private var beforeRemoveAttachment: (@Sendable () async -> Void)?
 	/// Runs when a removal of a draft's file arrives, before the server acts on it.
 	func onRemoveAttachment(_ hook: (@Sendable () async -> Void)?) { beforeRemoveAttachment = hook }
+	private var beforeCreateDraft: (@Sendable () async -> Void)?
+	/// Runs when a draft creation arrives, before the server acts on it.
+	func onCreateDraft(_ hook: (@Sendable () async -> Void)?) { beforeCreateDraft = hook }
 	func refuseSend(subject: String, with error: APIError) { refusals[subject] = error }
 	func allowSend(subject: String) { refusals[subject] = nil }
 	func addDraft(id: String) { drafts.insert(id) }
 
 	func createDraft(_ draft: DraftPayload, requestId: String?) async throws -> String {
+		if let beforeCreateDraft { await beforeCreateDraft() }
 		if let failure { throw failure }
 		let id: String
 		if let source = draft.forwardOfMessageId {
