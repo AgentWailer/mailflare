@@ -31,6 +31,7 @@
 		42D5564B00F317A82F19235C /* MessageListModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01B79D605874D6BFF71D1304 /* MessageListModel.swift */; };
 		43CAD425F28DF5930F17D692 /* Connectivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62DDAFC8291B4F60C39ACF8E /* Connectivity.swift */; };
 		4E0C629CE35CB03A141F5851 /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2D23399A2D0B17FD320EAC /* TestSupport.swift */; };
+		51B33B5473CFF9949D193007 /* ComposeLeaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BC14F9AB43CE2F8E44C4110 /* ComposeLeaveTests.swift */; };
 		5CC05EF78E0EFAA3AF373493 /* AssistantModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEF290DD8759089C8148833B /* AssistantModel.swift */; };
 		6313347BCC1B9BDF21D6A0A6 /* Routes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EF215A2A868D1ABBA1C1A2B /* Routes.swift */; };
 		6730705DAC7CE65761073BE9 /* SearchModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 315A3E5956761FB30C6F3953 /* SearchModelTests.swift */; };
@@ -110,6 +111,7 @@
 		4E90F724DFFAF7040C6E5A35 /* MailflareUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MailflareUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		4F0AD281A51060AD2B0DB510 /* Mailflare.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Mailflare.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		59E0160ECB282F79DCAFC6F3 /* RichTextHTML.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichTextHTML.swift; sourceTree = "<group>"; };
+		5BC14F9AB43CE2F8E44C4110 /* ComposeLeaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposeLeaveTests.swift; sourceTree = "<group>"; };
 		60854C2D14D6C727E1464F32 /* MessageListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageListView.swift; sourceTree = "<group>"; };
 		62D5AF6CF6308E752ECD958B /* MessageModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageModelTests.swift; sourceTree = "<group>"; };
 		62DDAFC8291B4F60C39ACF8E /* Connectivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Connectivity.swift; sourceTree = "<group>"; };
@@ -318,6 +320,7 @@
 				76FA1160FD014E61AD363079 /* AccessKeyParsingTests.swift */,
 				2E06CF763FDF8B283FCF0697 /* AppModelTests.swift */,
 				CE38A4C09070797603F7E72F /* AssistantModelTests.swift */,
+				5BC14F9AB43CE2F8E44C4110 /* ComposeLeaveTests.swift */,
 				79188250EB8759D7EB2D77D5 /* ComposeModelLargeFileTests.swift */,
 				BE638DB8715E6CA3BF587EF5 /* ComposeTests.swift */,
 				CE1D4C097C12AA4700D1C71F /* FormattingTests.swift */,
@@ -511,6 +514,7 @@
 				3B660CE08B174F06BECD9196 /* AccessKeyParsingTests.swift in Sources */,
 				D8BBB37D0BADE0B2A2F5CDDB /* AppModelTests.swift in Sources */,
 				756D390D41B39B95A25228C1 /* AssistantModelTests.swift in Sources */,
+				51B33B5473CFF9949D193007 /* ComposeLeaveTests.swift in Sources */,
 				FA4DF2BDA2E727E7C4CEE3BD /* ComposeModelLargeFileTests.swift in Sources */,
 				D5E5A8CED4AC63A25BCF0DD6 /* ComposeTests.swift in Sources */,
 				B3954196BFB4A9418939C148 /* FormattingTests.swift in Sources */,

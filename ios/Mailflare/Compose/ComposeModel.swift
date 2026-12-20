@@ -126,6 +126,10 @@ final class ComposeModel {
 	private var removedFiles: [URL] = []
 	/// Set once the user chose what becomes of the message: sent, kept as a draft or thrown away.
 	private var isSettled = false
+	/// Calls waiting for the save, send or discard under way to end.
+	private var saveWaiters: [CheckedContinuation<Void, Never>] = []
+	/// Set while the composer counts as open on the account's mail (`OpenComposers`).
+	private var isRegistered = false
 
 	/// What is saved of a message: the body as the HTML that is sent, so a change of formatting counts too.
 	private struct Snapshot: Equatable {
@@ -207,6 +211,10 @@ final class ComposeModel {
 
 	func load() async {
 		defer { isLoading = false }
+		if !isRegistered {
+			isRegistered = true
+			OpenComposers.shared.opened(session.store)
+		}
 		let tree = (try? session.store.mailboxTree()) ?? MailboxTree()
 		senders = tree.mailboxes.filter { $0.permission != "read_only" }.flatMap { mailbox in
 			(mailbox.senderAddresses ?? [mailbox.address]).map { Sender(mailboxId: mailbox.id, address: $0) }
@@ -470,7 +478,7 @@ final class ComposeModel {
 	private func store(_ state: OutgoingMessage.State) async -> Bool {
 		guard !isSaving else { return false }
 		isSaving = true
-		defer { isSaving = false }
+		defer { endSaving() }
 		var current = message(state: state)
 		let previous: OutgoingMessage?
 		do {
@@ -570,15 +578,42 @@ final class ComposeModel {
 		}
 	}
 
-	/// The composer went, however: the outbox gets its message back, also one still being taken.
+	/// The composer went, however: once a save under way has ended, the outbox gets its message back,
+	/// also one still being taken. A changed message that was not kept is never given back: the stored
+	/// row is still the original, which would go out as it was. It is held and turned into a draft
+	/// instead, so it waits for the user after a restart too; if even that cannot be written, it stays held.
 	func close() async {
+		await untilSaved()
 		isClosed = true
+		defer { unregister() }
+		if let heldId, !closesUnchanged {
+			_ = try? session.store.updateOutgoing(id: heldId) { if $0.state == .queued { $0.state = .draft } }
+			return
+		}
 		await release()
+	}
+
+	private func endSaving() {
+		isSaving = false
+		for waiter in saveWaiters { waiter.resume() }
+		saveWaiters = []
+	}
+
+	private func untilSaved() async {
+		while isSaving { await withCheckedContinuation { saveWaiters.append($0) } }
+	}
+
+	private func unregister() {
+		guard isRegistered else { return }
+		isRegistered = false
+		OpenComposers.shared.left(session.store)
 	}
 
 	/// The composer went without a choice (replaced by another message, say): changed work is kept
 	/// as a draft, so it is neither lost nor sent as it was stored before. Then the outbox gets the message back.
 	func leave() async {
+		// What a save, send or discard under way decides comes first.
+		await untilSaved()
 		if !isSettled, asksBeforeDiscarding, !closesUnchanged { await saveDraft() }
 		await close()
 	}
@@ -613,7 +648,7 @@ final class ComposeModel {
 	func discard() async {
 		guard !isSaving else { return }
 		isSaving = true
-		defer { isSaving = false }
+		defer { endSaving() }
 		isSettled = true
 		if (try? session.store.outgoing(id: id)) != nil { await outbox.discardOutgoing(id: id) }
 		await release()
@@ -621,5 +656,42 @@ final class ComposeModel {
 		try? session.store.setSetting(sidecarKey, nil)
 		try? FileManager.default.removeItem(at: filesDirectory.appending(path: id, directoryHint: .isDirectory))
 		attachments = []
+	}
+}
+
+/// The composers open on each account's mail. Before an account's mail is closed (another account
+/// becomes active), the app waits for them to keep what they hold.
+final class OpenComposers {
+	static let shared = OpenComposers()
+
+	private final class Entry {
+		weak var store: MailStore?
+		var count = 0
+		init(_ store: MailStore) { self.store = store }
+	}
+
+	private var entries: [Entry] = []
+
+	func opened(_ store: MailStore) {
+		entries.removeAll { $0.store == nil }
+		if let entry = entries.first(where: { $0.store === store }) { entry.count += 1 } else {
+			let entry = Entry(store)
+			entry.count = 1
+			entries.append(entry)
+		}
+	}
+
+	func left(_ store: MailStore) {
+		guard let entry = entries.first(where: { $0.store === store }) else { return }
+		entry.count -= 1
+		if entry.count <= 0 { entries.removeAll { $0 === entry } }
+	}
+
+	/// Returns once no composer is open on the store's mail, or after `limit`.
+	func allLeft(_ store: MailStore, within limit: Duration = .seconds(10)) async {
+		let deadline = ContinuousClock.now + limit
+		while entries.contains(where: { $0.store === store }), ContinuousClock.now < deadline {
+			try? await Task.sleep(for: .milliseconds(20))
+		}
 	}
 }

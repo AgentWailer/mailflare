@@ -418,6 +418,8 @@ final class AppModel {
 				if let previous, switchedAway {
 					// Only the active account's uploads run; finished parts stay on the server.
 					await previous.uploads?.cancelAll()
+					// A composer of the previous account keeps what it holds before its mail closes.
+					await OpenComposers.shared.allLeft(previous.store)
 					try? previous.store.close()
 				}
 				// A coordinator replaced for the same account stops its parts before the new one starts them again.
