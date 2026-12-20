@@ -17,6 +17,8 @@ public actor SyncEngine {
 	private var runningSendsOnly = false
 	/// Messages open in the composer. The outbox leaves them alone, uploads included, until released.
 	private var held: Set<String> = []
+	/// Messages whose change the composer is bringing to the server draft (`reconcileUploads`).
+	private var keeping: Set<String> = []
 	/// The message whose `/api/send` is under way, and the holds that wait for its outcome.
 	private var sendingId: String?
 	private var sendWaiters: [CheckedContinuation<Void, Never>] = []
@@ -523,6 +525,9 @@ public actor SyncEngine {
 	/// Gives a message back to the outbox once the composer has saved, sent or discarded it. Its
 	/// uploads may go on again; a message still waiting gets an outbox pass, which starts them.
 	public func releaseOutgoing(id: String) async {
+		// A release while the change is being kept would give the stored original back before the
+		// composer writes the change; the composer that keeps it releases it afterwards.
+		guard !keeping.contains(id) else { return }
 		held.remove(id)
 		await uploads?.unpause(messageId: id)
 		guard uploads != nil, (try? store.outgoing(id: id))?.state == .queued else { return }
@@ -533,6 +538,8 @@ public actor SyncEngine {
 	/// without their upload state. Never fails: a removal that cannot be made now is kept in
 	/// `pendingRemovals`, and the message is not sent until the outbox has made it.
 	public func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage {
+		keeping.insert(previous.id)
+		defer { keeping.remove(previous.id) }
 		var result = current
 		// What a part's end decided is about files the message may no longer have.
 		if previous.attachments != current.attachments { await uploads?.forget(messageId: previous.id) }
@@ -565,10 +572,10 @@ public actor SyncEngine {
 		guard let draftId = message.serverDraftId ?? (try? store.outgoing(id: message.id))?.serverDraftId else { return message }
 		guard (try? store.queueDraftDeletion(draftId, at: now())) != nil else { return message }
 		hasLocalChanges = true
-		// The deletion goes now, not with the next sync.
-		Task { await self.sendOutgoingNow() }
 		await uploads?.forget(messageId: message.id)
 		_ = try? store.updateOutgoing(id: message.id, Self.leaveServerDraft)
+		// The deletion goes now, not with the next sync; only once the message no longer names the draft.
+		Task { await self.sendOutgoingNow() }
 		await uploads?.deletePartFiles(messageId: message.id)
 		var kept = message
 		Self.leaveServerDraft(&kept)

@@ -1352,6 +1352,8 @@ extension SyncEngineTests {
 		await rig.engine.sendOutgoingNow()
 		let parts = rig.directory.appending(path: "parts/\(uploadId)", directoryHint: .isDirectory)
 		#expect(FileManager.default.fileExists(atPath: parts.path), "parts were cut for the upload")
+		// The composer holds the message while it keeps it as a draft.
+		#expect(await rig.engine.holdOutgoing(id: uploadId))
 
 		let row = try #require(try rig.store.outgoing(id: uploadId))
 		_ = await rig.engine.discardServerDraft(of: row)
@@ -1374,10 +1376,12 @@ extension SyncEngineTests {
 		await rig.coordinator.eventsHandled()
 		#expect(await rig.server.draftFiles[web]?.map(\.filename) == ["file1.bin"])
 
+		// The removal fails, also in the pass the discard starts by itself (round 4, item 2).
+		await rig.server.failCalls("removeDraftAttachment", [.server(status: 503, message: nil), .server(status: 503, message: nil)])
 		await rig.engine.discardOutgoing(id: old.id)
+		try await eventually("the pass after the discard tried the removal") { await rig.calls("remove-attachment").count == 1 }
 		#expect(try rig.store.pendingDraftFileRemovals().count == 1)
 		try rig.store.saveOutgoing(outgoing(plainId, subject: "Reopened web draft", serverDraftId: web))
-		await rig.server.failCalls("removeDraftAttachment", [.server(status: 503, message: nil)])
 
 		await rig.engine.sendOutgoingNow()
 
