@@ -198,6 +198,8 @@ struct ComposeView: View {
 							IconGlyph(symbol: "paperclip")
 						}
 						.accessibilityLabel(Text("Attach"))
+						// While the message is being kept, a file picked now would be left out.
+						.disabled(model.isSaving)
 						IconButton(symbol: "sparkles", label: "Writing help") { isRefining = true }
 							.accessibilityIdentifier("compose.refine")
 						if model.canUndoSuggestion {
@@ -215,10 +217,11 @@ struct ComposeView: View {
 			.overlay { if model.isLoading { ProgressView() } }
 			.sheet(isPresented: $isRefining) { RefineSheet(model: model) }
 			.task { await model.load() }
-			// However the composer goes, the outbox gets its message back.
+			// However the composer goes, the outbox gets its message back; changed work it was not told
+			// what to do with (another message opened from a notification, say) is kept as a draft first.
 			.onDisappear {
 				stopImports()
-				Task { await model.close() }
+				Task { await model.leave() }
 			}
 			.confirmationDialog("Keep this message?", isPresented: $isAskingToKeep, titleVisibility: .visible) {
 				Button("Save as draft") { Task { if await model.saveDraft() { dismiss() } } }
@@ -283,8 +286,8 @@ struct ComposeView: View {
 				}
 			}
 		}
-		// Not while picked media is copied in: closing then would lose it without asking.
-		.interactiveDismissDisabled(model.hasContent || !photoImports.isEmpty)
+		// Not while picked media is copied in, nor with anything to keep: closing then would lose it without asking.
+		.interactiveDismissDisabled(model.asksBeforeDiscarding || !photoImports.isEmpty)
 	}
 
 	/// The line that says which of the user's addresses the message is written from. With several

@@ -5041,6 +5041,22 @@
         }
       }
     },
+    "Wait until the message is saved, then attach the file.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warte, bis die Nachricht gesichert ist, und häng die Datei dann an."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wait until the message is saved, then attach the file."
+          }
+        }
+      }
+    },
     "Waiting for a connection": {
       "localizations": {
         "de": {

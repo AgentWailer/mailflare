@@ -503,5 +503,95 @@ nonisolated func physicalFootprint() -> Int64 {
 		await fresh.load()
 		#expect(!fresh.asksBeforeDiscarding, "an empty new message still goes without asking")
 	}
+
+	// Council round 3, item 4 (Sol F4): a file picked while Send keeps the message is refused with a
+	// note, never accepted and then left out of what is kept.
+	@Test func `a file attached while the message is being kept is refused, not lost`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		let source = try generatedFile(size: 10, named: "newly-picked.txt")
+		defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+		await outbox.waitDuringReconcile {
+			await MainActor.run {
+				#expect(model.isSaving)
+				#expect(throws: ComposeModel.AttachmentError.busy) { try model.attach(fileAt: source, type: "text/plain") }
+			}
+		}
+
+		#expect(await model.send())
+		let row = try #require(try session.store.outgoing(id: stored.id))
+		let accepted = model.attachments.map(\.filename)
+		#expect(accepted == row.attachments.map(\.filename), "composer accepted \(accepted), outbox saved \(row.attachments.map(\.filename))")
+		#expect(ComposeModel.AttachmentError.busy.message == String(localized: "Wait until the message is saved, then attach the file."))
+	}
+
+	// Council round 3, item 5 (Fable F1, Gemini F3): a composer that goes without a choice keeps a
+	// changed outbox message as a draft, instead of giving back the stored one to be sent.
+	@Test func `a changed outbox message is kept as a draft when the composer goes without a choice`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		var queued = stored
+		queued.state = .queued
+		_ = try session.store.updateOutgoing(id: stored.id) { $0 = queued }
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		model.removeAttachment(try #require(model.attachments.first))
+
+		await model.leave()
+
+		let row = try #require(try session.store.outgoing(id: stored.id))
+		#expect(row.state == .draft, "it must not go out as it was stored")
+		#expect(row.attachments.isEmpty, "the removed file is not sent")
+		#expect(await outbox.released == [stored.id])
+	}
+
+	@Test func `an unchanged outbox message is only given back when the composer goes`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+
+		await model.leave()
+
+		#expect(try session.store.outgoing(id: stored.id) == stored)
+		#expect(await outbox.released == [stored.id])
+	}
+
+	@Test func `a new message with content is kept as a draft when the composer goes, an empty one is not`() async throws {
+		let session = try session()
+		let model = ComposeModel(intent: .new(), session: session, filesDirectory: files, outbox: OutboxStub())
+		await model.load()
+		model.subject = "Halb geschrieben"
+
+		await model.leave()
+
+		let kept = try session.store.outgoingMessages()
+		#expect(kept.map(\.subject) == ["Halb geschrieben"])
+		#expect(kept.first?.state == .draft)
+
+		let empty = ComposeModel(intent: .new(), session: session, filesDirectory: files, outbox: OutboxStub())
+		await empty.load()
+		await empty.leave()
+		#expect(try session.store.outgoingMessages().count == 1)
+	}
+
+	@Test func `a message sent or discarded is not kept again when the composer goes`() async throws {
+		let session = try session()
+		let stored = try storedMessage(in: session, serverDraftId: "draft-1")
+		let outbox = OutboxStub()
+		let model = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: files, outbox: outbox)
+		await model.load()
+		model.subject = "Doch nicht"
+		await model.discard()
+
+		await model.leave()
+
+		#expect(try session.store.outgoing(id: stored.id) == nil)
+	}
 }
 

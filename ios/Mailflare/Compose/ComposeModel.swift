@@ -40,7 +40,7 @@ extension SyncEngine: ComposeOutbox {}
 @Observable
 final class ComposeModel {
 	enum AttachmentError: Error, Equatable {
-		case fileTooLarge, tooManyLarge, messageTooLarge, notEnoughSpace, unreadable, empty
+		case fileTooLarge, tooManyLarge, messageTooLarge, notEnoughSpace, unreadable, empty, busy
 
 		init(_ limit: AttachLimit) {
 			switch limit {
@@ -59,6 +59,7 @@ final class ComposeModel {
 			case .notEnoughSpace: String(localized: "There is not enough free space on this iPhone to send this file.")
 			case .unreadable: String(localized: "This file could not be read.")
 			case .empty: String(localized: "Empty files cannot be attached.")
+			case .busy: String(localized: "Wait until the message is saved, then attach the file.")
 			}
 		}
 	}
@@ -123,6 +124,8 @@ final class ComposeModel {
 	private var opened: Snapshot?
 	/// Files of the stored message removed here: they go once the message is kept without them.
 	private var removedFiles: [URL] = []
+	/// Set once the user chose what becomes of the message: sent, kept as a draft or thrown away.
+	private var isSettled = false
 
 	/// What is saved of a message: the body as the HTML that is sent, so a change of formatting counts too.
 	private struct Snapshot: Equatable {
@@ -397,6 +400,8 @@ final class ComposeModel {
 	/// Attaches a copy of a file. A file over 8 MB, or one the inline files have no more room for,
 	/// goes as a download link. The copy is made by the file system, never read into memory.
 	func attach(fileAt source: URL, type: String) throws(AttachmentError) {
+		// What is kept is decided while the message is being kept: a file taken now would be left out.
+		guard !isSaving else { throw .busy }
 		guard let size = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw .unreadable }
 		// The server takes no empty file.
 		guard size > 0 else { throw .empty }
@@ -571,6 +576,13 @@ final class ComposeModel {
 		await release()
 	}
 
+	/// The composer went without a choice (replaced by another message, say): changed work is kept
+	/// as a draft, so it is neither lost nor sent as it was stored before. Then the outbox gets the message back.
+	func leave() async {
+		if !isSettled, asksBeforeDiscarding, !closesUnchanged { await saveDraft() }
+		await close()
+	}
+
 	/// Gives the message back to the outbox. Kept, sent or thrown away, or the composer closed.
 	func release() async {
 		guard let heldId else { return }
@@ -581,6 +593,7 @@ final class ComposeModel {
 	/// Queues the message. It goes out with the sync that follows, or when there is a network again.
 	func send() async -> Bool {
 		guard canSend, await store(.queued) else { return false }
+		isSettled = true
 		await session.engine.noteLocalChange()
 		let engine = session.engine
 		Task { await engine.syncNow() }
@@ -590,7 +603,9 @@ final class ComposeModel {
 	/// Puts the message aside on this device. False when it could not be kept; `saveProblem` says so.
 	@discardableResult
 	func saveDraft() async -> Bool {
-		await store(.draft)
+		guard await store(.draft) else { return false }
+		isSettled = true
+		return true
 	}
 
 	/// Throws the message away, with its files. A message the outbox holds goes through the outbox,
@@ -599,6 +614,7 @@ final class ComposeModel {
 		guard !isSaving else { return }
 		isSaving = true
 		defer { isSaving = false }
+		isSettled = true
 		if (try? session.store.outgoing(id: id)) != nil { await outbox.discardOutgoing(id: id) }
 		await release()
 		try? session.store.deleteOutgoing(id: id)
