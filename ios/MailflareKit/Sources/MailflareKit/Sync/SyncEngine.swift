@@ -340,6 +340,8 @@ public actor SyncEngine {
 						continue
 					}
 				}
+				// A discarded message's file still waits to be taken off this draft: it would go along.
+				if try store.pendingDraftFileRemovals().contains(where: { $0.draftId == draftId }) { continue }
 				// Kept before the call: a draft missing afterwards may mean the message went.
 				guard try store.updateOutgoing(id: id, { $0.sendAttempted = true }) != nil else { continue }
 				sending = true
@@ -563,6 +565,8 @@ public actor SyncEngine {
 		guard let draftId = message.serverDraftId ?? (try? store.outgoing(id: message.id))?.serverDraftId else { return message }
 		guard (try? store.queueDraftDeletion(draftId, at: now())) != nil else { return message }
 		hasLocalChanges = true
+		// The deletion goes now, not with the next sync.
+		Task { await self.sendOutgoingNow() }
 		await uploads?.forget(messageId: message.id)
 		_ = try? store.updateOutgoing(id: message.id, Self.leaveServerDraft)
 		await uploads?.deletePartFiles(messageId: message.id)
@@ -580,7 +584,11 @@ public actor SyncEngine {
 		await uploads?.forget(messageId: id)
 		// The row goes and the deletion is queued in one transaction: one never happens without the other.
 		guard let message = try? store.discardOutgoing(id: id, at: now()) else { return }
-		if message.serverDraftId != nil || message.draftRequested { hasLocalChanges = true }
+		if message.serverDraftId != nil || message.draftRequested {
+			hasLocalChanges = true
+			// What was queued for the server goes now, not with the next sync.
+			Task { await self.sendOutgoingNow() }
+		}
 		for attachment in message.attachments { try? FileManager.default.removeItem(at: attachment.file) }
 		await uploads?.deletePartFiles(messageId: id)
 	}

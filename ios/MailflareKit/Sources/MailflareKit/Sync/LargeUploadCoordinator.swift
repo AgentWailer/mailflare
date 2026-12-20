@@ -117,7 +117,11 @@ public actor LargeUploadCoordinator {
 			if outcome == .draftGone { await cancelParts { $0.messageId == messageId } }
 			return outcome
 		} catch {
-			guard let reason = Self.refusal(error) else { throw error }
+			guard let reason = Self.refusal(error) else {
+				// The caller counts the attempt; with nothing of the message on its way, the call goes again by itself.
+				if Self.isServerFailure(error) { await retryLater(messageId) }
+				throw error
+			}
 			await cancelParts { $0.messageId == messageId }
 			return .failed(reason: reason)
 		}
@@ -441,7 +445,8 @@ public actor LargeUploadCoordinator {
 	/// it goes again after `retryDelay`. Each failure counts as an attempt, so this ends.
 	private func retryLater(_ messageId: String) async {
 		let running = await transfer.running()
-		guard !retrying.contains(messageId), !inFlight.union(running).contains(where: { $0.messageId == messageId }) else { return }
+		// The transfer's own list: a part whose end was lost is not on its way, though still noted in `inFlight`.
+		guard !retrying.contains(messageId), !starting.union(running).contains(where: { $0.messageId == messageId }) else { return }
 		retrying.insert(messageId)
 		let delay = retryDelay
 		Task { [weak self] in
@@ -541,7 +546,6 @@ public actor LargeUploadCoordinator {
 					checkedUploads.insert(key + "|" + uploadId)
 					continue
 				}
-				checkedUploads.insert(key + "|" + uploadId)
 				switch answer {
 				case let .upload(id, partSize, parts, uploaded) where id == uploadId:
 					try update(messageId, attachment.id, draftId: draftId) { state in
@@ -557,6 +561,8 @@ public actor LargeUploadCoordinator {
 				case .stored:
 					break
 				}
+				// Noted only once the answer is applied and a replaced upload settled: a failure before leaves it due.
+				checkedUploads.insert(key + "|" + uploadId)
 				continue
 			}
 			guard let uploadId = state.serverUploadId, let parts = state.parts, state.partSize != nil else {

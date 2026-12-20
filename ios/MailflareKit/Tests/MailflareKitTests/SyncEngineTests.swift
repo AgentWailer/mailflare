@@ -811,13 +811,17 @@ import Testing
 		message = try #require(try rig.store.outgoing(id: uploadId))
 		message.pendingRemovals = ["att_x"]
 		let draftId = try #require(message.serverDraftId)
+		// The composer holds the message while it keeps it.
+		#expect(await rig.engine.holdOutgoing(id: uploadId))
 
 		let kept = await rig.engine.discardServerDraft(of: message)
 		#expect(kept.serverDraftId == nil)
 		#expect(kept.uploads.isEmpty)
 		#expect(kept.pendingRemovals.isEmpty)
 		#expect(kept.attachments == message.attachments)
-		#expect(try rig.store.pendingDraftDeletions() == [draftId])
+		// Queued, and sent at once by a pass of its own (council round 3, item 2).
+		try await eventually("the draft is deleted") { try rig.store.pendingDraftDeletions().isEmpty }
+		#expect(await rig.calls("delete-draft") == ["delete-draft \(draftId)"])
 	}
 
 	@Test func outboxDraftIsHiddenFromDrafts() throws {
@@ -1356,3 +1360,98 @@ extension SyncEngineTests {
 	}
 }
 
+/// Council review round 3: Sol's repros (`round3…`), by item of the findings.
+extension SyncEngineTests {
+	// Item 2 (Sol F1): a web draft with a discarded file still to be taken off is not sent.
+	@Test func round3DiscardedFileCannotRideAlongWhenItsCleanupFails() async throws {
+		let rig = try await UploadRig()
+		let web = "web-draft"
+		await rig.server.addDraft(id: web)
+		let old = try rig.queue(uploadId, sizes: [10])
+		try rig.store.updateOutgoing(id: old.id) { $0.serverDraftId = web }
+		await rig.engine.sendOutgoingNow()
+		await rig.transfer.complete(rig.ref(1), status: 200)
+		await rig.coordinator.eventsHandled()
+		#expect(await rig.server.draftFiles[web]?.map(\.filename) == ["file1.bin"])
+
+		await rig.engine.discardOutgoing(id: old.id)
+		#expect(try rig.store.pendingDraftFileRemovals().count == 1)
+		try rig.store.saveOutgoing(outgoing(plainId, subject: "Reopened web draft", serverDraftId: web))
+		await rig.server.failCalls("removeDraftAttachment", [.server(status: 503, message: nil)])
+
+		await rig.engine.sendOutgoingNow()
+
+		let sent = await rig.server.sent
+		let queued = try rig.store.outgoing(id: plainId)
+		#expect(sent.allSatisfy { $0.linked.isEmpty }, "discarded file was sent: \(sent.map(\.linked))")
+		#expect(sent.count == 1 || queued?.state == .queued)
+	}
+
+	// Item 1 (Sol F2): a start throttled inside an outbox pass goes again by itself.
+	@Test func round3ForegroundOutboxStartRetriesWithoutAnotherTrigger() async throws {
+		let rig = try await UploadRig(retryDelay: .milliseconds(10))
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendWhenUploadsFinish()
+		await rig.server.failCalls("startUpload", [.rateLimited(retryAfter: 1)])
+
+		await rig.engine.syncNow()
+		try await Task.sleep(for: .milliseconds(250))
+
+		let calls = await rig.calls("start-upload")
+		let running = await rig.transfer.running()
+		let row = try rig.store.outgoing(id: uploadId)
+		#expect(calls.count == 2 && running.count == 1, "state = \(String(describing: row?.state)), attempts = \(row?.attempts ?? -1), start calls = \(calls.count), running parts = \(running.count)")
+	}
+
+	// Item 1 (Sol F2): a complete failed inside an outbox pass goes again by itself.
+	@Test func round3ForegroundOutboxCompleteRetriesWithoutAnotherTrigger() async throws {
+		let rig = try await UploadRig(retryDelay: .milliseconds(10))
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendOutgoingNow()
+		await rig.transfer.dropAnswer(rig.ref(1))
+		try rig.store.updateOutgoing(id: uploadId) { $0.uploads["a1"]?.uploaded.insert(1) }
+		await rig.engine.sendWhenUploadsFinish()
+		await rig.server.failCalls("completeUpload", [.server(status: 503, message: nil)])
+
+		await rig.engine.syncNow()
+		try await Task.sleep(for: .milliseconds(250))
+
+		let calls = await rig.calls("complete-upload")
+		let sent = await rig.server.sent
+		let progress = await rig.coordinator.progress(messageId: uploadId)
+		#expect(calls.count == 2 && sent.count == 1, "complete calls = \(calls.count), sent = \(sent.count), upload progress = \(progress)")
+	}
+
+	// Item 3 (Sol F3): a relaunch check whose settle failed stays due.
+	@Test func round3RelaunchCheckRemainsDueWhenReplacingAnExpiredUploadFails() async throws {
+		let rig = try await UploadRig(retryDelay: .seconds(30))
+		try rig.queue(uploadId, sizes: [10])
+		let web = "web-draft"
+		await rig.server.addDraft(id: web)
+		try rig.store.updateOutgoing(id: uploadId) {
+			$0.serverDraftId = web
+			$0.uploads["a1"] = UploadState(serverUploadId: "expired", partSize: 10, parts: 1)
+		}
+		await rig.server.failCalls("draft", [.offline])
+
+		await rig.coordinator.resume() // Start returns a new id. The draft lookup to settle the old id fails.
+		await rig.coordinator.resume() // Back online.
+
+		let state = try rig.store.outgoing(id: uploadId)?.uploads["a1"]
+		let calls = await rig.calls("start-upload")
+		#expect(state?.serverUploadId != "expired", "expired upload still in the store after \(calls.count) start call(s)")
+	}
+
+	// Item 2: Save as draft gives up the server draft, and its deletion goes at once, not with the next sync.
+	@Test func r3SavingAsDraftDeletesTheServerDraftAtOnce() async throws {
+		let rig = try await UploadRig()
+		try rig.queue(uploadId, sizes: [10])
+		await rig.engine.sendOutgoingNow()
+		#expect(await rig.server.draftCount == 1)
+		// The composer holds the message while it keeps it as a draft.
+		#expect(await rig.engine.holdOutgoing(id: uploadId))
+		let row = try #require(try rig.store.outgoing(id: uploadId))
+		_ = await rig.engine.discardServerDraft(of: row)
+		try await eventually("the draft is deleted without another sync") { await rig.server.draftCount == 0 }
+	}
+}
