@@ -575,4 +575,112 @@ private actor TaskSlot {
 		#expect(kept.state == .draft)
 		#expect(kept.attachments.isEmpty)
 	}
+
+	/// GPT Sol #2: a notification opened while an account is signing out must not reopen that account.
+	@Test func notificationDuringSignOutDoesNotReopenAccount() async throws {
+		actor PausedSyncTransport: HTTPTransport {
+			private var syncArrived: CheckedContinuation<Void, Never>?
+			private var syncStarted = false
+
+			func waitUntilSyncStarts() async {
+				if syncStarted { return }
+				await withCheckedContinuation { syncArrived = $0 }
+			}
+
+			func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+				let url = request.url!
+				let path = url.path
+				func ok(_ json: String) -> (Data, HTTPURLResponse) {
+					(Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!)
+				}
+				if path == "/api/app/sync" {
+					syncStarted = true
+					syncArrived?.resume()
+					syncArrived = nil
+					// Wait until cancelled by `engine.stop()`.
+					try await Task.sleep(for: .seconds(10))
+				}
+				return ok(#"{"ok":true}"#)
+			}
+		}
+
+		let transport = PausedSyncTransport()
+		let directory = FileManager.default.temporaryDirectory.appending(path: "r6-signout-\(UUID().uuidString)")
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		let credentials = InMemoryCredentialStore()
+		try credentials.saveAccess(ServerAccess(baseURL: server, accessClientId: "cid", accessClientSecret: "csec"))
+		try credentials.save(AccountCredentials(userId: "u1", email: "me@example.test", name: "Me", role: "user", sessionToken: "tok1"))
+		let suite = "mailflare.r6.signout.\(UUID().uuidString)"
+		let defaults = UserDefaults(suiteName: suite)!
+		defaults.removePersistentDomain(forName: suite)
+		let app = AppModel(dependencies: AppDependencies(credentials: credentials, storeDirectory: directory, transport: transport, defaults: defaults, deviceName: "Test iPhone"))
+		await app.start(syncing: true)
+		await transport.waitUntilSyncStarts()
+
+		let signingOut = Task { await app.signOut(userId: "u1") }
+		try await Task.sleep(for: .milliseconds(20))
+		await app.openFromNotification(userId: "u1", messageId: "m1")
+		await signingOut.value
+
+		#expect(app.accounts.isEmpty)
+		#expect(app.session == nil, "notification reopened an account that was signing out")
+		#expect(app.phase == .needsSignIn)
+	}
+
+	/// GPT Astra #1 on ComposeModel.discard(): if SQLite refuses deleting the row, `discard()` must
+	/// keep the failed-save hold so the original is never sent.
+	@Test func failedComposeDiscardKeepsFailedSaveHold() async throws {
+		let transport = ReproTransport()
+		let (app, directory) = try await makeTwoAccountApp(transport: transport)
+		defer { try? FileManager.default.removeItem(at: directory) }
+
+		let session = try #require(app.session)
+		let stored = try seedQueuedMessage(in: session, directory: directory)
+
+		let composer = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: directory.appending(path: "outgoing", directoryHint: .isDirectory))
+		await composer.load()
+		composer.removeAttachment(try #require(composer.attachments.first))
+
+		let folder = try #require(session.store.directory)
+		var sqlite: OpaquePointer?
+		try #require(sqlite3_open_v2(folder.appending(path: "mail.sqlite").path, &sqlite, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+		defer { sqlite3_close(sqlite) }
+		try #require(sqlite3_exec(sqlite, """
+		CREATE TRIGGER reject_delete_compose_r6 BEFORE DELETE ON outgoing
+		BEGIN SELECT RAISE(FAIL, 'test delete failure'); END;
+		""", nil, nil, nil) == SQLITE_OK)
+
+		await composer.discard()
+		await composer.close()
+
+		#expect(try session.store.outgoing(id: stored.id)?.state == .queued)
+		#expect(session.store.holds.isHeld(stored.id), "failed discard dropped the hold")
+		await session.engine.sendOutgoingNow()
+		#expect(await transport.sentCalls.isEmpty, "failed discard let the original be sent")
+	}
+
+	/// Gemini #2 on ComposeModel: two overlapping composers on the same session have independent
+	/// hold tokens, so closing the first does not drop the second's hold.
+	@Test func overlappingComposersOnSameEngineKeepIndependentHoldTokens() async throws {
+		let transport = ReproTransport()
+		let (app, directory) = try await makeTwoAccountApp(transport: transport)
+		defer { try? FileManager.default.removeItem(at: directory) }
+
+		let session = try #require(app.session)
+		let stored = try seedQueuedMessage(in: session, directory: directory)
+		let filesDir = directory.appending(path: "outgoing", directoryHint: .isDirectory)
+
+		let composer1 = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: filesDir)
+		let composer2 = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: filesDir)
+		await composer1.load()
+		await composer2.load()
+
+		// Composer 1 closes unchanged; composer 2 is still open and holding the message.
+		await composer1.close()
+		#expect(session.store.holds.isHeld(stored.id))
+		await session.engine.sendOutgoingNow()
+		#expect(await transport.sentCalls.isEmpty, "closing composer 1 dropped composer 2's hold on the same engine")
+
+		await composer2.close()
+	}
 }

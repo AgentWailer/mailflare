@@ -78,6 +78,8 @@ final class AppModel {
 	private var pendingServer: URL?
 	private var challengeToken: String?
 	private var statusTask: Task<Void, Never>?
+	/// Accounts currently being signed out / removed: notifications or switches must not reopen them.
+	private var removingAccounts = Set<String>()
 	/// Serializes account-switch handoffs so an older activation cannot resume uploads after a newer switch.
 	private var activationTask: Task<Void, Never>?
 	/// Each account's background transfer, made at most once in a process: a second session with
@@ -227,7 +229,7 @@ final class AppModel {
 	/// A notification was tapped: show its message, in the account it belongs to.
 	func openFromNotification(userId: String, messageId: String) async {
 		if phase == .loading { await start() }
-		guard let account = accounts.first(where: { $0.userId == userId }) else { return }
+		guard !removingAccounts.contains(userId), let account = accounts.first(where: { $0.userId == userId }) else { return }
 		if session?.account.userId != userId { activate(account) }
 		messageToOpen = messageId
 	}
@@ -236,7 +238,7 @@ final class AppModel {
 	/// an account that is not the one on screen, without switching to it.
 	func performFromNotification(_ action: MailAction, userId: String, messageId: String) async {
 		if phase == .loading { await start() }
-		guard let access, let account = accounts.first(where: { $0.userId == userId }) else { return }
+		guard !removingAccounts.contains(userId), let access, let account = accounts.first(where: { $0.userId == userId }) else { return }
 		if let session, session.account.userId == userId {
 			await Self.perform(action, messageId: messageId, store: session.store, engine: session.engine)
 			updateBadge()
@@ -279,7 +281,7 @@ final class AppModel {
 	}
 
 	func switchAccount(userId: String) async {
-		guard userId != session?.account.userId, let account = accounts.first(where: { $0.userId == userId }) else { return }
+		guard !removingAccounts.contains(userId), userId != session?.account.userId, let account = accounts.first(where: { $0.userId == userId }) else { return }
 		activate(account)
 	}
 
@@ -300,6 +302,10 @@ final class AppModel {
 	}
 
 	private func remove(_ account: AccountCredentials) async {
+		guard removingAccounts.insert(account.userId).inserted else { return }
+		defer { removingAccounts.remove(account.userId) }
+		// Mark the account gone before awaiting so a notification or switch during stop cannot reopen it.
+		accounts.removeAll { $0.userId == account.userId }
 		let active = session?.account.userId == account.userId ? session : nil
 		if let active {
 			statusTask?.cancel()
@@ -319,7 +325,7 @@ final class AppModel {
 		}
 		try? dependencies.credentials.removeAccount(userId: account.userId)
 		try? MailStore.destroy(userId: account.userId, directory: dependencies.storeDirectory)
-		accounts = (try? dependencies.credentials.accounts()) ?? accounts.filter { $0.userId != account.userId }
+		accounts = ((try? dependencies.credentials.accounts()) ?? accounts).filter { !removingAccounts.contains($0.userId) }
 		guard wasActive else { return }
 		if let next = accounts.first {
 			activate(next)
@@ -345,7 +351,7 @@ final class AppModel {
 		// A launch for the wake opens the mail without syncing it.
 		if phase == .loading { await start(syncing: false) }
 		// Making the transfer is what has the system deliver the wake's events to it.
-		guard let uploads = transfer(for: accountId) else {
+		guard !removingAccounts.contains(accountId), let uploads = transfer(for: accountId) else {
 			completion?()
 			return
 		}
@@ -394,6 +400,7 @@ final class AppModel {
 
 	private func activate(_ account: AccountCredentials, syncing: Bool = true) {
 		guard let access else { phase = .needsServer; return }
+		guard !removingAccounts.contains(account.userId) else { return }
 		statusTask?.cancel()
 		do {
 			let previous = session
@@ -429,6 +436,7 @@ final class AppModel {
 					Task { [weak self] in
 						await OpenComposers.shared.allLeft(previous.store)
 						try? previous.store.close()
+						await self?.activationTask?.value
 						if let active = self?.session, active.account.userId == previousUserId {
 							await active.engine.sendOutgoingNow()
 						}

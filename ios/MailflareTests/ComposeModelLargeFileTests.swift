@@ -27,7 +27,7 @@ actor OutboxStub: ComposeOutbox {
 	private var waitBeforeReturn: (@Sendable () async -> Void)?
 	func waitDuringReconcile(_ work: @escaping @Sendable () async -> Void) { waitBeforeReturn = work }
 
-	func holdOutgoing(id: String) async -> Bool {
+	func holdOutgoing(id: String, owner: UUID) async -> Bool {
 		held.append(id)
 		if holdsWait { await withCheckedContinuation { waitingHold = $0 } }
 		holding.insert(id)
@@ -37,12 +37,12 @@ actor OutboxStub: ComposeOutbox {
 	func setHoldFinds(_ finds: Bool) { holdFinds = finds }
 	func onReconcile(_ work: @escaping @Sendable () -> Void) { duringReconcile = work }
 
-	func releaseOutgoing(id: String) {
+	func releaseOutgoing(id: String, owner: UUID) {
 		released.append(id)
 		holding.remove(id)
 	}
 
-	func keepHeldAfterFailedSave(id: String) {
+	func keepHeldAfterFailedSave(id: String, owner: UUID) {
 		holding.insert(id)
 	}
 
@@ -53,7 +53,7 @@ actor OutboxStub: ComposeOutbox {
 		waitingHold = nil
 	}
 
-	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage {
+	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage, owner: UUID) async -> OutgoingMessage {
 		reconciled.append((previous, current))
 		duringReconcile?()
 		await waitBeforeReturn?()
@@ -63,7 +63,7 @@ actor OutboxStub: ComposeOutbox {
 		return result
 	}
 
-	func discardServerDraft(of message: OutgoingMessage) -> OutgoingMessage {
+	func discardServerDraft(of message: OutgoingMessage, owner: UUID) -> OutgoingMessage {
 		discardedDrafts.append(message)
 		var kept = message
 		kept.serverDraftId = nil

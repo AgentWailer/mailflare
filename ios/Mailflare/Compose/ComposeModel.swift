@@ -28,15 +28,31 @@ struct Sender: Hashable, Identifiable {
 /// `SyncEngine` is the real one; tests pass a stand-in.
 nonisolated protocol ComposeOutbox: Sendable {
 	/// False when the message is no longer stored once a send under way has ended.
-	func holdOutgoing(id: String) async -> Bool
-	func releaseOutgoing(id: String) async
-	func keepHeldAfterFailedSave(id: String) async
-	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage
-	func discardServerDraft(of message: OutgoingMessage) async -> OutgoingMessage
+	func holdOutgoing(id: String, owner: UUID) async -> Bool
+	func releaseOutgoing(id: String, owner: UUID) async
+	func keepHeldAfterFailedSave(id: String, owner: UUID) async
+	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage, owner: UUID) async -> OutgoingMessage
+	func discardServerDraft(of message: OutgoingMessage, owner: UUID) async -> OutgoingMessage
 	func discardOutgoing(id: String) async
 }
 
-extension SyncEngine: ComposeOutbox {}
+extension SyncEngine: ComposeOutbox {
+	nonisolated func holdOutgoing(id: String, owner: UUID) async -> Bool {
+		await holdOutgoing(id: id, owner: Optional(owner))
+	}
+	nonisolated func releaseOutgoing(id: String, owner: UUID) async {
+		await releaseOutgoing(id: id, owner: Optional(owner))
+	}
+	nonisolated func keepHeldAfterFailedSave(id: String, owner: UUID) async {
+		await keepHeldAfterFailedSave(id: id, owner: Optional(owner))
+	}
+	nonisolated func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage, owner: UUID) async -> OutgoingMessage {
+		await reconcileUploads(previous: previous, current: current, owner: Optional(owner))
+	}
+	nonisolated func discardServerDraft(of message: OutgoingMessage, owner: UUID) async -> OutgoingMessage {
+		await discardServerDraft(of: message, owner: Optional(owner))
+	}
+}
 
 /// One message being written.
 @Observable
@@ -116,6 +132,9 @@ final class ComposeModel {
 	private var createdAt = Date()
 	/// Upload progress of the large files, as the message was opened with it.
 	private var uploads: [String: UploadState] = [:]
+	/// Unique token for this composer's holds and reconciliations so overlapping composers on the
+	/// same engine cannot drop each other's holds.
+	private let holdOwner = UUID()
 	/// The outbox message this composer holds open; the outbox leaves it alone until it is released.
 	private var heldId: String?
 	/// Set once the composer has gone: a message it was about to take stays with the outbox.
@@ -271,11 +290,11 @@ final class ComposeModel {
 				// Noted before the call, so a composer closed meanwhile gives it back.
 				guard !isClosed else { return }
 				heldId = outgoingId
-				let isStored = await outbox.holdOutgoing(id: outgoingId)
+				let isStored = await outbox.holdOutgoing(id: outgoingId, owner: holdOwner)
 				guard heldId == outgoingId else {
 					// Closed while the hold was on its way: its release may have reached the outbox
 					// first, so the hold is given back again. Otherwise the message would never go.
-					await outbox.releaseOutgoing(id: outgoingId)
+					await outbox.releaseOutgoing(id: outgoingId, owner: holdOwner)
 					return
 				}
 				// It went while it was being taken, or was thrown away: there is nothing to edit.
@@ -509,9 +528,9 @@ final class ComposeModel {
 			current.pendingRemovals = previous.pendingRemovals
 			current.sendAttempted = previous.sendAttempted
 			current.draftRequested = previous.draftRequested
-			current = await outbox.reconcileUploads(previous: previous, current: current)
+			current = await outbox.reconcileUploads(previous: previous, current: current, owner: holdOwner)
 			if state == .draft, current.serverDraftId != nil, previous.serverDraftOwned {
-				current = await outbox.discardServerDraft(of: current)
+				current = await outbox.discardServerDraft(of: current, owner: holdOwner)
 			}
 		}
 		do {
@@ -590,7 +609,7 @@ final class ComposeModel {
 		if let heldId, !closesUnchanged {
 			_ = try? session.store.updateOutgoing(id: heldId) { if $0.state == .queued { $0.state = .draft } }
 			self.heldId = nil
-			await outbox.keepHeldAfterFailedSave(id: heldId)
+			await outbox.keepHeldAfterFailedSave(id: heldId, owner: holdOwner)
 			return
 		}
 		await release()
@@ -625,7 +644,7 @@ final class ComposeModel {
 		guard let heldId else { return }
 		self.heldId = nil
 		if clearingFailedSave { session.store.holds.clearFailedSave(heldId) }
-		await outbox.releaseOutgoing(id: heldId)
+		await outbox.releaseOutgoing(id: heldId, owner: holdOwner)
 	}
 
 	/// Queues the message. It goes out with the sync that follows, or when there is a network again.
@@ -654,11 +673,22 @@ final class ComposeModel {
 		defer { endSaving() }
 		isSettled = true
 		if (try? session.store.outgoing(id: id)) != nil { await outbox.discardOutgoing(id: id) }
-		await release(clearingFailedSave: true)
 		try? session.store.deleteOutgoing(id: id)
-		try? session.store.setSetting(sidecarKey, nil)
-		try? FileManager.default.removeItem(at: filesDirectory.appending(path: id, directoryHint: .isDirectory))
-		attachments = []
+		let rowGone: Bool
+		do {
+			rowGone = try session.store.outgoing(id: id) == nil
+		} catch {
+			rowGone = false
+		}
+		if rowGone {
+			await release(clearingFailedSave: true)
+			try? session.store.setSetting(sidecarKey, nil)
+			try? FileManager.default.removeItem(at: filesDirectory.appending(path: id, directoryHint: .isDirectory))
+			attachments = []
+		} else if let heldId {
+			self.heldId = nil
+			await outbox.keepHeldAfterFailedSave(id: heldId, owner: holdOwner)
+		}
 	}
 }
 
