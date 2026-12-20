@@ -498,7 +498,18 @@ final class ComposeModel {
 	private func store(_ state: OutgoingMessage.State) async -> Bool {
 		guard !isSaving else { return false }
 		isSaving = true
-		defer { endSaving() }
+		let keepingId = id
+		var isKeeping = true
+		session.store.holds.beginKeeping(keepingId, owner: holdOwner)
+		func finishKeeping() {
+			guard isKeeping else { return }
+			isKeeping = false
+			session.store.holds.endKeeping(keepingId, owner: holdOwner)
+		}
+		defer {
+			finishKeeping()
+			endSaving()
+		}
 		var current = message(state: state)
 		let previous: OutgoingMessage?
 		do {
@@ -512,6 +523,7 @@ final class ComposeModel {
 			// The row went while the message was open: it went out, or was thrown away elsewhere.
 			// Keeping it again would send it a second time.
 			try? session.store.setSetting(sidecarKey, nil)
+			finishKeeping()
 			await release(clearingFailedSave: true)
 			return true
 		}
@@ -547,6 +559,7 @@ final class ComposeModel {
 			}
 			guard kept else {
 				try? session.store.setSetting(sidecarKey, nil)
+				finishKeeping()
 				await release(clearingFailedSave: true)
 				return true
 			}
@@ -566,6 +579,7 @@ final class ComposeModel {
 				try? session.store.setSetting(sidecarKey, String(decoding: json, as: UTF8.self))
 			}
 			isInOutbox = true
+			finishKeeping()
 			await release(clearingFailedSave: true)
 			return true
 		} catch {
@@ -670,7 +684,18 @@ final class ComposeModel {
 	func discard() async {
 		guard !isSaving else { return }
 		isSaving = true
-		defer { endSaving() }
+		let keepingId = id
+		var isKeeping = true
+		session.store.holds.beginKeeping(keepingId, owner: holdOwner)
+		func finishKeeping() {
+			guard isKeeping else { return }
+			isKeeping = false
+			session.store.holds.endKeeping(keepingId, owner: holdOwner)
+		}
+		defer {
+			finishKeeping()
+			endSaving()
+		}
 		isSettled = true
 		if (try? session.store.outgoing(id: id)) != nil { await outbox.discardOutgoing(id: id) }
 		try? session.store.deleteOutgoing(id: id)
@@ -681,13 +706,15 @@ final class ComposeModel {
 			rowGone = false
 		}
 		if rowGone {
-			await release(clearingFailedSave: true)
 			try? session.store.setSetting(sidecarKey, nil)
 			try? FileManager.default.removeItem(at: filesDirectory.appending(path: id, directoryHint: .isDirectory))
 			attachments = []
+			finishKeeping()
+			await release(clearingFailedSave: true)
 		} else if let heldId {
 			_ = try? session.store.updateOutgoing(id: heldId) { if $0.state == .queued { $0.state = .draft } }
 			self.heldId = nil
+			finishKeeping()
 			await outbox.keepHeldAfterFailedSave(id: heldId, owner: holdOwner)
 		}
 	}

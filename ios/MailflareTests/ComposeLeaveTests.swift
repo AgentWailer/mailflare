@@ -683,4 +683,34 @@ private actor TaskSlot {
 
 		await composer2.close()
 	}
+
+	/// Claude round 6 (F3): reopening a message while a leaving composer is mid-save (`reconcileUploads`
+	/// followed by `discardServerDraft` and SQLite write) must wait until the updated row and sidecar
+	/// are committed, never reading the pre-save original.
+	@Test func reopenedMessageShowsWhatTheLeavingComposerKept() async throws {
+		let (session, transport, filesDir, stored) = try makeEnv()
+		let first = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: filesDir)
+		await first.load()
+		first.subject = "Changed"
+		first.removeAttachment(try #require(first.attachments.first))
+		await transport.holdDeleteAttachment()
+
+		let leaving = Task { await first.leave() }
+		await transport.waitUntilDeleteAttachmentStarts()
+
+		let second = ComposeModel(intent: .outgoing(id: stored.id), session: session, filesDirectory: filesDir)
+		let opening = Task { await second.load() }
+		try await Task.sleep(for: .milliseconds(200))
+
+		await transport.resumeDeleteAttachment()
+		await leaving.value
+		await opening.value
+
+		#expect(second.subject == "Changed")
+		#expect(second.attachments.isEmpty)
+		_ = await second.send()
+		await session.engine.sendOutgoingNow()
+		#expect(try session.store.outgoing(id: stored.id)?.subject != "Original")
+		await second.close()
+	}
 }

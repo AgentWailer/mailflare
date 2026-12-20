@@ -23,7 +23,8 @@ public final class OutgoingHolds: Sendable {
 		/// Messages currently inside `/api/send`.
 		var sending: Set<String> = []
 		/// Messages whose composer closed after failing to save edits (or failed to discard):
-		/// kept held across sessions until a later composer saves, sends, or durably discards them.
+		/// kept held in memory across sessions in this process until a later composer saves,
+		/// sends, or durably discards them (when SQLite itself rejected the fallback draft write).
 		var failedSaves: Set<String> = []
 		var keepingWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
 		var processingWaiters: [String: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)]] = [:]
@@ -129,11 +130,13 @@ public final class OutgoingHolds: Sendable {
 		_ = state.withLock { $0.failedSaves.remove(id) }
 	}
 
-	func beginKeeping(_ id: String, owner: UUID) {
+	/// Marks `id` as currently being saved/reconciled by `owner`; any composer opening `id` waits
+	/// until `endKeeping(_:owner:)` runs (after SQLite, files, and sidecar are updated).
+	public func beginKeeping(_ id: String, owner: UUID) {
 		state.withLock { $0.keeping[id, default: [:]][owner, default: 0] += 1 }
 	}
 
-	func endKeeping(_ id: String, owner: UUID) {
+	public func endKeeping(_ id: String, owner: UUID) {
 		let waiters = state.withLock { state -> [CheckedContinuation<Bool, Never>] in
 			guard var byOwner = state.keeping[id] else { return [] }
 			let next = (byOwner[owner] ?? 0) - 1
