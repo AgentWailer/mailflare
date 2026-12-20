@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import Synchronization
 import Testing
 import MailflareKit
 @testable import Mailflare
@@ -378,4 +379,200 @@ private func makeEnv() throws -> (session: AccountSession, transport: ReproTrans
 private actor TaskSlot {
 	private(set) var task: Task<Void, Never>?
 	func set(_ task: Task<Void, Never>) { self.task = task }
+}
+
+/// Council round 5 (GPT Sol & Claude Fable): account switch A -> B -> A while A's composer is still
+/// saving must not send the original with a removed file, and a slow save must not have its store
+/// closed out from under it.
+@MainActor @Suite(.serialized) struct CouncilRound5AccountSwitchTests {
+	private let server = URL(string: "https://mail.example.test")!
+
+	private func makeTwoAccountApp(transport: any HTTPTransport) async throws -> (app: AppModel, directory: URL) {
+		let directory = FileManager.default.temporaryDirectory.appending(path: "r5-app-\(UUID().uuidString)")
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		let credentials = InMemoryCredentialStore()
+		try credentials.saveAccess(ServerAccess(baseURL: server, accessClientId: "cid", accessClientSecret: "csec"))
+		try credentials.save(AccountCredentials(userId: "u1", email: "me@example.test", name: "Me", role: "user", sessionToken: "tok1"))
+		try credentials.save(AccountCredentials(userId: "u2", email: "other@example.test", name: "Other", role: "user", sessionToken: "tok2"))
+		let testId = UUID().uuidString
+		let suite = "mailflare.r5.\(testId)"
+		let defaults = UserDefaults(suiteName: suite)!
+		defaults.removePersistentDomain(forName: suite)
+		let app = AppModel(dependencies: AppDependencies(
+			credentials: credentials, storeDirectory: directory, transport: transport, defaults: defaults, deviceName: "Test iPhone",
+			makeTransfer: { BackgroundPartTransfer(accountId: "r5-\(testId)-\($0)") }
+		))
+		await app.start(syncing: false)
+		return (app, directory)
+	}
+
+	private func seedQueuedMessage(in session: AccountSession, directory: URL) throws -> OutgoingMessage {
+		try session.store.replaceMailboxes(
+			[MailboxInfo(id: "mb1", userId: session.account.userId, localPart: "me", hostname: "example.test", displayName: "Me", permission: "full_access", isPrimary: true, senderAddresses: ["me@example.test"])],
+			folders: [],
+			counts: MailCounts()
+		)
+		let filesDir = directory.appending(path: "outgoing", directoryHint: .isDirectory)
+		let attFile = filesDir.appending(path: "m1/att-file/secret.bin")
+		try FileManager.default.createDirectory(at: attFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try Data(repeating: 0x41, count: 16).write(to: attFile)
+		let att = OutgoingAttachment(id: "a1", filename: "secret.bin", type: "application/octet-stream", file: attFile, size: 9_000_000, large: true)
+		var msg = OutgoingMessage(
+			id: "m1",
+			mailboxId: "mb1",
+			from: "me@example.test",
+			to: ["bob@example.test"],
+			cc: [],
+			bcc: [],
+			subject: "Original",
+			html: "<p>Original</p>",
+			text: "Original",
+			inReplyTo: nil,
+			references: nil,
+			threadId: nil,
+			forwardOfMessageId: nil,
+			serverDraftId: "d1",
+			attachments: [att],
+			state: .queued,
+			createdAt: Date(),
+			linkExpiryDays: 7,
+			uploads: ["a1": UploadState(serverUploadId: "att1", partSize: 9_000_000, parts: 1, uploaded: [1], completedAttachmentId: "att1")]
+		)
+		msg.serverDraftOwned = true
+		try session.store.saveOutgoing(msg)
+		return msg
+	}
+
+	/// GPT round 5: switch A -> B -> A while A's composer is mid-leave (reconcileUploads on network).
+	/// The new session for A must not send the queued original with the removed file.
+	@Test func switchABAndBackWhileComposerIsSavingNeverSendsRemovedFile() async throws {
+		let transport = ReproTransport()
+		let (app, directory) = try await makeTwoAccountApp(transport: transport)
+		defer { try? FileManager.default.removeItem(at: directory) }
+
+		let sessionA1 = try #require(app.session)
+		#expect(sessionA1.account.userId == "u1")
+		let stored = try seedQueuedMessage(in: sessionA1, directory: directory)
+
+		let composer = ComposeModel(intent: .outgoing(id: stored.id), session: sessionA1, filesDirectory: directory.appending(path: "outgoing", directoryHint: .isDirectory))
+		await composer.load()
+		composer.removeAttachment(try #require(composer.attachments.first))
+		await transport.holdDeleteAttachment()
+
+		// Composer starts leaving (saving as draft without secret.bin), paused on network DELETE.
+		let leaving = Task { await composer.leave() }
+		await transport.waitUntilDeleteAttachmentStarts()
+
+		// User switches A -> B and right back B -> A while A's composer is still saving.
+		await app.switchAccount(userId: "u2")
+		await app.switchAccount(userId: "u1")
+		let sessionA2 = try #require(app.session)
+		#expect(sessionA2.account.userId == "u1")
+		#expect(sessionA2 !== sessionA1)
+
+		// The new session for A runs its outbox while composer on A1 is still mid-save.
+		await sessionA2.engine.sendOutgoingNow()
+		try await Task.sleep(for: .milliseconds(100))
+
+		let sentWhileSaving = await transport.sentCalls
+		#expect(sentWhileSaving.isEmpty, "Second session for account A sent the queued original with the removed file! sent=\(sentWhileSaving)")
+
+		// Slow network completes: composer finishes saving `.draft` without the removed file.
+		await transport.resumeDeleteAttachment()
+		await leaving.value
+		#expect(composer.saveProblem == nil)
+
+		await sessionA2.engine.sendOutgoingNow()
+		let sentAfter = await transport.sentCalls
+		#expect(sentAfter.isEmpty, "Draft saved by composer should not be sent! sent=\(sentAfter)")
+		let kept = try #require(try sessionA2.store.outgoing(id: stored.id))
+		#expect(kept.state == .draft)
+		#expect(kept.attachments.isEmpty)
+	}
+
+	/// Claude round 5: `OpenComposers.allLeft` waits as long as a composer is still open/saving
+	/// (no 10s cutoff), wakes immediately when the composer leaves, and releases on deallocation so
+	/// a dropped composer cannot hang store cleanup.
+	@Test func openComposersWaitsUntilComposerLeavesOrDeallocates() async throws {
+		let store = try MailStore.inMemory()
+		var reg: OpenComposers.Registration? = OpenComposers.shared.opened(store)
+
+		nonisolated final class Flag: Sendable {
+			let done = Mutex(false)
+		}
+		let flag = Flag()
+		let waiter = Task {
+			await OpenComposers.shared.allLeft(store)
+			flag.done.withLock { $0 = true }
+		}
+		try await Task.sleep(for: .milliseconds(80))
+		#expect(!flag.done.withLock { $0 }, "allLeft must not return while a composer is still open")
+
+		reg?.leave()
+		reg = nil
+		await waiter.value
+		#expect(flag.done.withLock { $0 })
+
+		// Safety net: deallocating an unclosed registration also wakes waiters.
+		let flag2 = Flag()
+		var leaked: OpenComposers.Registration? = OpenComposers.shared.opened(store)
+		let waiter2 = Task {
+			await OpenComposers.shared.allLeft(store)
+			flag2.done.withLock { $0 = true }
+		}
+		try await Task.sleep(for: .milliseconds(50))
+		#expect(!flag2.done.withLock { $0 })
+		_ = leaked
+		leaked = nil
+		await waiter2.value
+		#expect(flag2.done.withLock { $0 })
+	}
+
+	/// Failed save on A followed by A -> B -> A must keep the unchanged original from being sent.
+	@Test func failedSaveHoldSurvivesAccountSwitchABAndBack() async throws {
+		let transport = ReproTransport()
+		let (app, directory) = try await makeTwoAccountApp(transport: transport)
+		defer { try? FileManager.default.removeItem(at: directory) }
+
+		let sessionA1 = try #require(app.session)
+		let stored = try seedQueuedMessage(in: sessionA1, directory: directory)
+
+		let composer = ComposeModel(intent: .outgoing(id: stored.id), session: sessionA1, filesDirectory: directory.appending(path: "outgoing", directoryHint: .isDirectory))
+		await composer.load()
+		composer.removeAttachment(try #require(composer.attachments.first))
+
+		// Fault injection: block writing `.draft` so saveDraft() and close()'s fallback both fail.
+		let folder = try #require(sessionA1.store.directory)
+		var sqlite: OpaquePointer?
+		try #require(sqlite3_open_v2(folder.appending(path: "mail.sqlite").path, &sqlite, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+		defer { sqlite3_close(sqlite) }
+		try #require(sqlite3_exec(sqlite, """
+		CREATE TRIGGER reject_draft_write_r5 BEFORE UPDATE ON outgoing
+		WHEN NEW.state = 'draft' BEGIN SELECT RAISE(FAIL, 'test draft-write failure'); END;
+		""", nil, nil, nil) == SQLITE_OK)
+
+		await composer.leave()
+		try #require(composer.saveProblem != nil)
+
+		// Switch A -> B -> A: new session for A must still respect the failed-save hold.
+		await app.switchAccount(userId: "u2")
+		await app.switchAccount(userId: "u1")
+		let sessionA2 = try #require(app.session)
+		#expect(sessionA2 !== sessionA1)
+
+		await sessionA2.engine.sendOutgoingNow()
+		#expect(await transport.sentCalls.isEmpty, "Switching A -> B -> A lost the failed-save hold and sent the original!")
+		#expect(try sessionA2.store.outgoing(id: stored.id) != nil)
+
+		// Once DB writes work again and the user opens the message in a new composer and saves as draft, the hold clears.
+		try #require(sqlite3_exec(sqlite, "DROP TRIGGER reject_draft_write_r5;", nil, nil, nil) == SQLITE_OK)
+		let composer2 = ComposeModel(intent: .outgoing(id: stored.id), session: sessionA2, filesDirectory: directory.appending(path: "outgoing", directoryHint: .isDirectory))
+		await composer2.load()
+		composer2.removeAttachment(try #require(composer2.attachments.first))
+		#expect(await composer2.saveDraft())
+		await composer2.close()
+		let kept = try #require(try sessionA2.store.outgoing(id: stored.id))
+		#expect(kept.state == .draft)
+		#expect(kept.attachments.isEmpty)
+	}
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import UIKit
 import MailflareKit
 
@@ -29,6 +30,7 @@ nonisolated protocol ComposeOutbox: Sendable {
 	/// False when the message is no longer stored once a send under way has ended.
 	func holdOutgoing(id: String) async -> Bool
 	func releaseOutgoing(id: String) async
+	func keepHeldAfterFailedSave(id: String) async
 	func reconcileUploads(previous: OutgoingMessage, current: OutgoingMessage) async -> OutgoingMessage
 	func discardServerDraft(of message: OutgoingMessage) async -> OutgoingMessage
 	func discardOutgoing(id: String) async
@@ -128,8 +130,8 @@ final class ComposeModel {
 	private var isSettled = false
 	/// Calls waiting for the save, send or discard under way to end.
 	private var saveWaiters: [CheckedContinuation<Void, Never>] = []
-	/// Set while the composer counts as open on the account's mail (`OpenComposers`).
-	private var isRegistered = false
+	/// Keeps this composer counted on the account's mail (`OpenComposers`) until `close()` or deallocation.
+	private var registration: OpenComposers.Registration?
 
 	/// What is saved of a message: the body as the HTML that is sent, so a change of formatting counts too.
 	private struct Snapshot: Equatable {
@@ -211,9 +213,8 @@ final class ComposeModel {
 
 	func load() async {
 		defer { isLoading = false }
-		if !isRegistered {
-			isRegistered = true
-			OpenComposers.shared.opened(session.store)
+		if registration == nil {
+			registration = OpenComposers.shared.opened(session.store)
 		}
 		let tree = (try? session.store.mailboxTree()) ?? MailboxTree()
 		senders = tree.mailboxes.filter { $0.permission != "read_only" }.flatMap { mailbox in
@@ -492,7 +493,7 @@ final class ComposeModel {
 			// The row went while the message was open: it went out, or was thrown away elsewhere.
 			// Keeping it again would send it a second time.
 			try? session.store.setSetting(sidecarKey, nil)
-			await release()
+			await release(clearingFailedSave: true)
 			return true
 		}
 		if let previous, previous.mustBeSentAsNew {
@@ -527,7 +528,7 @@ final class ComposeModel {
 			}
 			guard kept else {
 				try? session.store.setSetting(sidecarKey, nil)
-				await release()
+				await release(clearingFailedSave: true)
 				return true
 			}
 			if current.id != id {
@@ -546,7 +547,7 @@ final class ComposeModel {
 				try? session.store.setSetting(sidecarKey, String(decoding: json, as: UTF8.self))
 			}
 			isInOutbox = true
-			await release()
+			await release(clearingFailedSave: true)
 			return true
 		} catch {
 			saveProblem = String(localized: "The message could not be saved. Try again.")
@@ -588,6 +589,8 @@ final class ComposeModel {
 		defer { unregister() }
 		if let heldId, !closesUnchanged {
 			_ = try? session.store.updateOutgoing(id: heldId) { if $0.state == .queued { $0.state = .draft } }
+			self.heldId = nil
+			await outbox.keepHeldAfterFailedSave(id: heldId)
 			return
 		}
 		await release()
@@ -604,9 +607,8 @@ final class ComposeModel {
 	}
 
 	private func unregister() {
-		guard isRegistered else { return }
-		isRegistered = false
-		OpenComposers.shared.left(session.store)
+		registration?.leave()
+		registration = nil
 	}
 
 	/// The composer went without a choice (replaced by another message, say): changed work is kept
@@ -619,9 +621,10 @@ final class ComposeModel {
 	}
 
 	/// Gives the message back to the outbox. Kept, sent or thrown away, or the composer closed.
-	func release() async {
+	func release(clearingFailedSave: Bool = false) async {
 		guard let heldId else { return }
 		self.heldId = nil
+		if clearingFailedSave { session.store.holds.clearFailedSave(heldId) }
 		await outbox.releaseOutgoing(id: heldId)
 	}
 
@@ -651,7 +654,7 @@ final class ComposeModel {
 		defer { endSaving() }
 		isSettled = true
 		if (try? session.store.outgoing(id: id)) != nil { await outbox.discardOutgoing(id: id) }
-		await release()
+		await release(clearingFailedSave: true)
 		try? session.store.deleteOutgoing(id: id)
 		try? session.store.setSetting(sidecarKey, nil)
 		try? FileManager.default.removeItem(at: filesDirectory.appending(path: id, directoryHint: .isDirectory))
@@ -660,38 +663,72 @@ final class ComposeModel {
 }
 
 /// The composers open on each account's mail. Before an account's mail is closed (another account
-/// becomes active), the app waits for them to keep what they hold.
-final class OpenComposers {
+/// becomes active), the app waits for them to keep what they hold — without a time cap that could
+/// close the store out from under a slow save.
+nonisolated final class OpenComposers: Sendable {
 	static let shared = OpenComposers()
 
-	private final class Entry {
-		weak var store: MailStore?
-		var count = 0
-		init(_ store: MailStore) { self.store = store }
-	}
+	/// Keeps one composer counted until `leave()` is called or the composer is deallocated.
+	nonisolated final class Registration: Sendable {
+		private let owner: OpenComposers
+		private let key: ObjectIdentifier
+		private let active = Mutex(true)
 
-	private var entries: [Entry] = []
-
-	func opened(_ store: MailStore) {
-		entries.removeAll { $0.store == nil }
-		if let entry = entries.first(where: { $0.store === store }) { entry.count += 1 } else {
-			let entry = Entry(store)
-			entry.count = 1
-			entries.append(entry)
+		fileprivate init(owner: OpenComposers, key: ObjectIdentifier) {
+			self.owner = owner
+			self.key = key
 		}
+
+		func leave() {
+			let wasActive = active.withLock { flag -> Bool in
+				guard flag else { return false }
+				flag = false
+				return true
+			}
+			if wasActive { owner.decrement(key) }
+		}
+
+		deinit { leave() }
 	}
 
-	func left(_ store: MailStore) {
-		guard let entry = entries.first(where: { $0.store === store }) else { return }
-		entry.count -= 1
-		if entry.count <= 0 { entries.removeAll { $0 === entry } }
+	private struct Entry {
+		var count: Int = 0
+		var waiters: [CheckedContinuation<Void, Never>] = []
 	}
 
-	/// Returns once no composer is open on the store's mail, or after `limit`.
-	func allLeft(_ store: MailStore, within limit: Duration = .seconds(10)) async {
-		let deadline = ContinuousClock.now + limit
-		while entries.contains(where: { $0.store === store }), ContinuousClock.now < deadline {
-			try? await Task.sleep(for: .milliseconds(20))
+	private let entries = Mutex<[ObjectIdentifier: Entry]>([:])
+
+	func opened(_ store: MailStore) -> Registration {
+		let key = ObjectIdentifier(store)
+		entries.withLock { $0[key, default: Entry()].count += 1 }
+		return Registration(owner: self, key: key)
+	}
+
+	private func decrement(_ key: ObjectIdentifier) {
+		let waiters = entries.withLock { map -> [CheckedContinuation<Void, Never>] in
+			guard var entry = map[key] else { return [] }
+			entry.count -= 1
+			if entry.count > 0 {
+				map[key] = entry
+				return []
+			}
+			map[key] = nil
+			return entry.waiters
+		}
+		for waiter in waiters { waiter.resume() }
+	}
+
+	/// Returns once no composer is open on the store's mail.
+	func allLeft(_ store: MailStore) async {
+		let key = ObjectIdentifier(store)
+		await withCheckedContinuation { continuation in
+			let immediate = entries.withLock { map -> Bool in
+				guard var entry = map[key], entry.count > 0 else { return true }
+				entry.waiters.append(continuation)
+				map[key] = entry
+				return false
+			}
+			if immediate { continuation.resume() }
 		}
 	}
 }

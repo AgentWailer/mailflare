@@ -42,6 +42,10 @@ actor OutboxStub: ComposeOutbox {
 		holding.remove(id)
 	}
 
+	func keepHeldAfterFailedSave(id: String) {
+		holding.insert(id)
+	}
+
 	/// Holds wait for `finishHold()` before they take effect.
 	func delayHolds() { holdsWait = true }
 	func finishHold() {

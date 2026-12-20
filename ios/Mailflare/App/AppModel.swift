@@ -78,6 +78,8 @@ final class AppModel {
 	private var pendingServer: URL?
 	private var challengeToken: String?
 	private var statusTask: Task<Void, Never>?
+	/// Serializes account-switch handoffs so an older activation cannot resume uploads after a newer switch.
+	private var activationTask: Task<Void, Never>?
 	/// Each account's background transfer, made at most once in a process: a second session with
 	/// the same identifier is not allowed. Kept after a sign-out for the same reason.
 	private var transfers: [String: AccountUploads] = [:]
@@ -301,8 +303,10 @@ final class AppModel {
 		let active = session?.account.userId == account.userId ? session : nil
 		if let active {
 			statusTask?.cancel()
+			if session === active { session = nil }
 			// Its sync stops first: a run still under way could start parts again after they are cancelled.
 			await active.engine.stop()
+			await activationTask?.value
 		}
 		// Its parts stop before their files go; the parts directory goes with the account's folder.
 		if let uploads = transfers[account.userId] {
@@ -312,7 +316,6 @@ final class AppModel {
 		let wasActive = active != nil
 		if let active {
 			try? active.store.close()
-			if session === active { session = nil }
 		}
 		try? dependencies.credentials.removeAccount(userId: account.userId)
 		try? MailStore.destroy(userId: account.userId, directory: dependencies.storeDirectory)
@@ -412,25 +415,40 @@ final class AppModel {
 					if case .idle = status { self?.updateBadge() }
 				}
 			}
-			Task {
+			let prior = activationTask
+			activationTask = Task {
 				// The previous engine stops first, so none of its runs starts parts again after they are cancelled.
 				await previous?.engine.stop()
+				await prior?.value
 				if let previous, switchedAway {
 					// Only the active account's uploads run; finished parts stay on the server.
 					await previous.uploads?.cancelAll()
-					// A composer of the previous account keeps what it holds before its mail closes.
-					await OpenComposers.shared.allLeft(previous.store)
-					try? previous.store.close()
+					// A composer of the previous account keeps what it holds before its mail closes,
+					// without blocking the new account's startup or cutting off a slow save.
+					let previousUserId = previous.account.userId
+					Task { [weak self] in
+						await OpenComposers.shared.allLeft(previous.store)
+						try? previous.store.close()
+						if let active = self?.session, active.account.userId == previousUserId {
+							await active.engine.sendOutgoingNow()
+						}
+					}
 				}
 				// A coordinator replaced for the same account stops its parts before the new one starts them again.
 				await replaced?.cancelAll()
+				guard self.session === session else { return }
 				await engine.sendWhenUploadsFinish()
 				// The ends the transfer delivered first, so a part that ended is not started again.
 				await uploads?.eventsHandled()
 				await uploads?.resume()
-				guard syncing else { return }
+				guard syncing, self.session === session else { return }
 				await engine.syncNow()
-				if let allowed = try? await api.externalContentAllowed() { try? store.setSetting(SettingKey.externalContent, allowed ? "1" : "0") }
+				guard self.session === session else { return }
+				Task { [weak self] in
+					if let allowed = try? await api.externalContentAllowed(), self?.session === session {
+						try? store.setSetting(SettingKey.externalContent, allowed ? "1" : "0")
+					}
+				}
 			}
 		} catch {
 			errorMessage = String(localized: "The mail on this device could not be opened.")
